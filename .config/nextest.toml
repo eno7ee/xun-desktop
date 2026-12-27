@@ -1,0 +1,6 @@
+[test-groups.windows-registry]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'package(=xrz-sysproxy) & binary(=windows_registry)'
+test-group = 'windows-registry'

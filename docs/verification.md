@@ -27,6 +27,8 @@ sh scripts/ci-local.sh focus crates/xrz-app/tests/console/console_stage.rs singl
 - Linux 快门测试使用 `CARGO_PROFILE_TEST_DEBUG=0 sh scripts/ci-local.sh tests-linux`，本机默认测试配置不变。保留调试断言和符号名，但回溯可能缺少源码行号；排错时去掉变量重跑对应目标。Job Summary 记录缓存精确命中及测试前后工作区所在分区的可用空间（不是峰值）。对照日志中 Cargo 的 `Finished`、nextest 的 `Summary` 和缓存传输耗时，冷缓存与热缓存分开比较。
 - 通过 Windows Job Summary 比较同类型连续运行的精确命中、恢复指纹数、编译与执行耗时。更换缓存键后先记录冷启动，再对比至少三次仅修改项目源码的热启动；同时核对总耗时及 runner 分钟。正式发布和远端分支保护需单独验收。
 
+Windows 的 `windows_registry` 测试会改动当前用户的代理设置，只在隔离用户或托管运行器上执行。`.config/nextest.toml` 将同一次 Nextest 运行中的注册表测试串行调度；同一用户不要并行启动多次测试。用 `cargo nextest show-config test-groups --locked -p xrz-sysproxy` 核对分组。
+
 ### 正式候选包验收
 
 从同一次构建下载并解包四个 artifact，保留各自目录名，在其父目录之外执行 `python3 -B scripts/release.py --verify ARTIFACTS`。记录提交、运行链接、系统与架构、文件摘要。预检不写候选目录、不访问发布接口。不同构建即使版本相同也不能混用。按[签名与公证规则](release/signing.md)对照随包说明与实际签名，再验证应用对内核和资源的使用。
