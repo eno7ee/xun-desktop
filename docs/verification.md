@@ -49,6 +49,8 @@ Windows 的 `windows_registry` 测试会改动当前用户的代理设置，只�
 
 `sh scripts/ci-local.sh cross-windows` 单独编译 `xrz-core` 的 Windows 测试，检查其 Windows API 依赖是否完整，再执行应用与系统代理的交叉 Clippy。单独编译可发现联合构建时由其他包启用的依赖特性。真实内核契约由 Windows 原生门禁执行。
 
+`xrz-core` 的 `contract`、`e2e` 和 `kernel_process` 共用回环端口夹具。同一配置的端口同时预留，Nextest 在 `kernel-ports` 组内串行运行这些测试。测试进程释放端口到内核绑定之间，其他进程仍可能抢占；遇到冲突保留报错，不自动重试。
+
 运行内核门控测试前，使用 `sh scripts/fetch-kernel.sh` 将固定内核安装到仓库根 `bin/`。凭据、稳定版检查和升级流程见[内核发布通道](release/kernel-releases.md)。缺少内核时应报告显式 SKIP 的范围。
 
 Windows 常规测试保留无内核环境，汇总显式 SKIP 提示（不是 Nextest 的过滤计数）。随后安装固定内核并运行 `sh scripts/ci-local.sh kernel-smoke`。Linux 可在本地复现同组测试，但不覆盖 Windows 原生行为；Unix SIGTERM 退出断言不能当成 Windows `TerminateProcess` 验收。

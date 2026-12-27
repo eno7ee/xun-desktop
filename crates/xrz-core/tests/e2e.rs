@@ -89,6 +89,15 @@ fn prepare_config(mut config: Value, api_addr: &str, token: &str, is_server: boo
 }
 
 #[test]
+fn reserved_ports_are_distinct_and_held_together() {
+    let (ports, listeners) = common::reserve_ports::<4>();
+    for (i, port) in ports.iter().enumerate() {
+        assert!(!ports[..i].contains(port));
+        assert_eq!(listeners[i].local_addr().expect("addr").port(), *port);
+    }
+}
+
+#[test]
 fn reality_full_loop_relay_and_counters() {
     let Some(kernel) = common::kernel_bin() else {
         eprintln!("SKIP: 未找到内核二进制（bin/xun 或 XC_KERNEL_BIN）");
@@ -97,17 +106,11 @@ fn reality_full_loop_relay_and_counters() {
 
     let fallback_port = spawn_loop_listener(false);
     let echo_port = spawn_loop_listener(true);
-    let [socks_port, client_api_port, server_api_port] = {
-        let mut ports = common::free_ports(3);
-        let server_api_port = ports.pop().expect("port");
-        let client_api_port = ports.pop().expect("port");
-        let socks_port = ports.pop().expect("port");
-        [socks_port, client_api_port, server_api_port]
-    };
+    let ([socks_port, client_api_port], client_ports) = common::reserve_ports();
+    let ([server_listen_port, server_api_port], server_ports) = common::reserve_ports();
     let client_api_addr = format!("127.0.0.1:{client_api_port}");
     let server_api_addr = format!("127.0.0.1:{server_api_port}");
 
-    let server_listen_port = common::free_ports(1)[0];
     let server_path =
         std::env::temp_dir().join(format!("xrz-e2e-server-{}.json", std::process::id()));
     let gen_output = Command::new(&kernel)
@@ -169,6 +172,7 @@ fn reality_full_loop_relay_and_counters() {
     let _client_cfg = TempConfig::write(&client_config);
 
     let kernel_path = kernel.clone();
+    drop(server_ports);
     let mut server_proc = KernelProcess::spawn(SpawnSpec {
         kernel_path: kernel_path.clone(),
         config_path: _server_cfg.0.clone(),
@@ -178,6 +182,7 @@ fn reality_full_loop_relay_and_counters() {
         pidfile: None,
     })
     .expect("spawn server");
+    drop(client_ports);
     let mut client_proc = KernelProcess::spawn(SpawnSpec {
         kernel_path,
         config_path: _client_cfg.0.clone(),

@@ -1,6 +1,13 @@
 [test-groups.windows-registry]
 max-threads = 1
 
+[test-groups.kernel-ports]
+max-threads = 1
+
 [[profile.default.overrides]]
 filter = 'package(=xrz-sysproxy) & binary(=windows_registry)'
 test-group = 'windows-registry'
+
+[[profile.default.overrides]]
+filter = 'package(=xrz-core) & (binary(=contract) | binary(=e2e) | binary(=kernel_process))'
+test-group = 'kernel-ports'
