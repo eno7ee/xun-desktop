@@ -1546,7 +1546,12 @@ mod tests {
         assert_eq!(verdict["valid"], true);
         let diff = diff_config_files(&kernel, old.path(), new.path()).expect("真实 diff");
         assert!(!diff.equal);
-        assert_eq!(diff.impact, DiffImpact::Reloadable);
+        let routing_impact = if cfg!(unix) {
+            DiffImpact::Reloadable
+        } else {
+            DiffImpact::RestartRequired
+        };
+        assert_eq!(diff.impact, routing_impact);
         assert!(
             diff.changes
                 .iter()
