@@ -11,7 +11,7 @@
 ## 验证契约
 
 - 版本锁定：`native-shell/setup-nsh` 按提交 SHA 固定，`version: v0.11.1`；应用、测试与各平台的 `nsh-*` 依赖精确锁定同一版本，不跟随
-  `stable`。nsh 生成的 runner 与 `nsh.json` 的 `rust`/`root` 元数据决定应用入口。
+  `stable`。三平台共用安装步骤，预览与正式打包前均核对实际 CLI 版本与 `nsh-core`。离线脚本测试核对两个工作流的 Action 提交、工具版本和 Cargo 锁文件。nsh 生成的 runner 与 `nsh.json` 的 `rust`/`root` 元数据决定应用入口。
 - 预览工作流 `.github/workflows/nsh-package-preview.yml` 仅手动 dispatch，不随
   push、PR 或 tag 运行；不上传 GitHub Release，不改现有 artifact 名称与发布流程。
 - 图标源为 `crates/xrz-app/assets/app-icon.svg`；`generate-app-icon.py` 同时生成

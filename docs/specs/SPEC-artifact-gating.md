@@ -4,7 +4,7 @@
 
 ## 契约
 
-- `linux-bundle`、`windows-bundle` 与按需运行的 `macos` 仅在同一次工作流的 `linux` 与 `windows` 两个 job 均成功结束后开始；任一失败、取消或跳过时不构建、不下载 sidecar、不上传正式产物。
+- `linux` 与 `windows` 在 PR、手动运行和标签推送时独立并行检查。`linux-bundle`、`windows-bundle` 与按需运行的 `macos` 仅在同一次工作流的 `linux` 与 `windows` 两个 job 均成功结束后开始；任一失败、取消或跳过时不构建、不下载 sidecar、不上传正式产物。
 - 推送 `v*` tag 构建全部平台；手动 dispatch 只上传 artifact，默认 Linux 双架构和 Windows，可选单个平台或 Linux 单架构，macOS 需勾选。没有选中任何平台时拒绝运行。每次候选构建均重跑检查，不复用同名历史 check-run。不得用 `always()` 绕过依赖失败。
 - 分支 push 不触发远程 CI。PR 仍按 `pull_request` 事件检查，包括纯文档改动，同一 PR 的新运行取消进行中的旧运行，不打包。
 - 手动构建 Windows 时可勾选 `windows_test` 生成未签名测试包，不读取 Windows 签名凭据、不签名、不发布。默认关闭，不影响发布标签的签名要求。
