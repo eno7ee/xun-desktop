@@ -447,7 +447,7 @@ fn advanced_panel_height_settles_across_resizes() {
     let _guard = EnvGuard::acquire();
     let (data_dir, _socks_port) = common::preset_data_dir("panel-settle", &["香港 01", "日本 02"]);
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::manual_ui(Root::of::<xrz_app::App>());
     app.set_viewport(Size::new(Points(900.0), Points(640.0)))
         .expect("设初始视口");
     app.wait_for_within("已停止", Duration::from_secs(10))
@@ -570,7 +570,7 @@ fn notifications_float_without_moving_default_workspace_at_desktop_and_compact_s
     ] {
         let (data_dir, _) = common::preset_data_dir(tag, &["香港 01"]);
         let store = xrz_model::Store::new(&data_dir);
-        let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+        let mut app = common::manual_ui(Root::of::<xrz_app::App>());
         app.set_viewport(Size::new(Points(width), Points(height)))
             .unwrap();
         app.wait_for_within("已停止", Duration::from_secs(10))

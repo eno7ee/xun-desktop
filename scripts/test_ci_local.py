@@ -69,11 +69,25 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertRegex(self.workflow, r"windows_test:\n +description: .+\n +type: boolean\n +default: false")
         self.assertIn("needs: [linux, windows]", windows)
         self.assertIn("github.event_name == 'workflow_dispatch' && inputs.windows)", windows)
-        self.assertIn("TEST_ARTIFACT: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_test }}",
+        self.assertIn("TEST_ARTIFACT: ${{ github.event_name == 'workflow_dispatch' && (inputs.windows_test || inputs.fast) }}",
                       windows)
         self.assertIn("if: env.TEST_ARTIFACT != 'true'", windows)
         self.assertIn("if: steps.win_sign.outputs.present == 'true'", windows)
         self.assertNotIn("refs/heads/main", windows)
+
+    def test_fast_build_is_manual_unsigned_and_isolated(self):
+        self.assertRegex(self.workflow, r"fast:\n +description: .+\n +type: boolean\n +default: false")
+        self.assertIn("FAST_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.fast }}", self.workflow)
+        self.assertIn("检查签名与公证凭据\n        if: env.FAST_BUILD != 'true'", self.workflow)
+        for name in ("linux-bundle", "windows-bundle", "macos"):
+            job = self.workflow.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
+            ref = "&" if name == "linux-bundle" else "*"
+            self.assertLess(job.index(ref + "prepare-package-cache"), job.index(ref + "package-cache"))
+            self.assertLess(job.index(ref + "package-cache"), job.index("steps.package-cache.outputs.cache-hit"))
+            self.assertLess(job.index("steps.package-cache.outputs.cache-hit"), job.index(ref + "clean-package-cache"))
+            self.assertIn("steps.package-cache.outputs.cache-hit", job)
+            self.assertIn("name: ${{ env.FAST_BUILD == 'true' && 'fast-' || '' }}xun-desktop-", job)
+        self.assertIn("pattern: xun-desktop-*", self.workflow)
 
     def test_windows_python_encoding_and_geo_preflight(self):
         for workflow in (self.workflow, self.preview):
@@ -84,9 +98,16 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertLess(gate.index('scripts/geo_assets.py --source resources/geo --dest "$RUNNER_TEMP/geo-preflight"'),
                         gate.index("bash scripts/windows-tests.sh"))
 
-    def test_linux_bundle_cache_keeps_native_architectures_separate(self):
+    def test_package_cache_uses_nsh_dependencies_and_isolates_architectures(self):
         job = self.workflow.split("\n  linux-bundle:", 1)[1].split("\n  windows-bundle:", 1)[0]
-        self.assertIn('key: linux-nsh-${{ matrix.arch }}', job)
+        self.assertIn("mkdir -p .nsh/rust-describe", job)
+        self.assertIn('workspaces: ".nsh/rust-describe -> ../../target"', job)
+        self.assertIn("key: nsh-${{ runner.os }}-${{ runner.arch }}-", job)
+        self.assertIn("env.FAST_BUILD == 'true' && 'fast-v1' || 'release'", job)
+        self.assertIn("hashFiles('Cargo.lock')", job)
+        self.assertIn("save-if: ${{ github.ref_type != 'tag' }}", job)
+        self.assertIn("cargo clean --locked --manifest-path .nsh/rust-describe/Cargo.toml", job)
+        self.assertIn('--profile "$profile" -p xrz-app', job)
         self.assertIn('cache-bin: false', job)
         self.assertIn('cache-on-failure: false', job)
         self.assertLess(job.index("Swatinem/rust-cache@"), job.index("sh scripts/ci-local.sh linux-bundle"))

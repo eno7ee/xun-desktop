@@ -369,7 +369,7 @@ fn network_save_bar_shows_unsaved_and_brief_save_receipt() {
             .unwrap();
     };
 
-    let mut app = start_section!(xrz_app::settings_window::SectionNetworkHost);
+    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionNetworkHost>());
     app.wait_for_within("SOCKS5 端口", Duration::from_secs(10))
         .unwrap();
     let _ = app.settle();

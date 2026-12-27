@@ -115,6 +115,16 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs"):
             release.collect(self.root, "1.2.3")
 
+    def test_fast_marker_rejects_even_renamed_artifacts(self):
+        self.fixture()
+        for folder in self.root.iterdir():
+            with self.subTest(platform=folder.name):
+                marker = folder / "FAST-BUILD.txt"
+                marker.write_text("development only", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "unexpected or missing"):
+                    release.verify_candidate(self.root, "1.2.3")
+                marker.unlink()
+
     def test_ambiguous_architecture_and_corrupt_or_duplicate_members_are_rejected(self):
         self.fixture()
         mac = self.root / "xun-desktop-macos"

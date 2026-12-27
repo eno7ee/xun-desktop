@@ -20,7 +20,7 @@
   第四段来自 `build`。发布 tag 必须为 `v{应用版本}`，不一致时阻断发布，不静默改写。
 - `nsh.json` 的 `version` 必须与 `crates/xrz-app/Cargo.toml` 的
   `package.version` 一致；发布检查带 `--cargo-manifest`，不一致时失败。
-- `nsh package` 在 `.nsh/rust` 生成独立 workspace 并解析自己的锁文件，不消费
+- 当前 Rust 应用由 `nsh package` 在 `.nsh/rust-describe` 生成独立 workspace 并解析自己的锁文件，不消费
   仓库的 `Cargo.lock`；依赖版本由该次解析与钉版 nsh 共同决定。
 - 产物检查读取实际文件：目录、可执行体、`nsh/app.json` 的 name/id/version/schemes 和主窗策略（居中、禁止恢复位置、默认及最小和最大尺寸、调整大小、最大化和关闭行为须与 `nsh.json` 一致）、
   图标、压缩包条目、Windows 图标组与 VERSIONINFO、macOS `Info.plist`。命令退出 0

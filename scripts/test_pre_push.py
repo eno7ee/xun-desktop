@@ -66,6 +66,7 @@ class PushScopeTests(unittest.TestCase):
             "scripts/macos_bundle.py",
             "scripts/macos-check.sh",
             "scripts/macos-archive.sh",
+            "scripts/nsh_package.py",
             "scripts/check_nsh_package.py",
             "scripts/check_windows_resources.py",
             "scripts/prepare_misans.py",

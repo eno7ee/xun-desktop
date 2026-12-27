@@ -34,10 +34,16 @@ impl Drop for DownloaderGuard {
 }
 
 fn start_kernel_settings() -> Headless {
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SectionKernelHost,
-    >()))
-    .unwrap();
+    let root = Root::of::<xrz_app::settings_window::SectionKernelHost>();
+    desktop_viewport(Headless::start(EngineConfig::new(root)).unwrap())
+}
+
+fn start_source_form() -> Headless {
+    let root = Root::of::<xrz_app::settings_window::SectionKernelHost>();
+    desktop_viewport(common::manual_ui(root))
+}
+
+fn desktop_viewport(mut app: Headless) -> Headless {
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(xrz_app::DESKTOP_WINDOW_SIZE.0 as f32),
         nsh_core::Points(xrz_app::DESKTOP_WINDOW_SIZE.1 as f32),
@@ -99,7 +105,7 @@ fn custom_geo_source_rejects_http_and_invalid_without_saving() {
     xrz_app::geo_manager::set_downloader(downloader);
     let _downloader = DownloaderGuard;
 
-    let mut app = start_kernel_settings();
+    let mut app = start_source_form();
     app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
         .unwrap();
 
@@ -222,7 +228,7 @@ fn invalid_or_unsaved_custom_draft_blocks_download_instead_of_using_saved_old_so
     xrz_app::geo_manager::set_downloader(downloader);
     let _downloader = DownloaderGuard;
 
-    let mut app = start_kernel_settings();
+    let mut app = start_source_form();
     app.wait_for_within("id:geo-source-url", Duration::from_secs(10))
         .unwrap();
     assert_eq!(
@@ -326,10 +332,7 @@ fn routing_geo_download_rejects_an_unsaved_directory_without_overwriting_saved_a
     let (downloader, seen) = recording_downloader();
     xrz_app::geo_manager::set_downloader(downloader);
     let _downloader = DownloaderGuard;
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SettingsPreview,
-    >()))
-    .unwrap();
+    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SettingsPreview>());
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(760.),
         nsh_core::Points(600.),
@@ -430,10 +433,7 @@ fn routing_geo_download_blocks_invalid_and_unsaved_custom_draft() {
     xrz_app::geo_manager::set_downloader(downloader);
     let _downloader = DownloaderGuard;
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SettingsPreview,
-    >()))
-    .unwrap();
+    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SettingsPreview>());
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(760.0),
         nsh_core::Points(600.0),

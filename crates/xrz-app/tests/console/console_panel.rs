@@ -26,7 +26,15 @@ fn panel_data_dir(tag: &str, names: &[&str]) -> (std::path::PathBuf, u16) {
 }
 
 fn start_panel() -> Headless {
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let root = Root::of::<xrz_app::App>();
+    open_panel(Headless::start(EngineConfig::new(root)).unwrap())
+}
+
+fn start_manual_panel() -> Headless {
+    open_panel(common::manual_ui(Root::of::<xrz_app::App>()))
+}
+
+fn open_panel(mut app: Headless) -> Headless {
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     let (width, height) = xrz_app::DESKTOP_WINDOW_SIZE;
@@ -239,7 +247,7 @@ fn panel_lists_and_filters_nodes() {
     let _guard = EnvGuard::acquire();
     let (data_dir, _socks_port) = panel_data_dir("filter", &["香港 01", "日本 02"]);
 
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     app.wait_for_within("text:香港 01", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:日本 02", Duration::from_secs(10))
@@ -804,7 +812,7 @@ fn panel_batch_probe_caps_concurrent_backends_at_four() {
 fn cancelling_an_edit_keeps_the_manual_import_draft() {
     let _guard = EnvGuard::acquire();
     let (data_dir, _) = panel_data_dir("edit-draft", &["香港 01"]);
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
 
     let open_import = |app: &mut Headless| {
         press_settled(app, "id:console-add-node");
@@ -853,7 +861,7 @@ fn panel_edit_prefills_and_saves_in_place() {
     reality.mldsa65_seed = Some("seed".into());
     store.save_nodes(&nodes).unwrap();
 
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     app.wait_for_within("text:香港 01", Duration::from_secs(10))
         .unwrap();
 
@@ -928,7 +936,7 @@ fn deletion_distinguishes_same_name_nodes_and_preserves_the_other_selection() {
     nodes[1].port = 8443;
     store.save_nodes(&nodes).unwrap();
 
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     app.answer_dialogs_myself();
     for (row, endpoint, notice, answer) in [
         ("node-0", "127.0.0.1:1", "清空当前选择", "取消"),
@@ -943,6 +951,8 @@ fn deletion_distinguishes_same_name_nodes_and_preserves_the_other_selection() {
             "{message}"
         );
         app.answer_dialog(nsh_testing::DialogAnswer::Press(answer.into()))
+            .unwrap();
+        app.wait_for_gone("role:menuitem[删除节点…]", Duration::from_secs(5))
             .unwrap();
     }
     app.wait_for_within("text:已删除 香港", Duration::from_secs(10))
@@ -1013,7 +1023,7 @@ fn sharing_hides_identity_search_and_shortcuts_then_restores_the_workspace() {
     let (dir, _) = panel_data_dir("sharing", &["私有节点甲", "私有节点乙"]);
     let store = xrz_model::Store::new(&dir);
     let original = store.load_nodes();
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     app.wait_for_within("id:toggle-search", Duration::from_secs(10))
         .unwrap();
     app.press("id:toggle-search").unwrap();
@@ -1170,7 +1180,7 @@ fn delete_returns_keyboard_focus_to_the_successor_without_selecting_it() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = panel_data_dir("successor", &["第一", "第二", "第三"]);
     let store = xrz_model::Store::new(&dir);
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     app.answer_dialogs_myself();
     let successor_focus = focus_command_count(&app, "text:第三");
     press_row_menu(&mut app, "id:row-menu-node-1");
@@ -1198,7 +1208,7 @@ fn delete_returns_keyboard_focus_to_the_successor_without_selecting_it() {
 fn filtered_edit_falls_back_to_search_and_last_deletion_to_import() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = panel_data_dir("fallback", &["旧名称"]);
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     app.wait_for_within("id:toggle-search", Duration::from_secs(10))
         .unwrap();
     app.press("id:toggle-search").unwrap();
@@ -1262,7 +1272,7 @@ fn filtered_edit_falls_back_to_search_and_last_deletion_to_import() {
 fn closing_the_editor_restores_keyboard_control_of_the_same_node() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = panel_data_dir("edit-focus", &["甲", "乙"]);
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     let row_focus = focus_command_count(&app, "text:乙");
     press_row_menu(&mut app, "id:row-menu-node-1");
     app.press("编辑…").unwrap();
@@ -1289,7 +1299,7 @@ fn closing_the_editor_restores_keyboard_control_of_the_same_node() {
 fn filtered_rename_restores_search_focus_before_single_escape() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = panel_data_dir("focus-fast", &["旧名称"]);
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     app.wait_for_within("id:toggle-search", Duration::from_secs(10))
         .unwrap();
     app.press("id:toggle-search").unwrap();
@@ -1501,7 +1511,7 @@ fn qr_share_requires_reveal_each_time() {
 fn empty_filter_disables_select_all_without_losing_the_batch() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = panel_data_dir("empty-select-all", &["A", "B", "C", "D", "E", "F"]);
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     let timeout = Duration::from_secs(5);
     let select_all = "id:batch-select-all";
     press_settled(&mut app, "id:batch-mode");
@@ -1533,7 +1543,7 @@ fn batch_delete_reviews_all_hidden_nodes_and_cancel_keeps_selection() {
     nodes[5].address = "2001:db8::7".to_owned();
     nodes[5].port = 8443;
     store.save_nodes(&nodes).unwrap();
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     let timeout = Duration::from_secs(5);
     press_settled(&mut app, "id:batch-mode");
     press_settled(&mut app, "id:batch-select-all");
@@ -1585,7 +1595,7 @@ fn batch_delete_scrolls_to_the_last_of_a_hundred_without_moving_actions() {
     let mut names = ["普通节点"; 100];
     names[99] = "末尾节点";
     let (dir, _) = panel_data_dir("batch-scroll", &names);
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     let timeout = Duration::from_secs(5);
     press_settled(&mut app, "id:batch-mode");
     press_settled(&mut app, "id:batch-select-all");
@@ -1640,7 +1650,7 @@ fn batch_delete_keeps_rule_target_and_disables_delete_when_all_protected() {
     rule.fixed_node_id = Some(nodes[0].id.clone());
     rule.enabled = false;
     store.save_settings(&settings).unwrap();
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     let timeout = Duration::from_secs(5);
     press_settled(&mut app, "id:batch-mode");
     press_settled(&mut app, "id:batch-select-all");
@@ -1703,7 +1713,7 @@ fn favorite_filter_keeps_recovery_menu_below_six_nodes_and_after_closing_search(
     let (dir, _) = panel_data_dir("filter-small-recovery", &["A", "B", "C", "D", "E", "F"]);
     let store = xrz_model::Store::new(&dir);
     let timeout = Duration::from_secs(10);
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     press_settled(&mut app, "id:row-menu-node-1");
     app.press("id:row-menu-favorite").unwrap();
     app.wait_for_gone("id:row-menu-favorite", timeout).unwrap();
@@ -1742,7 +1752,7 @@ fn clearing_the_library_resets_the_filter_before_the_next_import() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = panel_data_dir("filter-empty-reset", &["唯一"]);
     let timeout = Duration::from_secs(10);
-    let mut app = start_panel();
+    let mut app = start_manual_panel();
     press_settled(&mut app, "id:row-menu-node-0");
     app.press("id:row-menu-favorite").unwrap();
     app.wait_for_gone("id:row-menu-favorite", timeout).unwrap();

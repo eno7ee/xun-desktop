@@ -5,6 +5,7 @@ Windows 与 macOS 发布物的签名、公证由 `.github/workflows/ci.yml` 的�
 ## 1. 触发与硬规则
 
 - [同次双平台门禁](../specs/SPEC-artifact-gating.md#契约)通过后，只有推送 `v*` tag 才发布全部平台。Linux 包提供 SHA-256 清单，未做发行版签名。手动 dispatch 只上传选定的 artifact。勾选 `windows_test` 时 Windows 测试包不读取签名凭据、不签名、不发布。
+- `fast` 仅供手动开发测试，强制 Windows 测试包并跳过 macOS 签名与公证凭据步骤。所有快速包均不得用于发行验收。
 - 预检：`python3 -B scripts/release.py --tag vX.Y.Z` 核对应用、Cargo 版本和内核版本格式。签名与公证条件由对应平台在编译前检查。
 - 只有 `publish` 具有写权限。所有平台成功后，验证本次下载的四份 artifact、八个 Linux 包的摘要、两套桌面资产和说明，共发布 15 个文件。三个平台的完整安装包均附客户端 MIT 许可和 Geist 字体许可。创建草稿前和公开前都要确认标签与 `main` 指向本次提交；草稿的文件名、大小、上传状态及 SHA-256 通过核验才公开为 latest。已有同标签草稿或发行版会阻止覆盖；中断后先人工核查草稿与标签，清理或发布须单独授权。
 - **tag 发布必须有凭据**：macOS 缺签名或公证凭据直接判红，不产出发布物；Windows 同理，`v*` tag 缺签名证书判红。

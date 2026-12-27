@@ -21,7 +21,7 @@ while read -r _local_ref tip remote_ref base; do
   while IFS= read -r path; do
     case "$path" in
       ''|*.md|tasks/*) ;;
-      KERNEL_VERSION|nsh.json|Cargo.toml|Cargo.lock|crates/xrz-app/Cargo.toml|crates/xrz-app/build.rs|crates/xrz-app/assets/*|resources/geo/*|scripts/*windows*|scripts/release.py|scripts/linux_bundle.py|scripts/geo_assets.py|scripts/macos_bundle.py|scripts/macos-*.sh|scripts/check_nsh_package.py|scripts/prepare_misans.py|scripts/fetch-kernel.sh|.github/workflows/*) scope=all ;;
+      KERNEL_VERSION|nsh.json|Cargo.toml|Cargo.lock|crates/xrz-app/Cargo.toml|crates/xrz-app/build.rs|crates/xrz-app/assets/*|resources/geo/*|scripts/*windows*|scripts/release.py|scripts/linux_bundle.py|scripts/geo_assets.py|scripts/macos_bundle.py|scripts/macos-*.sh|scripts/nsh_package.py|scripts/check_nsh_package.py|scripts/prepare_misans.py|scripts/fetch-kernel.sh|.github/workflows/*) scope=all ;;
       *) if [ "$scope" = docs ]; then scope=push; fi ;;
     esac
   done <<EOF

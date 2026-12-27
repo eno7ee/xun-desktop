@@ -354,11 +354,16 @@ linux_bundle() (
   gh api -H 'Accept: application/octet-stream' \
     "repos/AppImage/type2-runtime/releases/assets/$runtime_id" > "$work/runtime"
   unset GH_TOKEN
-  XRZ_MISANS_PATH="$PWD/bin/MiSansVF.ttf" nsh package --target linux --out "$work/nsh"
+  XRZ_MISANS_PATH="$PWD/bin/MiSansVF.ttf" python3 -B scripts/nsh_package.py linux "$work/nsh"
   python3 -B scripts/linux_bundle.py --source "$work/nsh" --kernel "$work/bin/xun" \
     --runtime "$work/runtime" --out "$work/dist" --tag "${XRZ_RELEASE_TAG:-}"
-  rm -rf .nsh/linux-release
-  mv "$work/dist" .nsh/linux-release
+  dest=.nsh/linux-release
+  if [ "${FAST_BUILD:-false}" = true ]; then
+    dest=.nsh/linux-fast
+    cp "$work/nsh/FAST-BUILD.txt" "$work/dist/"
+  fi
+  rm -rf "$dest"
+  mv "$work/dist" "$dest"
 )
 
 case "${1:-}" in
