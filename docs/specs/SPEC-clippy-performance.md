@@ -8,7 +8,7 @@
 - **工具链**：CI 钉版；本地用 PATH 中的 `cargo`，解析依赖带 `--locked`；`.fmt-toolchain` 钉 rustfmt 版本。[工具链升级](../verification.md#工具链升级)须先获授权。
 - **测量**：基线写入任务清单；改动前后按[本地门禁与 CI](../verification.md#本地门禁与-ci)用同触发类型、同缓存口径对比，无数据不宣布收益。
 - **平台**：保留 Linux 原生后端编译、格式和工作流检查，Windows 保留[固定内核冒烟](../verification.md#内核测试)，区分提前返回与实际覆盖。
-- **缓存**：key 含工具链版本与 `Cargo.lock` 摘要；缓存命中不得掩盖失败。Windows 门禁仅使用 rust-cache，记录有效指纹数及编译和执行耗时，缓存缺失时由 Cargo 重建。仅 PR 的 Windows 检查允许失败时保存依赖缓存，限该 PR 复用。工具由固定版本的安装步骤提供。
+- **缓存**：key 含工具链版本与 `Cargo.lock` 摘要；缓存命中不得掩盖失败。Windows 门禁仅使用 rust-cache，单独记录缓存键精确命中、Cargo 实际复用和重新编译的产物数、编译和执行耗时。以 `compiler-artifact` 的 `fresh` 字段为准，缓存缺失时由 Cargo 重建。仅 PR 的 Windows 检查允许失败时保存依赖缓存，限该 PR 复用。工具由固定版本的安装步骤提供。
 - **第三方 action**：以 commit SHA 固定，来源与用途记录。
 
 ## 快速反馈与磁盘预算

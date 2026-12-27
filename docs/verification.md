@@ -26,7 +26,7 @@ sh scripts/ci-local.sh focus crates/xrz-app/tests/console/console_stage.rs singl
 - 只需未签名 Windows 测试包时，手动选择 Linux `none`、勾选 Windows 和未签名测试包（`windows_test`），不勾选 macOS。同次双平台检查通过后下载 `xun-desktop-windows`。
 - Linux 快门测试使用 `CARGO_PROFILE_TEST_DEBUG=0 sh scripts/ci-local.sh tests-linux`，本机默认测试配置不变。保留调试断言和符号名，但回溯可能缺少源码行号；排错时去掉变量重跑对应目标。Job Summary 记录缓存精确命中及测试前后工作区所在分区的可用空间（不是峰值）。对照日志中 Cargo 的 `Finished`、nextest 的 `Summary` 和缓存传输耗时，冷缓存与热缓存分开比较。
 - Windows 门禁也使用 `CARGO_PROFILE_TEST_DEBUG=0`，排错需要源码行号时取消该变量。PR 即使测试失败也可保存 Rust 依赖缓存，其他 PR、主分支与标签不会读取该 PR 的缓存。检查始终重新执行。
-- Linux、Windows 同时排队，打包等待两项都通过。按触发类型、缓存命中和完成阶段分组，分别比较创建到完成的时长、各任务排队时间与 runner 总用时。通过 Windows Job Summary 比较精确命中、恢复指纹数、编译与执行耗时。更换缓存键后先记录冷启动，再对比至少三次仅修改项目源码的热启动。正式发布和远端分支保护需单独验收。
+- Linux、Windows 同时排队，打包等待两项都通过。按触发类型、缓存命中和完成阶段分组，分别比较创建到完成的时长、各任务排队时间与 runner 总用时。Windows Job Summary 中 `exact` 表示缓存键精确命中，`fresh` 和 `rebuilt` 分别统计首次编译命令实际复用和重建的 Cargo 产物，包含工作区目标。更换缓存键后先记录冷启动，再对比至少三次仅修改项目源码的热启动。正式发布和远端分支保护需单独验收。
 - `sh scripts/ci-local.sh check-nsh` 核对当前 CLI 与应用的 `nsh-core` 精确版本。升级时核对 [NSH 稳定版](https://github.com/longbridge/nsh/releases/latest) 与 [官方安装 Action](https://github.com/native-shell/setup-nsh/releases/latest) 的发布提交。同步预览、正式工作流与 Cargo 依赖，运行 `scripts-tests` 检查版本和提交是否一致。
 
 Windows 的 `windows_registry` 测试会改动当前用户的代理设置，只在隔离用户或托管运行器上执行。`.config/nextest.toml` 将同一次 Nextest 运行中的注册表测试串行调度；同一用户不要并行启动多次测试。用 `cargo nextest show-config test-groups --locked -p xrz-sysproxy` 核对分组。

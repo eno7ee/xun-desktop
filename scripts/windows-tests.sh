@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-target=$(cygpath -u "$CARGO_TARGET_DIR")
-shopt -s nullglob
-fingerprints=("$target"/debug/.fingerprint/*/)
-echo "Windows rust-cache: exact=${CACHE_HIT:-false}, restored fingerprints=${#fingerprints[@]}" >> "$GITHUB_STEP_SUMMARY"
-if [[ ${CACHE_HIT:-false} == true && ${#fingerprints[@]} == 0 ]]; then
-  echo '::warning::缓存命中但没有依赖指纹，交由 Cargo 重建'
-fi
-
 # 同一 feature 图，分开记录编译和执行；成功测试的早退提示不计作内核覆盖。
 packages=(-p xrz-core -p xrz-sysproxy -p xrz-model -p xrz-app)
 SECONDS=0
-cargo nextest run --locked "${packages[@]}" --no-run
+cargo nextest run --locked "${packages[@]}" --no-run --cargo-message-format json-render-diagnostics |
+  python3 -c '
+import json, os, sys
+fresh = rebuilt = 0
+for message in map(json.loads, sys.stdin.buffer):
+    if message["reason"] == "compiler-artifact":
+        if message["fresh"]:
+            fresh += 1
+        else:
+            rebuilt += 1
+exact = os.environ.get("CACHE_HIT") or "false"
+print(f"Windows rust-cache: exact={exact}, fresh={fresh}, rebuilt={rebuilt}")
+if exact == "true" and not fresh and rebuilt:
+    print("::warning::Exact cache hit but Cargo rebuilt all artifacts", file=sys.stderr)
+' | tee -a "$GITHUB_STEP_SUMMARY"
 echo "- MSVC 编译：${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
 SECONDS=0
 log=$(mktemp)
