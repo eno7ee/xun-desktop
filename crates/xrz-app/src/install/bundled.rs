@@ -419,29 +419,30 @@ mod tests {
         assert!(!data.join("bin").join("xun").exists());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn non_executable_or_missing_helper_is_skipped() {
+    fn non_executable_helper_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+
         let fixture = fixture("non-exec", b"bundled");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&fixture.source, fs::Permissions::from_mode(0o644)).unwrap();
-        }
+        fs::set_permissions(&fixture.source, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(
             install_if_needed(&fixture.data, &fixture.exe, None, &not_found())
                 .unwrap()
                 .is_none()
         );
         assert!(!fixture.data.join("bin").join("xun").exists());
-        #[cfg(not(unix))]
-        {
-            fs::remove_file(&fixture.source).unwrap();
-            assert!(
-                install_if_needed(&fixture.data, &fixture.exe, None, &not_found())
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(!fixture.data.join("bin").join("xun").exists());
-        }
+    }
+
+    #[test]
+    fn missing_helper_is_skipped() {
+        let fixture = fixture("missing-helper", b"bundled");
+        fs::remove_file(&fixture.source).unwrap();
+        assert!(
+            install_if_needed(&fixture.data, &fixture.exe, None, &not_found())
+                .unwrap()
+                .is_none()
+        );
+        assert!(!fixture.data.join("bin").join("xun").exists());
     }
 }
