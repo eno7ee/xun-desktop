@@ -10,6 +10,7 @@
 - **平台**：保留 Linux 原生后端编译、格式和工作流检查，Windows 保留[固定内核冒烟](../verification.md#内核测试)，区分提前返回与实际覆盖。
 - **缓存**：key 含工具链版本与 `Cargo.lock` 摘要；缓存命中不得掩盖失败。Windows 门禁仅使用 rust-cache，单独记录缓存键精确命中、Cargo 实际复用和重新编译的产物数、编译和执行耗时。以 `compiler-artifact` 的 `fresh` 字段为准，缓存缺失时由 Cargo 重建。仅 PR 的 Windows 检查允许失败时保存依赖缓存，限该 PR 复用。工具由固定版本的安装步骤提供。
 - **第三方 action**：以 commit SHA 固定，来源与用途记录。
+- **Linux 打包**：`rust-cache` 按原生架构隔离打包依赖，与检查任务分开。只在成功后保存，不缓存 `bin`、签名材料或发行包。每次重新运行 `nsh package` 和归档验收。
 
 ## 快速反馈与磁盘预算
 

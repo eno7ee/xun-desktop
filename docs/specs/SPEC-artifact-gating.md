@@ -10,6 +10,7 @@
 - 手动构建 Windows 时可勾选 `windows_test` 生成未签名测试包，不读取 Windows 签名凭据、不签名、不发布。默认关闭，不影响发布标签的签名要求。
 - 保留 `linux` 的 clippy 与 Wasm 检查、`linux`/`windows` 的测试与错误门槛、`windows` 的 feature 组合；`windows` 同时运行 `xrz-model` 文件替换测试；保留 `windows-bundle` 的 artifact 名称 `xun-desktop-windows` 与 14 天保留期。
 - `windows` 常规测试在 nextest 实际执行阶段启用 `--no-fail-fast`，无重试，完整保留首个及其他失败，并继续以非零退出阻止后续打包。无论成功或失败都写入 Step Summary：失败时只记录失败测试名与汇总，不写入原始未脱敏日志；保留原退出码、tee 错误与现有 SKIP 提示。
+- 正式工作流与独立预览使用 Python UTF-8 模式及 UTF-8 标准流。Windows 在 MSVC 编译前向运行器临时目录实跑 Geo 脚本，以验证可选资源和中文输出；打包仍独立校验并注入。传给 Bash 的 Windows 版本号不带换行。
 - Linux 两种架构的 artifact 分别为 `xun-desktop-linux-x86_64` 和 `xun-desktop-linux-aarch64`，保留 14 天。版本标签在全部平台成功后合并校验清单并发布八个 Linux 包。
 - 不替换打包器，遵守[三平台打包契约](SPEC-nsh-package-migration.md)及[签名与公证规则](../release/signing.md)。macOS 的 `GH_TOKEN` 仅给「核对应用包结构」步骤下载固定内核，不向打包或签名提供全局令牌。
 - 正式包仅可使用[获准再分发的 Geo 基线](../release/kernel-releases.md#geo-数据再分发检查)。缺少 `resources/geo/` 时明确提示，不生成、下载或夹带数据。存在时先验证来源目录、声明与摘要，再于签名前仅复制 `geosite.dat`、`geoip.dat` 和 `NOTICE.txt` 至 Windows/Linux 的 `bin/geo` 或 macOS 的 `Contents/Resources/geo`。归档须与来源逐字节一致且无额外项；预览不注入。

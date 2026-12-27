@@ -176,7 +176,7 @@ mapping_rows() {
 | Linux 原生后端 | 步骤 `Linux 原生后端编译` | `sh scripts/ci-local.sh linux-native` |
 | 真实内核冒烟 | 步骤 `Windows 真实内核契约与节点切换` | `sh scripts/ci-local.sh kernel-smoke`（需要固定版本内核） |
 | 工作流 | 步骤 `工作流检查` | `sh scripts/ci-local.sh workflows` |
-| windows 测试（含 xrz-model 文件替换） | job `windows（测试，门禁）` | —（仅 Windows runner，无本地镜像） |
+| Windows Geo 预检与测试（含 xrz-model 文件替换） | job `windows（测试，门禁）` | `PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python3 -B scripts/geo_assets.py --source resources/geo --dest "${RUNNER_TEMP:?}/geo-preflight"`；MSVC 测试需 Windows runner |
 | xrz-app clippy | 无 CI 对应（原生默认 feature 仅在本地验证） | Windows/macOS 宿主：`sh scripts/ci-local.sh clippy-gate` |
 | Windows GNU 独立检查 xrz-core 测试及交叉 Clippy（push 预检） | 无 CI 对应 | Linux 宿主：`sh scripts/ci-local.sh cross-windows` |
 | Linux x86_64、ARM64 发行包 | 步骤 `构建并验收 Linux 发行包` | `sh scripts/ci-local.sh linux-bundle` |

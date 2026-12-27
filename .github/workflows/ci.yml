@@ -34,6 +34,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -146,7 +148,9 @@ jobs:
         shell: bash
         env:
           CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
-        run: bash scripts/windows-tests.sh
+        run: |
+          python3 -B scripts/geo_assets.py --source resources/geo --dest "$RUNNER_TEMP/geo-preflight"
+          bash scripts/windows-tests.sh
       - name: 安装 Windows 固定内核
         shell: bash
         env:
@@ -192,6 +196,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang libclang-dev libgtk-4-dev \
             libwebkitgtk-6.0-dev rpm rpm2cpio cpio squashfs-tools desktop-file-utils
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-nsh-${{ matrix.arch }}
+          cache-bin: false
+          cache-on-failure: false
       - name: 构建并验收 Linux 发行包
         env:
           XRZ_MAX_GLIBC: "2.39"
@@ -286,7 +295,7 @@ jobs:
           ls -lR bundle
           test -f "bundle/XUN Desktop/bin/xun.exe"
           test "$("bundle/XUN Desktop/bin/xun.exe" --version | tr -d '\r')" = "xun $(tr -d '[:space:]' < KERNEL_VERSION)"
-          version=$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')
+          version=$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"], end="")')
           python3 -B scripts/check_windows_resources.py "bundle/XUN Desktop/XUN Desktop.exe" \
             --version "$version" --binary-name "XUN Desktop" --ignore-build
       - name: 代码签名（配置了证书时）

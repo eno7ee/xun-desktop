@@ -75,6 +75,22 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn("if: steps.win_sign.outputs.present == 'true'", windows)
         self.assertNotIn("refs/heads/main", windows)
 
+    def test_windows_python_encoding_and_geo_preflight(self):
+        for workflow in (self.workflow, self.preview):
+            env = workflow.split("\nenv:\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn('  PYTHONUTF8: "1"', env)
+            self.assertIn('  PYTHONIOENCODING: utf-8', env)
+        gate = self.workflow.split("\n  windows:\n", 1)[1].split("\n  linux-bundle:", 1)[0]
+        self.assertLess(gate.index('scripts/geo_assets.py --source resources/geo --dest "$RUNNER_TEMP/geo-preflight"'),
+                        gate.index("bash scripts/windows-tests.sh"))
+
+    def test_linux_bundle_cache_keeps_native_architectures_separate(self):
+        job = self.workflow.split("\n  linux-bundle:", 1)[1].split("\n  windows-bundle:", 1)[0]
+        self.assertIn('key: linux-nsh-${{ matrix.arch }}', job)
+        self.assertIn('cache-bin: false', job)
+        self.assertIn('cache-on-failure: false', job)
+        self.assertLess(job.index("Swatinem/rust-cache@"), job.index("sh scripts/ci-local.sh linux-bundle"))
+
     def test_publish_still_requires_a_release_tag(self):
         publish = self.workflow.split("\n  publish:", 1)[1]
         self.assertIn("needs: [linux-bundle, windows-bundle, macos]", publish)
