@@ -1,0 +1,5 @@
+# Shell scripts and the pinned kernel version are run/read by Git Bash on the
+# Windows runner: keep LF so the shebang and the version string stay intact.
+*.sh text eol=lf
+KERNEL_VERSION text eol=lf
+.githooks/pre-push text eol=lf

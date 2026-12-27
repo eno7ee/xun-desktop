@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+zero=0000000000000000000000000000000000000000
+head=$(git rev-parse HEAD)
+scope=docs
+changed=false
+while read -r _local_ref tip remote_ref base; do
+  [ "$tip" != "$zero" ] || continue
+  changed=true
+  if [ "$(git rev-parse "$tip^{commit}")" != "$head" ]; then
+    echo '当前检出内容不是待推送提交，请先切到目标提交验证。' >&2
+    exit 1
+  fi
+  case "$remote_ref" in refs/tags/*) scope=all ;; esac
+  if [ "$base" = "$zero" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    scope=all
+    continue
+  fi
+  paths=$(git diff --name-only --no-renames "$base" "$tip")
+  while IFS= read -r path; do
+    case "$path" in
+      ''|*.md|tasks/*) ;;
+      KERNEL_VERSION|nsh.json|Cargo.toml|Cargo.lock|crates/xrz-app/Cargo.toml|crates/xrz-app/build.rs|crates/xrz-app/assets/*|resources/geo/*|scripts/*windows*|scripts/release.py|scripts/linux_bundle.py|scripts/geo_assets.py|scripts/macos_bundle.py|scripts/macos-*.sh|scripts/check_nsh_package.py|scripts/prepare_misans.py|scripts/fetch-kernel.sh|.github/workflows/*) scope=all ;;
+      *) if [ "$scope" = docs ]; then scope=push; fi ;;
+    esac
+  done <<EOF
+$paths
+EOF
+done
+[ "$changed" = true ] || exit 0
+git diff --quiet HEAD -- || { echo '请先处理工作区与待推送提交的差异。' >&2; exit 1; }
+exec sh scripts/ci-local.sh "$scope"

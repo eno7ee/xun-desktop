@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a reproducible problem.
+body:
+  - type: markdown
+    attributes:
+      value: "Use the security policy for private reports. Remove all keys, tokens, connection links and personal data."
+  - type: textarea
+    id: version
+    attributes:
+      label: Version and platform
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true

@@ -1,0 +1,218 @@
+#![allow(dead_code)]
+
+pub mod exit_fake;
+pub mod fake_kernel;
+pub mod host;
+
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use nsh_testing::Headless;
+use xrz_model::{ConsoleView, Node, Settings, Store};
+use xrz_share::parse;
+
+pub const TEST_REALITY_PUBLIC_KEY: &str = "ADGUQsFFkQEMLnEeykWWFJ_Iwyk4zb3LSwCVrBIt1Hg";
+
+pub struct BackendGuard;
+
+impl Drop for BackendGuard {
+    fn drop(&mut self) {
+        xrz_app::probes::clear_backend();
+    }
+}
+
+pub fn stub_refused_probe() -> BackendGuard {
+    use xrz_core::connectivity::{LayerEvent, PingOutcome, ProbeReport, TcpOutcome};
+
+    xrz_app::probes::set_backend(std::sync::Arc::new(|_, _, _, _, events| {
+        let _ = events.send(LayerEvent::Done(ProbeReport {
+            icmp: PingOutcome::NoResponse,
+            tcp: TcpOutcome::Refused,
+            tunnel: None,
+            tunnel_probes_exit: false,
+        }));
+    }));
+    BackendGuard
+}
+
+pub fn kernel_bin() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("XC_KERNEL_BIN") {
+        let path = PathBuf::from(raw);
+        if path.is_file() {
+            return Some(path);
+        }
+        eprintln!("XC_KERNEL_BIN={path:?} 不是文件，忽略并回退 bin/ 探测");
+    }
+    let name = if cfg!(windows) { "xun.exe" } else { "xun" };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bin")
+        .join(name);
+    path.is_file().then_some(path)
+}
+
+pub fn wait_enabled(app: &mut Headless, selector: &str, expected: bool, msg: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if app.screen().enabled(selector).unwrap_or(!expected) == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{msg}：{selector} enabled={expected}"
+        );
+        app.wait(Duration::from_millis(50)).expect("推进 UI");
+    }
+}
+
+pub(crate) fn wait_for_saved_view(app: &mut Headless, dir: &Path, expected: ConsoleView) {
+    let path = Store::new(dir).settings_path();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let saved = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
+            .map(|settings| settings.console_view);
+        if saved == Some(expected) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "设置文件未写入最终视图：期望 {expected:?}，实际 {saved:?}"
+        );
+        app.wait(Duration::from_millis(10))
+            .expect("推进 UI 等待保存");
+    }
+}
+
+pub fn free_ports(n: usize) -> Vec<u16> {
+    let listeners: Vec<_> = (0..n)
+        .map(|_| TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0"))
+        .collect();
+    listeners
+        .iter()
+        .map(|listener| listener.local_addr().expect("local_addr").port())
+        .collect()
+}
+
+pub fn temp_data_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "xrz-app-data-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    dir
+}
+
+fn unreachable_reality_link(name: &str, port: u16) -> String {
+    format!(
+        "vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:1\
+         ?type=tcp&security=reality&pbk={TEST_REALITY_PUBLIC_KEY}\
+         &sid=6ba85179&sni=www.microsoft.com&fp=chrome#{name}"
+    )
+    .replace(":1?", &format!(":{port}?"))
+}
+
+pub fn unreachable_reality_node(name: &str, tag: &str) -> Node {
+    let link = unreachable_reality_link(name, 1);
+    let mut node = Node::from(parse(&link).expect("parse"));
+    node.id = format!("node-{tag}");
+    node
+}
+
+pub struct DataDirGuard {
+    _env: EnvGuard,
+    dir: PathBuf,
+}
+
+impl DataDirGuard {
+    pub fn acquire(tag: &str) -> Self {
+        let env = EnvGuard::acquire();
+        let dir = temp_data_dir(tag);
+        env.set_data_dir(&dir);
+        Self { _env: env, dir }
+    }
+}
+
+impl Drop for DataDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub struct EnvGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    data_dir: Option<std::ffi::OsString>,
+    kernel: Option<std::ffi::OsString>,
+}
+
+impl EnvGuard {
+    pub fn acquire() -> Self {
+        let lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let data_dir = std::env::var_os("XUN_DESKTOP_DATA_DIR");
+        let kernel = std::env::var_os("XC_KERNEL_BIN");
+        Self {
+            _lock: lock,
+            data_dir,
+            kernel,
+        }
+    }
+
+    pub fn set_data_dir(&self, dir: &Path) {
+        unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", dir) };
+    }
+
+    pub fn set_kernel(&self, path: &Path) {
+        unsafe { std::env::set_var("XC_KERNEL_BIN", path) };
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match &self.data_dir {
+                Some(value) => std::env::set_var("XUN_DESKTOP_DATA_DIR", value),
+                None => std::env::remove_var("XUN_DESKTOP_DATA_DIR"),
+            }
+            match &self.kernel {
+                Some(value) => std::env::set_var("XC_KERNEL_BIN", value),
+                None => std::env::remove_var("XC_KERNEL_BIN"),
+            }
+        }
+    }
+}
+
+pub fn preset_data_dir(tag: &str, node_names: &[&str]) -> (PathBuf, u16) {
+    let dir = temp_data_dir(tag);
+    let store = Store::new(&dir);
+    let ports = free_ports(3);
+    let socks_port = ports[0];
+    let http_port = ports[1];
+
+    let nodes: Vec<Node> = node_names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| unreachable_reality_node(name, &i.to_string()))
+        .collect();
+    store.save_nodes(&nodes).expect("save nodes");
+
+    let settings = Settings {
+        socks_port,
+        http_port,
+        api_port: ports[2],
+        current_node: nodes.first().map(|n| n.id.clone()),
+        ..Settings::default()
+    };
+    store.save_settings(&settings).expect("save settings");
+
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
+    (dir, socks_port)
+}

@@ -1,0 +1,597 @@
+use nsh_base::theme;
+use nsh_core::prelude::*;
+use xrz_model::{SysProxyProtocols, default_bypass};
+
+use crate::data::DataStore;
+use crate::nav::Nav;
+use crate::proxy::ProxyService;
+use crate::session::{KernelSession, PortIssue};
+use crate::switch::SwitchFlow;
+use crate::ui::{
+    Toasts, Typography, compact_button, default_button, meta_text, micro_label_zh, toggle_chip,
+    warning_color,
+};
+
+use super::shared::{SaveError, save_bar, setting_group};
+
+#[derive(Clone, Copy)]
+pub(super) struct NetworkDraft {
+    socks_text: Signal<String>,
+    http_text: Signal<String>,
+    bypass_text: Signal<String>,
+    port_error: Signal<Option<String>>,
+}
+
+impl NetworkDraft {
+    pub(super) fn bypass_changed(self, settings: &xrz_model::Settings) -> bool {
+        parse_bypass(&self.bypass_text.get()) != settings.sysproxy.bypass
+    }
+
+    pub(super) fn ports_changed(self, settings: &xrz_model::Settings) -> bool {
+        parse_ports(&self.socks_text.get(), &self.http_text.get()).ok()
+            != Some((settings.socks_port, settings.http_port))
+    }
+
+    pub(super) fn new() -> Self {
+        let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
+        let saved = untracked(|| data.settings());
+        Self {
+            socks_text: signal(saved.socks_port.to_string()),
+            http_text: signal(saved.http_port.to_string()),
+            bypass_text: signal(saved.sysproxy.bypass.join(";")),
+            port_error: signal(None),
+        }
+    }
+}
+
+pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
+    let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
+    let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");
+    let proxy = use_context::<ProxyService>().expect("ProxyService context 由 App 提供");
+    proxy.refresh_capability();
+    let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
+    let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
+
+    let NetworkDraft {
+        socks_text,
+        http_text,
+        bypass_text,
+        port_error,
+    } = draft;
+
+    let label = super::shared::save_label(
+        move || parse_ports(&socks_text.get(), &http_text.get()).is_ok(),
+        session.clone(),
+        flow.clone(),
+    );
+    let save = {
+        let (data, session, flow, toasts) =
+            (data.clone(), session.clone(), flow.clone(), toasts.clone());
+        move |receipt| {
+            super::shared::save_parsed(
+                &data,
+                &session,
+                &flow,
+                &toasts,
+                (port_error, receipt),
+                move || parse_ports(&socks_text.get(), &http_text.get()),
+                |values, (socks_port, http_port)| {
+                    let label = match (
+                        values.socks_port != socks_port,
+                        values.http_port != http_port,
+                    ) {
+                        (true, false) => "SOCKS5 端口",
+                        (false, true) => "HTTP 端口",
+                        _ => "端口",
+                    };
+                    values.socks_port = socks_port;
+                    values.http_port = http_port;
+                    label
+                },
+            );
+        }
+    };
+    let ports_dirty = {
+        let data = data.clone();
+        move || draft.ports_changed(&data.settings())
+    };
+    let set_protocols = {
+        let (data, session, proxy, toasts) =
+            (data.clone(), session.clone(), proxy.clone(), toasts.clone());
+        move |next: SysProxyProtocols| {
+            let mut prefs = data.settings().sysproxy;
+            prefs.protocols = next;
+            proxy.update_prefs(&session, &data, &toasts, prefs);
+        }
+    };
+    let apply_bypass = {
+        let (data, session, proxy, toasts) =
+            (data.clone(), session.clone(), proxy.clone(), toasts.clone());
+        move || {
+            let bypass = parse_bypass(&bypass_text.get());
+            bypass_text.set(bypass.join(";"));
+            let mut prefs = data.settings().sysproxy;
+            prefs.bypass = bypass;
+            proxy.update_prefs(&session, &data, &toasts, prefs);
+        }
+    };
+    let reset_bypass = move || {
+        bypass_text.set(default_bypass().join(";"));
+    };
+    let bypass_dirty = {
+        let data = data.clone();
+        move || draft.bypass_changed(&data.settings())
+    };
+    let proxy_blocks_ports: std::rc::Rc<dyn Fn() -> bool> = {
+        let (proxy, data, socks_text, http_text) =
+            (proxy.clone(), data.clone(), socks_text, http_text);
+        std::rc::Rc::new(move || {
+            let changed = [
+                (
+                    data.settings().socks_port,
+                    parse_port("SOCKS5", &socks_text.get()).ok(),
+                ),
+                (
+                    data.settings().http_port,
+                    parse_port("HTTP", &http_text.get()).ok(),
+                ),
+            ]
+            .into_iter()
+            .any(|(saved, edited)| edited.is_some_and(|edited| edited != saved));
+            blocks_port_change(
+                proxy.active(),
+                proxy.state_blocked(),
+                proxy.pending().is_some(),
+                changed,
+            )
+        })
+    };
+
+    let socks_field = element_ref();
+    let http_field = element_ref();
+    let repair = signal(None);
+    effect(move || {
+        if let Some(issue) = nav.take_port_issue() {
+            repair.set(Some(issue));
+            after_answer(move || match issue {
+                PortIssue::Socks(_) => socks_field.focus(),
+                PortIssue::Http(_) => http_field.focus(),
+                PortIssue::Unknown => {}
+            });
+        }
+    });
+    let return_enabled = ports_dirty.clone();
+    let recovery = when(
+        move || repair.get().is_some(),
+        move || {
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(move || match repair.get() {
+                        Some(PortIssue::Socks(port)) => {
+                            format!("启动时 SOCKS5 端口 {port} 绑定失败。修改并保存后返回重试。")
+                        }
+                        Some(PortIssue::Http(port)) => {
+                            format!("启动时 HTTP 端口 {port} 绑定失败。修改并保存后返回重试。")
+                        }
+                        _ => "启动时未能绑定端口。请核对端口和诊断日志。".to_owned(),
+                    })
+                    .flex_1()
+                    .min_w(px(180.0))
+                    .text_sm()
+                    .text_color(|| theme().foreground),
+                )
+                .child(default_button(
+                    "返回控制台",
+                    {
+                        let dirty = return_enabled.clone();
+                        move || !dirty()
+                    },
+                    move || nav.close_settings(),
+                ))
+        },
+    );
+    let ports_save = save_bar(
+        {
+            let proxy_blocks_ports = proxy_blocks_ports.clone();
+            move || !proxy_blocks_ports()
+        },
+        move || match label() {
+            "保存并重启内核" => "保存端口并重启内核",
+            _ => "保存端口",
+        },
+        save,
+        SaveError::BelowActions(port_error),
+        ports_dirty,
+        ("端口", move |data: &DataStore| {
+            let settings = data.settings();
+            socks_text.set(settings.socks_port.to_string());
+            http_text.set(settings.http_port.to_string());
+        }),
+    );
+
+    super::shared::section_scroll(vec![
+        setting_group(
+            "本地入站端口",
+            "",
+            vec![
+                recovery.into_element(),
+                network_row(
+                    "SOCKS5 端口",
+                    port_input(socks_text, port_error, "socks-port", "SOCKS5 端口")
+                        .element_ref(&socks_field),
+                    "",
+                )
+                .into_element(),
+                crate::ui::hairline().into_element(),
+                network_row(
+                    "HTTP 端口",
+                    port_input(http_text, port_error, "http-port", "HTTP 端口")
+                        .element_ref(&http_field),
+                    "系统代理的 HTTP/HTTPS 入口",
+                )
+                .into_element(),
+                when(
+                    {
+                        let proxy_blocks_ports = proxy_blocks_ports.clone();
+                        move || proxy_blocks_ports()
+                    },
+                    move || {
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(meta_text(
+                                "请先回控制台处理系统代理状态，再修改端口。未保存的改动会保留。",
+                            ))
+                            .child(default_button(
+                                "回控制台检查系统代理",
+                                || true,
+                                move || nav.close_settings(),
+                            ))
+                            .into_element()
+                    },
+                )
+                .into_element(),
+                ports_save.into_element(),
+            ],
+        )
+        .into_element(),
+        setting_group(
+            "系统代理",
+            "",
+            vec![
+                proxy_status_panel(&proxy, &session, &toasts).into_element(),
+                when(
+                    {
+                        let ready = proxy_editable();
+                        move || !ready()
+                    },
+                    || meta_text("代理设置暂不可用。请等待切换完成，或回控制台核对系统代理状态。"),
+                )
+                .into_element(),
+                network_row(
+                    "接管协议",
+                    protocol_choices(data.clone(), set_protocols),
+                    "至少选择一项。仅在已接管时立即生效。",
+                )
+                .into_element(),
+                crate::ui::hairline().into_element(),
+                network_row(
+                    "绕过列表",
+                    bypass_control(bypass_text, bypass_dirty, apply_bypass, reset_bypass),
+                    "用分号或换行分隔",
+                )
+                .into_element(),
+            ],
+        )
+        .into_element(),
+    ])
+}
+
+fn proxy_status_panel(
+    proxy: &ProxyService,
+    session: &KernelSession,
+    toasts: &Toasts,
+) -> impl IntoElement {
+    let detail_proxy = proxy.clone();
+    let detail_session = session.clone();
+    let conflict_proxy = proxy.clone();
+    let check_enabled = proxy.clone();
+    let check_action = proxy.clone();
+    let check_toasts = toasts.clone();
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .child(
+            text(move || detail_proxy.status_detail(&detail_session))
+                .test_id("sysproxy-status-detail")
+                .ui_hint()
+                .text_color(move || {
+                    if conflict_proxy.has_conflicts() {
+                        warning_color()
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    compact_button(
+                        "只读核对",
+                        move || check_enabled.can_readonly_check(),
+                        move || check_action.readonly_check(&check_toasts),
+                    )
+                    .test_id("sysproxy-readonly-check"),
+                )
+                .child(dynamic({
+                    let proxy = proxy.clone();
+                    move || {
+                        if proxy.network_changed() {
+                            meta_text("网络已变化，只读核对不会修改系统设置").into_element()
+                        } else {
+                            view().into_element()
+                        }
+                    }
+                })),
+        )
+}
+
+fn network_row(
+    label: &'static str,
+    control: impl IntoElement,
+    hint: &'static str,
+) -> impl IntoElement {
+    network_columns(
+        view()
+            .flex_col()
+            .gap_1()
+            .child(
+                text(label)
+                    .ui_label()
+                    .text_color(move || theme().foreground),
+            )
+            .when(!hint.is_empty(), |v| v.child(meta_text(hint))),
+        control,
+    )
+}
+
+fn network_columns(label: impl IntoElement, control: impl IntoElement) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap_4()
+        .child(
+            view()
+                .w(relative(0.40))
+                .min_w(px(136.0))
+                .flex_shrink_0()
+                .child(label),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(180.0))
+                .flex_col()
+                .items_end()
+                .child(control),
+        )
+}
+
+fn port_input(
+    value: Signal<String>,
+    error: Signal<Option<String>>,
+    test_id: &'static str,
+    label: &'static str,
+) -> Input {
+    let clear = move || error.set(None);
+    crate::ui::tech_input(value, label, move |text: &str| {
+        value.set(text.to_owned());
+        clear();
+    })
+    .test_id(test_id)
+    .w(px(104.0))
+}
+
+fn protocol_choices(
+    data: DataStore,
+    on_change: impl Fn(SysProxyProtocols) + Clone + 'static,
+) -> impl IntoElement {
+    type IsOn = fn(&SysProxyProtocols) -> bool;
+    type Flip = fn(&mut SysProxyProtocols);
+    const PROTOCOLS: [(&str, IsOn, Flip); 3] = [
+        (
+            "HTTP",
+            |protocols| protocols.http,
+            |protocols| protocols.http = !protocols.http,
+        ),
+        (
+            "HTTPS",
+            |protocols| protocols.https,
+            |protocols| protocols.https = !protocols.https,
+        ),
+        (
+            "SOCKS",
+            |protocols| protocols.socks,
+            |protocols| protocols.socks = !protocols.socks,
+        ),
+    ];
+    view()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .w(px(super::shared::CHOICE_WIDTH))
+        .max_w(relative(1.0))
+        .justify_between()
+        .gap_1()
+        .children(PROTOCOLS.map(|(label, is_on, toggle)| {
+            super::shared::choice_cell(protocol_chip(
+                label,
+                data.clone(),
+                is_on,
+                toggle,
+                on_change.clone(),
+            ))
+        }))
+}
+
+fn protocol_chip(
+    label: &'static str,
+    data: DataStore,
+    is_on: fn(&SysProxyProtocols) -> bool,
+    toggle: fn(&mut SysProxyProtocols),
+    on_change: impl Fn(SysProxyProtocols) + 'static,
+) -> impl IntoElement {
+    let can_edit = proxy_editable();
+    let for_disabled = data.clone();
+    let for_selected = data.clone();
+    let for_press = data.clone();
+    toggle_chip(
+        label,
+        move || {
+            let protocols = for_disabled.settings().sysproxy.protocols;
+            can_edit() && !protocols.is_last_on(is_on(&protocols))
+        },
+        move || is_on(&for_selected.settings().sysproxy.protocols),
+        move || {
+            let mut next = for_press.settings().sysproxy.protocols;
+            toggle(&mut next);
+            on_change(next);
+        },
+    )
+}
+
+fn proxy_editable() -> impl Fn() -> bool + Clone {
+    let proxy = use_context::<ProxyService>().expect("ProxyService");
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let flow = use_context::<SwitchFlow>().expect("SwitchFlow");
+    move || proxy.can_update_prefs(&session) && flow.pending().is_none()
+}
+
+fn bypass_control(
+    value: Signal<String>,
+    dirty: impl Fn() -> bool + 'static,
+    apply: impl Fn() + Clone + 'static,
+    reset: impl Fn() + 'static,
+) -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let can_edit = proxy_editable();
+    let can_submit = can_edit.clone();
+    let submit = apply.clone();
+    let dirty: std::rc::Rc<dyn Fn() -> bool> = std::rc::Rc::new(dirty);
+    let dirty_for_hint = std::rc::Rc::clone(&dirty);
+    let dirty_for_button = std::rc::Rc::clone(&dirty);
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .child(
+            view().flex_row().flex_wrap().items_center().gap_2().child(
+                crate::ui::text_field(value, "localhost;127.0.0.1", "绕过列表")
+                    .test_id("sysproxy-bypass")
+                    .multiline(true)
+                    .h(px(80.0))
+                    .py_2()
+                    .ui_data()
+                    .on_submit(move |_: &str| {
+                        if can_submit() {
+                            submit();
+                        }
+                    })
+                    .min_w(px(160.0)),
+            ),
+        )
+        .child(when(
+            move || value.get().chars().all(|c| c == ';' || c.is_whitespace()),
+            || meta_text("留空不绕过任何地址。"),
+        ))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .justify_end()
+                .gap_2()
+                .child(default_button(
+                    "应用绕过列表",
+                    move || can_edit() && dirty_for_button(),
+                    apply,
+                ))
+                .child(default_button("恢复默认", || true, reset))
+                .child(default_button(
+                    "放弃绕过更改",
+                    move || dirty(),
+                    move || value.set(data.settings().sysproxy.bypass.join(";")),
+                )),
+        )
+        .child(when(
+            move || dirty_for_hint(),
+            || micro_label_zh("尚未应用"),
+        ))
+}
+
+fn blocks_port_change(active: bool, leftover: bool, pending: bool, changed: bool) -> bool {
+    changed && (active || leftover || pending)
+}
+
+fn parse_bypass(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in text.split([';', '\n', '\r']) {
+        let entry = entry.trim();
+        if entry.is_empty() || out.iter().any(|kept| kept == entry) {
+            continue;
+        }
+        out.push(entry.to_owned());
+    }
+    out
+}
+
+fn parse_ports(socks: &str, http: &str) -> Result<(u16, u16), String> {
+    let socks = parse_port("SOCKS5", socks)?;
+    let http = parse_port("HTTP", http)?;
+    xrz_model::validate_local_ports(socks, http)?;
+    Ok((socks, http))
+}
+
+fn parse_port(label: &str, text: &str) -> Result<u16, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(format!("{label} 端口不能为空"));
+    }
+    text.parse::<u16>()
+        .map_err(|_| format!("{label} 端口需为 1–65535 的整数"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{blocks_port_change, parse_bypass};
+
+    #[test]
+    fn port_change_is_blocked_while_the_system_proxy_owns_or_is_changing_the_ports() {
+        assert!(blocks_port_change(true, false, false, true));
+        assert!(blocks_port_change(false, true, false, true));
+        assert!(blocks_port_change(false, false, true, true));
+        assert!(!blocks_port_change(true, true, true, false));
+        assert!(!blocks_port_change(false, false, false, true));
+    }
+
+    #[test]
+    fn bypass_accepts_semicolons_newlines_and_deduplicates() {
+        assert_eq!(
+            parse_bypass(" localhost ; 10.*\r\n\nlocalhost; ::1\n 10.* "),
+            vec!["localhost".to_owned(), "10.*".to_owned(), "::1".to_owned()]
+        );
+        assert!(parse_bypass(" ; \n\r\n ").is_empty());
+    }
+}

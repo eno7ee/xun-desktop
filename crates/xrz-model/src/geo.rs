@@ -1,0 +1,513 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeoFile {
+    GeoSite,
+    GeoIp,
+}
+
+impl GeoFile {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::GeoSite => "geosite.dat",
+            Self::GeoIp => "geoip.dat",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GeoAssets {
+    geosite: Option<BTreeSet<String>>,
+    geoip: Option<BTreeSet<String>>,
+}
+
+impl GeoAssets {
+    pub fn load(dir: &Path) -> Self {
+        Self {
+            geosite: read_file(dir.join(GeoFile::GeoSite.file_name())),
+            geoip: read_file(dir.join(GeoFile::GeoIp.file_name())),
+        }
+    }
+
+    pub fn contains(&self, file: GeoFile, name: &str) -> Option<bool> {
+        let set = match file {
+            GeoFile::GeoSite => &self.geosite,
+            GeoFile::GeoIp => &self.geoip,
+        };
+        set.as_ref()
+            .map(|set| set.contains(name) || set.contains(&name.to_ascii_uppercase()))
+    }
+
+    pub fn readable(&self, file: GeoFile) -> bool {
+        match file {
+            GeoFile::GeoSite => self.geosite.is_some(),
+            GeoFile::GeoIp => self.geoip.is_some(),
+        }
+    }
+}
+
+fn read_file(path: std::path::PathBuf) -> Option<BTreeSet<String>> {
+    let bytes = std::fs::read(path).ok()?;
+    read_sections(&bytes)
+}
+
+fn read_sections(bytes: &[u8]) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (field, wire, after_key) = take_key(rest)?;
+        if field == 1 && wire == 2 {
+            let (entry, after_entry) = take_length_delimited(after_key)?;
+            rest = after_entry;
+            names.insert(entry_name(entry)?);
+        } else {
+            rest = skip_value(wire, after_key)?;
+        }
+    }
+    Some(names)
+}
+
+fn entry_name(entry: &[u8]) -> Option<String> {
+    let mut rest = entry;
+    while !rest.is_empty() {
+        let (field, wire, after_key) = take_key(rest)?;
+        if field == 1 && wire == 2 {
+            let (payload, _) = take_length_delimited(after_key)?;
+            let text = std::str::from_utf8(payload).ok()?.to_owned();
+            return (!text.is_empty()).then_some(text);
+        }
+        rest = skip_value(wire, after_key)?;
+    }
+    None
+}
+
+fn take_length_delimited(rest: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, after_len) = take_varint(rest)?;
+    let len = usize::try_from(len).ok()?;
+    let payload = after_len.get(..len)?;
+    Some((payload, &after_len[len..]))
+}
+
+fn take_key(bytes: &[u8]) -> Option<(u64, u8, &[u8])> {
+    let (key, rest) = take_varint(bytes)?;
+    let wire = (key & 0x7) as u8;
+    let field = key >> 3;
+    Some((field, wire, rest))
+}
+
+fn skip_value(wire: u8, bytes: &[u8]) -> Option<&[u8]> {
+    match wire {
+        0 => take_varint(bytes).map(|(_, rest)| rest),
+        1 => bytes.get(8..),
+        2 => {
+            let (len, rest) = take_varint(bytes)?;
+            let len = usize::try_from(len).ok()?;
+            rest.get(len..)
+        }
+        5 => bytes.get(4..),
+        _ => None,
+    }
+}
+
+fn take_varint(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let mut value: u64 = 0;
+    for (index, byte) in bytes.iter().take(10).enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return Some((value, &bytes[index + 1..]));
+        }
+    }
+    None
+}
+
+pub const GEO_LOYALSOLDIER_REPO: &str = "Loyalsoldier/v2ray-rules-dat";
+pub const GEO_METACUBEX_REPO: &str = "MetaCubeX/meta-rules-dat";
+
+const GITHUB_ROOT: &str = "https://github.com";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeoSource {
+    #[default]
+    Loyalsoldier,
+    MetaCubeX,
+    Custom {
+        url: String,
+    },
+}
+
+impl GeoSource {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Loyalsoldier => "Loyalsoldier",
+            Self::MetaCubeX => "MetaCubeX",
+            Self::Custom { .. } => "自定义",
+        }
+    }
+
+    pub fn detail(&self) -> &'static str {
+        match self {
+            Self::Loyalsoldier => "社区维护（默认），分类最全",
+            Self::MetaCubeX => "mihomo 社区维护，更新频繁",
+            Self::Custom { .. } => "目录式前缀：补全 <文件名> 与 <文件名>.sha256sum",
+        }
+    }
+
+    pub fn validate_custom_url(url: &str) -> Result<(), String> {
+        custom_base(url).map(|_| ())
+    }
+
+    pub fn urls(&self, file_name: &str) -> Option<(String, String)> {
+        let base = match self {
+            Self::Loyalsoldier => {
+                format!("{GITHUB_ROOT}/{GEO_LOYALSOLDIER_REPO}/releases/latest/download")
+            }
+            Self::MetaCubeX => {
+                format!("{GITHUB_ROOT}/{GEO_METACUBEX_REPO}/releases/download/latest")
+            }
+            Self::Custom { url } => custom_base(url).ok()?,
+        };
+        Some((
+            format!("{base}/{file_name}"),
+            format!("{base}/{file_name}.sha256sum"),
+        ))
+    }
+}
+
+fn custom_base(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("链接尚不完整".to_owned());
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err("需使用 HTTPS（https://）".to_owned());
+    };
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err("需使用 HTTPS（https://）".to_owned());
+    }
+    if rest.is_empty() {
+        return Err("链接尚不完整".to_owned());
+    }
+    if rest.contains("://")
+        || rest
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '?' | '#' | '\\'))
+    {
+        return Err("链接格式无效".to_owned());
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() {
+        return Err("链接尚不完整".to_owned());
+    }
+    validate_custom_authority(authority)?;
+    Ok(format!("https://{rest}").trim_end_matches('/').to_owned())
+}
+
+fn validate_custom_authority(authority: &str) -> Result<(), String> {
+    if authority.contains('@') || authority.contains('+') {
+        return Err("链接格式无效".to_owned());
+    }
+    let (host, _) =
+        crate::routing::split_host_port(authority, "").map_err(|_| "链接格式无效".to_owned())?;
+    if !host.is_ascii() {
+        return Err("请将国际化域名转换为 Punycode 格式".to_owned());
+    }
+    if !authority.starts_with('[') && !valid_custom_host(host) {
+        return Err("链接格式无效".to_owned());
+    }
+    Ok(())
+}
+
+fn valid_custom_host(host: &str) -> bool {
+    host.bytes().any(|ch| ch.is_ascii_alphanumeric())
+        && host
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'.' | b'_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str) -> Vec<u8> {
+        let mut out = vec![0x0a, name.len() as u8];
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&[0x12, 0x03, 1, 2, 3]);
+        out
+    }
+
+    fn list(entries: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for name in entries {
+            let body = entry(name);
+            out.push(0x0a);
+            out.push(body.len() as u8);
+            out.extend_from_slice(&body);
+        }
+        out
+    }
+
+    #[test]
+    fn reads_top_level_section_names() {
+        let names =
+            read_sections(&list(&["cn", "geolocation-!cn", "private"])).expect("valid wire format");
+        assert_eq!(
+            names.into_iter().collect::<Vec<_>>(),
+            ["cn", "geolocation-!cn", "private"]
+        );
+    }
+
+    #[test]
+    fn skips_unknown_fields_inside_entries() {
+        let mut body = vec![0x18, 0x2a, 0x0a, 0x02];
+        body.extend_from_slice(b"cn");
+        let mut bytes = vec![0x0a, body.len() as u8];
+        bytes.extend_from_slice(&body);
+        let names = read_sections(&bytes).expect("valid");
+        assert!(names.contains("cn"));
+    }
+
+    #[test]
+    fn truncated_or_malformed_data_is_unknown() {
+        assert_eq!(read_sections(&[0x0a, 0x05, 0x0a, 0x02, b'c']), None);
+        assert_eq!(read_sections(&[0x0f, 0x00]), None);
+        assert_eq!(read_sections(&[0x0a, 0x00]), None);
+    }
+
+    #[test]
+    fn missing_directory_is_unknown_not_empty() {
+        let assets = GeoAssets::load(Path::new("/definitely/not/a/geo/dir"));
+        assert_eq!(assets.contains(GeoFile::GeoSite, "cn"), None);
+        assert_eq!(assets.contains(GeoFile::GeoIp, "cn"), None);
+        assert!(!assets.readable(GeoFile::GeoSite));
+    }
+
+    #[test]
+    fn reads_assets_from_directory() {
+        let dir = std::env::temp_dir().join(format!("xrz-geo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("geosite.dat"), list(&["cn", "openai"])).expect("write");
+        std::fs::write(dir.join("geoip.dat"), list(&["private"])).expect("write");
+        let assets = GeoAssets::load(&dir);
+        assert_eq!(assets.contains(GeoFile::GeoSite, "openai"), Some(true));
+        assert_eq!(assets.contains(GeoFile::GeoSite, "github"), Some(false));
+        assert_eq!(assets.contains(GeoFile::GeoIp, "private"), Some(true));
+        assert_eq!(assets.contains(GeoFile::GeoIp, "cn"), Some(false));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn contains_accepts_lowercase_names_for_uppercase_sections_and_keeps_exact_hits() {
+        let dir = std::env::temp_dir().join(format!("xrz-geo-case-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("geosite.dat"), list(&["OPENAI", "CN", "github"])).expect("write");
+        std::fs::write(dir.join("geoip.dat"), list(&["CN"])).expect("write");
+        let assets = GeoAssets::load(&dir);
+        assert_eq!(assets.contains(GeoFile::GeoSite, "openai"), Some(true));
+        assert_eq!(assets.contains(GeoFile::GeoSite, "OPENAI"), Some(true));
+        assert_eq!(assets.contains(GeoFile::GeoSite, "cn"), Some(true));
+        assert_eq!(assets.contains(GeoFile::GeoSite, "github"), Some(true));
+        assert_eq!(assets.contains(GeoFile::GeoSite, "missing"), Some(false));
+        assert_eq!(assets.contains(GeoFile::GeoIp, "cn"), Some(true));
+        assert_eq!(assets.contains(GeoFile::GeoIp, "private"), Some(false));
+        std::fs::remove_file(dir.join("geoip.dat")).expect("remove");
+        let assets = GeoAssets::load(&dir);
+        assert_eq!(assets.contains(GeoFile::GeoIp, "cn"), None);
+        assert_eq!(assets.contains(GeoFile::GeoSite, "openai"), Some(true));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn builtin_sources_point_at_release_direct_links_with_sha256sum() {
+        let (asset, checksum) = GeoSource::Loyalsoldier
+            .urls("geosite.dat")
+            .expect("内置源必有直链");
+        assert_eq!(
+            asset,
+            "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
+        );
+        assert_eq!(
+            checksum,
+            "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat.sha256sum"
+        );
+        let (asset, checksum) = GeoSource::MetaCubeX
+            .urls("geoip.dat")
+            .expect("内置源必有直链");
+        assert_eq!(
+            asset,
+            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
+        );
+        assert_eq!(
+            checksum,
+            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat.sha256sum"
+        );
+    }
+
+    #[test]
+    fn custom_prefix_completes_both_files_and_rejects_non_http() {
+        let custom = GeoSource::Custom {
+            url: "https://mirror.example.com/geo/".to_owned(),
+        };
+        let (asset, checksum) = custom.urls("geosite.dat").expect("合法前缀必有直链");
+        assert_eq!(asset, "https://mirror.example.com/geo/geosite.dat");
+        assert_eq!(
+            checksum,
+            "https://mirror.example.com/geo/geosite.dat.sha256sum"
+        );
+        let no_slash = GeoSource::Custom {
+            url: "https://mirror.example.com/geo".to_owned(),
+        };
+        assert_eq!(no_slash.urls("geosite.dat"), custom.urls("geosite.dat"));
+        assert_eq!(
+            GeoSource::Custom {
+                url: "ftp://example.com/geo".to_owned()
+            }
+            .urls("geosite.dat"),
+            None
+        );
+        assert_eq!(
+            GeoSource::Custom {
+                url: "not a url".to_owned()
+            }
+            .urls("geosite.dat"),
+            None
+        );
+        assert_eq!(
+            GeoSource::Custom {
+                url: "http://mirror.example.com/geo".to_owned()
+            }
+            .urls("geosite.dat"),
+            None
+        );
+    }
+
+    #[test]
+    fn degenerate_custom_prefixes_are_unavailable_not_malformed_links() {
+        for url in ["https://", "https:///", "  ", "https://:8080/geo"] {
+            assert_eq!(
+                GeoSource::Custom {
+                    url: url.to_owned()
+                }
+                .urls("geosite.dat"),
+                None,
+                "退化前缀应判源不可用：{url}"
+            );
+        }
+        let ok = GeoSource::Custom {
+            url: "https://mirror.example.com/geo".to_owned(),
+        };
+        assert_eq!(
+            ok.urls("geosite.dat").expect("正常前缀必有直链").0,
+            "https://mirror.example.com/geo/geosite.dat"
+        );
+    }
+
+    #[test]
+    fn custom_prefix_is_case_insensitive_on_scheme_and_tolerates_paste_whitespace() {
+        let (asset, checksum) = GeoSource::Custom {
+            url: "  HTTPS://Mirror.example.com/geo/".to_owned(),
+        }
+        .urls("geosite.dat")
+        .expect("大写 scheme 与首尾空白不该被拒绝");
+        assert_eq!(asset, "https://Mirror.example.com/geo/geosite.dat");
+        assert_eq!(
+            checksum,
+            "https://Mirror.example.com/geo/geosite.dat.sha256sum"
+        );
+        assert_eq!(
+            GeoSource::Custom {
+                url: "HTTP://mirror.example.com/geo".to_owned()
+            }
+            .urls("geosite.dat"),
+            None
+        );
+    }
+
+    #[test]
+    fn custom_url_validation_is_the_single_rule_for_urls() {
+        for url in [
+            "https://mirror.example.com/geo",
+            "  HTTPS://Mirror.example.com/geo/  ",
+            "https://127.0.0.1:8443/geo",
+            "https://[2001:db8::1]:8443/geo",
+            "https://mirror.example.com/geo//",
+            "https://xn--fsqu00a.example/geo",
+        ] {
+            assert_eq!(GeoSource::validate_custom_url(url), Ok(()), "{url}");
+            assert!(
+                GeoSource::Custom {
+                    url: url.to_owned()
+                }
+                .urls("geosite.dat")
+                .is_some(),
+                "{url}"
+            );
+        }
+        for url in [
+            "",
+            "   ",
+            "https://",
+            "https:///geo",
+            "https://:8443/geo",
+            "http://mirror.example.com/geo",
+            "ftp://mirror.example.com/geo",
+            "mirror.example.com/geo",
+            "https://mirror.example.com/geo path",
+            "https://mirror.example.com/geo?raw=1",
+            "https://mirror.example.com/geo#frag",
+            "https://user:pass@mirror.example.com/geo",
+            "https://mirror.example.com:0/geo",
+            "https://mirror.example.com:70000/geo",
+            "https://mirror.example.com:abc/geo",
+            "https://mirror.example.com:+443/geo",
+            "https://[2001:db8::1]:+443/geo",
+            "https://2001:db8::1/geo",
+            "https://[2001:db8::1/geo",
+            "https://exa!mple.com/geo",
+            "https://例子.example/geo",
+        ] {
+            let error = GeoSource::validate_custom_url(url).expect_err(url);
+            assert!(!error.contains("mirror.example.com"), "{error}");
+            assert!(
+                GeoSource::Custom {
+                    url: url.to_owned()
+                }
+                .urls("geosite.dat")
+                .is_none(),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            GeoSource::validate_custom_url("http://mirror.example.com/geo"),
+            Err("需使用 HTTPS（https://）".to_owned())
+        );
+        assert_eq!(
+            GeoSource::validate_custom_url("https://"),
+            Err("链接尚不完整".to_owned())
+        );
+    }
+
+    #[test]
+    fn serde_uses_snake_case_and_defaults_to_loyalsoldier() {
+        assert_eq!(GeoSource::default(), GeoSource::Loyalsoldier);
+        assert_eq!(
+            serde_json::from_str::<GeoSource>("\"loyalsoldier\"").expect("snake_case 命名"),
+            GeoSource::Loyalsoldier
+        );
+        assert_eq!(
+            serde_json::from_str::<GeoSource>("\"meta_cube_x\"").expect("snake_case 命名"),
+            GeoSource::MetaCubeX
+        );
+        let custom = GeoSource::Custom {
+            url: "https://m.example.com/".to_owned(),
+        };
+        let json = serde_json::to_string(&custom).expect("序列化");
+        assert!(
+            json.contains("custom") && json.contains("m.example.com"),
+            "{json}"
+        );
+    }
+}

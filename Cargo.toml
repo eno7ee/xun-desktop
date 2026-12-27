@@ -1,0 +1,9 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/xrz-core",
+    "crates/xrz-share",
+    "crates/xrz-model",
+    "crates/xrz-sysproxy",
+    "crates/xrz-app",
+]

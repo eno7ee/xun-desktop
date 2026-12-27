@@ -1,0 +1,1491 @@
+mod report;
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use nsh_base::{alert_dialog, menu, menu_item, theme};
+use nsh_core::prelude::*;
+use xrz_core::logs::STDERR_PREFIX;
+use xrz_model::LogLevel;
+use xrz_model::settings::ProbeMode;
+
+use crate::data::DataStore;
+use crate::events::{EventKind, Events, SessionEvent};
+use crate::session::KernelSession;
+use crate::switch::SwitchFlow;
+
+use super::shared::{setting_group, setting_row};
+use crate::ui::accent::accent_primary;
+use crate::ui::{
+    IconName, Toasts, Typography, copy_with_toast, default_button, destructive_color, empty_state,
+    footer_meta, hairline, menu_item_surface, menu_popup, mono_family, quiet_button, radio_chip,
+    static_button, success_color, warning_color,
+};
+
+const LOG_CHOICES: [(LogLevel, &str); 4] = [
+    (LogLevel::Debug, "调试"),
+    (LogLevel::Info, "信息"),
+    (LogLevel::Warning, "警告"),
+    (LogLevel::Error, "错误"),
+];
+
+fn log_level_choices(value: Signal<LogLevel>) -> impl IntoElement {
+    let mut row = super::shared::choice_group();
+    for (level, label) in LOG_CHOICES {
+        row = row.child(super::shared::choice_cell(radio_chip(
+            label,
+            "记录级别",
+            || true,
+            move || value.get() == level,
+            move || value.set(level),
+        )));
+    }
+    row
+}
+
+fn probe_mode_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
+    let mut row = super::shared::choice_group();
+    for mode in [ProbeMode::Full, ProbeMode::Quick, ProbeMode::TunnelExit] {
+        let for_checked = data.clone();
+        let for_select = data.clone();
+        let toasts_select = toasts.clone();
+        row = row.child(radio_chip(
+            mode.label(),
+            "探测档位",
+            || true,
+            move || for_checked.settings().probe.mode == mode,
+            move || {
+                if let Err(error) = for_select.set_probe_mode(mode) {
+                    toasts_select.failure("保存探测档位失败", error);
+                }
+            },
+        ));
+    }
+    row
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DiagnosticsDraft {
+    query: Signal<String>,
+    level: Signal<LevelFilter>,
+    log_level: Signal<LogLevel>,
+    level_error: Signal<Option<String>>,
+}
+
+impl DiagnosticsDraft {
+    pub(super) fn new() -> Self {
+        let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
+        Self {
+            query: signal(String::new()),
+            level: signal(LevelFilter::All),
+            log_level: signal(untracked(|| data.settings()).log_level),
+            level_error: signal(None),
+        }
+    }
+
+    pub(super) fn log_level_changed(&self, settings: &xrz_model::Settings) -> bool {
+        log_level_draft_changed(self.log_level.get(), settings.log_level)
+    }
+}
+
+fn log_level_draft_changed(current: LogLevel, saved: LogLevel) -> bool {
+    current != saved
+}
+
+pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
+    let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
+    let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");
+    let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
+    let events = use_context::<Events>().expect("Events context 由 App 提供");
+
+    let DiagnosticsDraft {
+        query,
+        level,
+        log_level,
+        level_error,
+    } = draft;
+
+    let save = {
+        let (data, session, flow, toasts) =
+            (data.clone(), session.clone(), flow.clone(), toasts.clone());
+        move |receipt: super::shared::SaveReceipt| {
+            let mut values = data.kernel_config();
+            values.log_level = log_level.get();
+            match crate::switch::apply_kernel_config(&data, &session, &flow, &toasts, values) {
+                Ok(result) => {
+                    level_error.set(None);
+                    receipt.complete("记录级别", result);
+                }
+                Err(message) => {
+                    level_error.set(Some(message.clone()));
+                    toasts.failure("设置保存失败", message);
+                }
+            }
+        }
+    };
+    let level_dirty = {
+        let data = data.clone();
+        move || log_level_draft_changed(log_level.get(), data.settings().log_level)
+    };
+    let label = {
+        let session = session.clone();
+        let flow = flow.clone();
+        move || {
+            let plan = crate::switch::plan_config_apply(&session.phase(), flow.pending().is_some());
+            if plan == crate::switch::ConfigApply::SaveAndRestart {
+                "保存并重启内核"
+            } else {
+                "保存"
+            }
+        }
+    };
+
+    let state = LogsState::from_session(session.clone(), query, level);
+    let filtered = state.filtered;
+
+    let copy = {
+        let toasts = toasts.clone();
+        move || {
+            let lines = filtered.with(|f| {
+                f.indices
+                    .iter()
+                    .map(|&index| strip_ansi(&f.lines[index]))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            if lines.is_empty() {
+                toasts.info("没有可复制的日志");
+                return;
+            }
+            let count = lines.lines().count();
+            copy_with_toast(
+                &toasts,
+                lines,
+                format!("已复制 {count} 行，内容可能包含敏感信息"),
+            );
+        }
+    };
+    let clear = {
+        let session = session.clone();
+        move || {
+            let session = session.clone();
+            spawn(async move {
+                let answer = alert_dialog()
+                    .title("清空日志？")
+                    .description("包括筛选未显示的日志。清空后无法恢复。")
+                    .cancel("cancel", "取消")
+                    .destructive("clear", "清空")
+                    .show()
+                    .await;
+                if matches!(answer, Ok(result) if result.action.as_deref() == Some("clear")) {
+                    session.clear_logs();
+                }
+            });
+        }
+    };
+
+    let detail_data = data.clone();
+    super::shared::section_scroll(vec![
+        logs_card(state, events, copy, clear).into_element(),
+        setting_group(
+            "诊断设置",
+            "记录级别在内核重启后生效",
+            vec![
+                setting_row("记录级别", log_level_choices(log_level), "").into_element(),
+                crate::ui::hairline().into_element(),
+                super::shared::setting_row_dynamic_hint(
+                    "探测档位",
+                    probe_mode_choices(data.clone(), toasts.clone()),
+                    text(move || detail_data.settings().probe.mode.detail())
+                        .ui_hint()
+                        .text_color(|| theme().muted_foreground)
+                        .into_element(),
+                )
+                .into_element(),
+                crate::ui::hairline().into_element(),
+                setting_row(
+                    "错误记录",
+                    default_button("打开错误记录…", || true, {
+                        let toasts = toasts.clone();
+                        move || toasts.open_records()
+                    }),
+                    "本次运行的错误和未显示的通知",
+                )
+                .into_element(),
+            ],
+        )
+        .into_element(),
+    ])
+    .child(super::shared::save_bar(
+        || true,
+        label,
+        save,
+        super::shared::SaveError::AboveActions(level_error),
+        level_dirty,
+        ("记录级别", move |data: &DataStore| {
+            log_level.set(data.settings().log_level)
+        }),
+    ))
+}
+
+#[derive(Clone)]
+struct LogsState {
+    query: Signal<String>,
+    level: Signal<LevelFilter>,
+    dismissed: Signal<Option<u64>>,
+    epoch: Memo<u64>,
+    filtered: Memo<Rc<FilteredLogs>>,
+    lines: Rc<dyn Fn() -> Rc<Vec<String>>>,
+    dropped: Rc<dyn Fn() -> u64>,
+}
+
+impl LogsState {
+    fn from_session(
+        session: KernelSession,
+        query: Signal<String>,
+        level: Signal<LevelFilter>,
+    ) -> Self {
+        let for_epoch = session.clone();
+        let for_lines = session.clone();
+        let lines: Rc<dyn Fn() -> Rc<Vec<String>>> = Rc::new(move || for_lines.log_lines());
+        let epoch = computed(move || for_epoch.log_epoch());
+        let dropped: Rc<dyn Fn() -> u64> = Rc::new(move || session.logs_dropped());
+        Self {
+            query,
+            level,
+            dismissed: signal(None),
+            epoch,
+            filtered: filtered_logs(query, level, lines.clone(), epoch, dropped.clone()),
+            lines,
+            dropped,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LevelFilter {
+    #[default]
+    All,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LevelFilter {
+    fn matches(self, level: LineLevel) -> bool {
+        match self {
+            LevelFilter::All => true,
+            LevelFilter::Info => level == LineLevel::Info,
+            LevelFilter::Warn => level == LineLevel::Warn,
+            LevelFilter::Error => level == LineLevel::Error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+fn body_level(body: &str) -> LineLevel {
+    split_level(body)
+        .map(|(_, level, _)| level)
+        .unwrap_or(LineLevel::Info)
+}
+
+fn split_level(body: &str) -> Option<(&str, LineLevel, &str)> {
+    let body = body.strip_prefix(STDERR_PREFIX).unwrap_or(body);
+    let (word, level) = if body.starts_with("ERROR ") {
+        ("ERROR", LineLevel::Error)
+    } else if body.starts_with("WARN ") {
+        ("WARN", LineLevel::Warn)
+    } else if body.starts_with("INFO ") {
+        ("INFO", LineLevel::Info)
+    } else if body.starts_with("DEBUG ") {
+        ("DEBUG", LineLevel::Info)
+    } else if body.starts_with("TRACE ") {
+        ("TRACE", LineLevel::Info)
+    } else {
+        return None;
+    };
+    Some((word, level, &body[word.len()..]))
+}
+
+struct IndexedLog {
+    level: LineLevel,
+    time: Option<String>,
+    text: String,
+}
+
+impl IndexedLog {
+    fn parse(line: &str, zone: &jiff::tz::TimeZone) -> Self {
+        let clean = strip_ansi(line);
+        let (time, level) = match split_time_in(&clean, zone) {
+            Some((time, body)) => (Some(time), body_level(&body)),
+            None => (None, body_level(&clean)),
+        };
+        Self {
+            level,
+            time,
+            text: clean.to_lowercase(),
+        }
+    }
+
+    fn matches(&self, needle: &str, level: LevelFilter) -> bool {
+        level.matches(self.level)
+            && (needle.is_empty()
+                || self.text.contains(needle)
+                || self.time.as_ref().is_some_and(|time| time.contains(needle)))
+    }
+}
+
+#[derive(Default)]
+struct LogIndex {
+    epoch: u64,
+    dropped: u64,
+    lines: Rc<Vec<String>>,
+    rows: VecDeque<IndexedLog>,
+}
+
+impl LogIndex {
+    fn update(&mut self, epoch: u64, dropped: u64, lines: Rc<Vec<String>>) {
+        if epoch == self.epoch && dropped == self.dropped && Rc::ptr_eq(&lines, &self.lines) {
+            return;
+        }
+        let removed = dropped
+            .saturating_sub(self.dropped)
+            .min(self.rows.len() as u64) as usize;
+        if epoch == self.epoch
+            && dropped >= self.dropped
+            && lines.starts_with(&self.lines[removed..])
+        {
+            self.rows.drain(..removed);
+        } else {
+            self.rows.clear();
+        }
+        let added = &lines[self.rows.len()..];
+        self.rows.extend(
+            added
+                .iter()
+                .map(|line| IndexedLog::parse(line, crate::clock::system_zone())),
+        );
+        self.epoch = epoch;
+        self.dropped = dropped;
+        self.lines = lines;
+    }
+
+    fn filter(&self, needle: &str, level: LevelFilter) -> FilteredLogs {
+        let mut result = FilteredLogs {
+            lines: self.lines.clone(),
+            dropped: self.dropped,
+            indices: Vec::new(),
+            errors: 0,
+            warns: 0,
+        };
+        for (index, row) in self.rows.iter().enumerate() {
+            if row.matches(needle, level) {
+                result.indices.push(index);
+                match row.level {
+                    LineLevel::Error => result.errors += 1,
+                    LineLevel::Warn => result.warns += 1,
+                    LineLevel::Info => {}
+                }
+            }
+        }
+        result
+    }
+}
+
+#[derive(PartialEq)]
+struct FilteredLogs {
+    lines: Rc<Vec<String>>,
+    dropped: u64,
+    indices: Vec<usize>,
+    errors: usize,
+    warns: usize,
+}
+
+impl FilteredLogs {
+    fn new_count(&self, baseline: u64) -> usize {
+        let first = baseline.saturating_sub(self.dropped);
+        self.indices.len()
+            - self
+                .indices
+                .partition_point(|&index| (index as u64) < first)
+    }
+
+    fn get(&self, index: usize) -> Option<&String> {
+        self.indices.get(index).map(|&i| &self.lines[i])
+    }
+}
+
+fn filtered_logs(
+    query: Signal<String>,
+    level: Signal<LevelFilter>,
+    lines: Rc<dyn Fn() -> Rc<Vec<String>>>,
+    epoch: Memo<u64>,
+    dropped: Rc<dyn Fn() -> u64>,
+) -> Memo<Rc<FilteredLogs>> {
+    let index = RefCell::new(LogIndex::default());
+    computed(move || {
+        let needle = query.get().trim().to_lowercase();
+        let mut index = index.borrow_mut();
+        index.update(epoch.get(), dropped(), lines());
+        Rc::new(index.filter(&needle, level.get()))
+    })
+}
+
+fn logs_card(
+    state: LogsState,
+    events: Events,
+    copy: impl Fn() + 'static,
+    clear: impl Fn() + 'static,
+) -> impl IntoElement {
+    super::shared::group_surface()
+        .flex_col()
+        .child(logs_header(state.clone(), copy, clear))
+        .child(events_section(events))
+        .child(dropped_banner(state.clone()))
+        .child(
+            view()
+                .h(|| px((window().height.0 * 0.30).max(180.0)))
+                .child(logs_body(state.clone())),
+        )
+        .child(logs_footer(state))
+}
+
+fn events_section(events: Events) -> impl IntoElement {
+    dynamic(move || {
+        let all = events.list().get();
+        if all.is_empty() {
+            return view().into_element();
+        }
+        view()
+            .flex_col()
+            .flex_shrink_0()
+            .child(hairline())
+            .child(
+                view()
+                    .px(px(crate::ui::CONTENT_INSET))
+                    .pt_2()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        text("本次会话")
+                            .text_xs()
+                            .text_color(move || theme().muted_foreground),
+                    ),
+            )
+            .child(
+                scroll().flex_shrink_0().max_h(px(180.0)).child(
+                    view()
+                        .px(px(crate::ui::CONTENT_INSET))
+                        .pt_1()
+                        .flex_col()
+                        .gap_1()
+                        .children(all.iter().rev().cloned().map(event_row)),
+                ),
+            )
+            .child(view().h(px(8.0)))
+            .child(hairline())
+            .into_element()
+    })
+}
+
+fn event_row(event: SessionEvent) -> impl IntoElement {
+    let tint = match event.kind {
+        EventKind::Info => theme().muted_foreground,
+        EventKind::Success => success_color(),
+        EventKind::Failure => destructive_color(),
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .child(
+            text(event.at)
+                .font_family(mono_family)
+                .text_xs()
+                .flex_shrink_0()
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text(event.kind.word())
+                .text_xs()
+                .flex_shrink_0()
+                .text_color(move || tint),
+        )
+        .child(
+            text(event.text)
+                .text_xs()
+                .min_w_0()
+                .text_color(move || theme().foreground),
+        )
+}
+
+fn logs_header(
+    state: LogsState,
+    copy: impl Fn() + 'static,
+    clear: impl Fn() + 'static,
+) -> impl IntoElement {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .px(px(crate::ui::CONTENT_INSET))
+        .py_3()
+        .flex_shrink_0()
+        .child(search_input(state.query))
+        .child(level_chips(state.level))
+        .child(logs_actions_menu(copy, clear, move || {
+            !state.query.get().trim().is_empty() || state.level.get() != LevelFilter::All
+        }))
+}
+
+fn logs_actions_menu(
+    copy: impl Fn() + 'static,
+    clear: impl Fn() + 'static,
+    filtered: impl Fn() -> bool + 'static,
+) -> impl IntoElement {
+    let item = |label: &'static str| {
+        menu_item_surface(menu_item())
+            .child(text(label).text_sm().text_color(move || theme().foreground))
+    };
+    let m = menu_popup(menu().offset(px(4.0)), None);
+    m.trigger(
+        crate::ui::icon_button(IconName::Ellipsis)
+            .label("日志操作")
+            .test_id("logs-menu"),
+    )
+    .child(
+        menu_item_surface(menu_item())
+            .child(
+                text(move || {
+                    if filtered() {
+                        "复制保留日志中的筛选结果（可能含敏感信息）"
+                    } else {
+                        "复制已保留的日志（可能含敏感信息）"
+                    }
+                })
+                .text_sm()
+                .text_color(move || theme().foreground),
+            )
+            .on_select(copy),
+    )
+    .child(crate::ui::menu_separator())
+    .child(item("脱敏诊断报告…").on_select(report::preview))
+    .child(item("清空日志").on_select(clear))
+}
+
+fn level_chips(level: Signal<LevelFilter>) -> impl IntoElement {
+    const FILTERS: [(LevelFilter, &str); 4] = [
+        (LevelFilter::All, "全部"),
+        (LevelFilter::Info, "信息"),
+        (LevelFilter::Warn, "警告"),
+        (LevelFilter::Error, "错误"),
+    ];
+    view()
+        .flex_row()
+        .gap_1()
+        .flex_wrap()
+        .children(FILTERS.map(|(filter, label)| {
+            radio_chip(
+                label,
+                "日志过滤",
+                || true,
+                move || level.get() == filter,
+                move || level.set(filter),
+            )
+        }))
+}
+
+fn dropped_banner(state: LogsState) -> impl IntoElement {
+    let st = state.clone();
+    let for_button = state;
+    dynamic(move || {
+        let dropped = (st.dropped)();
+        if dropped == 0 || st.dismissed.get() == Some(st.epoch.get()) {
+            return view().into_element();
+        }
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px(px(crate::ui::CONTENT_INSET))
+            .py_2()
+            .flex_shrink_0()
+            .bg(move || warning_color().opacity(0.08))
+            .child(
+                text(format!("内核输出超过保留上限，最早 {dropped} 行未保留"))
+                    .text_xs()
+                    .text_color(warning_color),
+            )
+            .child(quiet_button("知道了", move || {
+                for_button.dismissed.set(Some(for_button.epoch.get()))
+            }))
+            .into_element()
+    })
+}
+
+fn logs_body(state: LogsState) -> impl IntoElement {
+    let st = state;
+    let empty = computed(move || st.filtered.with(|f| f.indices.is_empty()));
+    dynamic(move || {
+        if empty.get() {
+            if (st.lines)().is_empty() {
+                empty_state(Some(IconName::File), "暂无日志", "", view().into_element())
+                    .into_element()
+            } else {
+                let for_reset = st.clone();
+                let reset = move || {
+                    for_reset.query.set(String::new());
+                    for_reset.level.set(LevelFilter::All);
+                };
+                empty_state(
+                    Some(IconName::Search),
+                    "无匹配日志",
+                    "",
+                    static_button("清空筛选", reset).into_element(),
+                )
+                .into_element()
+            }
+        } else {
+            let _reading_scope = (st.epoch.get(), st.query.get(), st.level.get());
+            list_area(st.clone()).into_element()
+        }
+    })
+}
+
+fn search_input(query: Signal<String>) -> impl IntoElement {
+    crate::ui::text_field(query, "搜索日志", "搜索日志")
+        .test_id("log-search")
+        .min_w(px(120.0))
+}
+
+fn logs_footer_text(visible: usize, errors: usize, warns: usize, dropped: u64) -> String {
+    let mut out = format!("{visible} 行日志 · {errors} 错误 · {warns} 警告");
+    if dropped > 0 {
+        out.push_str(&format!(" · 已丢弃 {dropped} 行"));
+    }
+    out
+}
+
+fn logs_footer(state: LogsState) -> impl IntoElement {
+    let st = state;
+    dynamic(move || {
+        let lines = st.filtered.get();
+        if lines.indices.is_empty() {
+            return view().into_element();
+        }
+        view()
+            .px(px(crate::ui::CONTENT_INSET))
+            .py_2()
+            .flex_shrink_0()
+            .child(footer_meta(logs_footer_text(
+                lines.indices.len(),
+                lines.errors,
+                lines.warns,
+                lines.dropped,
+            )))
+            .into_element()
+    })
+}
+
+const LOG_ROW_H: f32 = 18.0;
+
+const TIME_COL_W: f32 = 92.0;
+
+fn list_area(state: LogsState) -> impl IntoElement {
+    let filtered = state.filtered;
+    let for_items = state.filtered;
+    let query = state.query;
+    let at_end = signal(true);
+    let baseline = signal(untracked(|| {
+        (state.dropped)() + (state.lines)().len() as u64
+    }));
+    let list_ref = element_ref();
+    let lines = state.lines.clone();
+    let dropped = state.dropped.clone();
+    effect(move || {
+        if at_end.get() {
+            baseline.set(dropped() + lines().len() as u64);
+        }
+    });
+    view()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(
+            scroll().horizontal().flex_1().min_h_0().child(
+                list(
+                    move || filtered.with(|f| f.indices.len()),
+                    move |at| {
+                        let line = computed(move || {
+                            for_items
+                                .with(|f| f.get(at.index()).cloned())
+                                .unwrap_or_default()
+                        });
+                        log_line(line, query)
+                    },
+                )
+                .test_id("log-list")
+                .follow_end(px(48.0))
+                .initial_scroll_at_end()
+                .estimated_item_size(px(LOG_ROW_H))
+                .flex_1()
+                .element_ref(&list_ref)
+                .on_viewable_items_change(move |v: &ViewableItems| {
+                    let total = filtered.with(|f| f.indices.len());
+                    let at = v.viewable.is_some_and(|(_, last)| last + 1 >= total);
+                    at_end.set(at);
+                }),
+            ),
+        )
+        .child(follow_pill(state, at_end, baseline, list_ref))
+}
+
+fn follow_pill(
+    state: LogsState,
+    at_end: Signal<bool>,
+    baseline: Signal<u64>,
+    list_ref: ElementRef,
+) -> impl IntoElement {
+    let filtered = state.filtered;
+    dynamic(move || {
+        if at_end.get() || filtered.with(|f| f.indices.is_empty()) {
+            return view().into_element();
+        }
+        let new_count = filtered.with(|f| f.new_count(baseline.get()));
+        let label = if new_count > 0 {
+            format!("↓ {new_count} 行新日志")
+        } else {
+            "↓ 回到底部".to_owned()
+        };
+        crate::ui::primary_button(label, || true, move || list_ref.scroll_to_end(false))
+            .absolute()
+            .bottom(px(16.0))
+            .right(px(16.0))
+            .into_element()
+    })
+}
+
+fn log_line(line: Memo<String>, query: Signal<String>) -> impl IntoElement {
+    view()
+        .flex_row()
+        .gap_2()
+        .px(px(crate::ui::CONTENT_INSET))
+        .app_class("whitespace-nowrap")
+        .child(dynamic(move || {
+            let line = line.get();
+            let clean = strip_ansi(&line);
+            let clean = clean.as_ref();
+            let needle = query.get().trim().to_lowercase();
+            let (time, body) = match split_time(clean) {
+                Some((time, message)) => (Some(time), message),
+                None => (None, clean.to_owned()),
+            };
+            match (time, split_level(&body)) {
+                (Some(time), Some((word, level, rest))) => {
+                    grid_row(&time, Some((word, level)), rest, &needle).into_element()
+                }
+                (Some(time), None) => grid_row(&time, None, &body, &needle).into_element(),
+                (None, Some((word, level, rest))) => {
+                    lead_row(word, level, rest, &needle).into_element()
+                }
+                (None, None) => plain_row(&body, &needle).into_element(),
+            }
+        }))
+}
+
+fn level_word_color(level: LineLevel) -> AdaptiveColor {
+    match level {
+        LineLevel::Error => destructive_color(),
+        LineLevel::Warn => warning_color(),
+        LineLevel::Info => theme().muted_foreground,
+    }
+}
+
+fn level_dot(level: Option<LineLevel>) -> impl IntoElement {
+    let mut slot = view().w(px(8.0)).flex_shrink_0().flex_row().items_center();
+    if let Some(level @ (LineLevel::Error | LineLevel::Warn)) = level {
+        let color = match level {
+            LineLevel::Error => destructive_color(),
+            _ => warning_color(),
+        };
+        slot = slot.child(
+            view()
+                .w(px(8.0))
+                .h(px(8.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(move || color),
+        );
+    }
+    slot.into_element()
+}
+
+fn grid_row(
+    time: &str,
+    level: Option<(&str, LineLevel)>,
+    rest: &str,
+    needle: &str,
+) -> impl IntoElement {
+    let row = view()
+        .flex_row()
+        .gap_2()
+        .child(level_dot(level.map(|(_, l)| l)))
+        .child(
+            text(time.to_owned())
+                .text_xs()
+                .font_family(mono_family)
+                .text_color(move || theme().muted_foreground)
+                .flex_shrink_0()
+                .w(px(TIME_COL_W)),
+        );
+    match level {
+        Some((word, l)) => row.child(
+            view()
+                .flex_row()
+                .gap_0()
+                .child(
+                    text(word.to_owned())
+                        .text_xs()
+                        .font_family(mono_family)
+                        .text_color(move || level_word_color(l)),
+                )
+                .child(message_text(rest.to_owned(), needle.to_owned())),
+        ),
+        None => row.child(message_text(rest.to_owned(), needle.to_owned())),
+    }
+}
+
+fn lead_row(word: &str, level: LineLevel, rest: &str, needle: &str) -> impl IntoElement {
+    view()
+        .flex_row()
+        .gap_2()
+        .child(level_dot(Some(level)))
+        .child(
+            view()
+                .flex_row()
+                .gap_0()
+                .child(
+                    text(word.to_owned())
+                        .text_xs()
+                        .font_family(mono_family)
+                        .text_color(move || level_word_color(level)),
+                )
+                .child(message_text(rest.to_owned(), needle.to_owned())),
+        )
+}
+
+fn plain_row(body: &str, needle: &str) -> impl IntoElement {
+    view()
+        .flex_row()
+        .gap_2()
+        .child(message_text(body.to_owned(), needle.to_owned()))
+}
+
+fn message_text(rest: String, needle: String) -> impl IntoElement {
+    let spans = highlight_spans(&rest, &needle);
+    view()
+        .flex_row()
+        .gap_0()
+        .children(spans.into_iter().map(|(seg, hit)| {
+            let cell = view().flex_row().child(
+                text(seg)
+                    .text_xs()
+                    .font_family(mono_family)
+                    .text_color(move || theme().foreground),
+            );
+            if hit {
+                cell.rounded(px(2.0))
+                    .bg(move || accent_primary().opacity(0.25))
+            } else {
+                cell
+            }
+        }))
+}
+
+fn highlight_spans(rest: &str, needle: &str) -> Vec<(String, bool)> {
+    if needle.is_empty() {
+        return vec![(rest.to_owned(), false)];
+    }
+    let lower = rest.to_lowercase();
+    if lower.len() != rest.len() {
+        return vec![(rest.to_owned(), false)];
+    }
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut pos = 0usize;
+    while let Some(found) = lower[pos..].find(needle) {
+        let at = pos + found;
+        let end = at + needle.len();
+        if at > start {
+            out.push((rest[start..at].to_owned(), false));
+        }
+        out.push((rest[at..end].to_owned(), true));
+        start = end;
+        pos = end;
+        if out.len() >= 15 {
+            break;
+        }
+    }
+    if start < rest.len() {
+        out.push((rest[start..].to_owned(), false));
+    }
+    out
+}
+
+fn split_time(line: &str) -> Option<(String, String)> {
+    split_time_in(line, crate::clock::system_zone())
+}
+
+fn split_time_in(line: &str, zone: &jiff::tz::TimeZone) -> Option<(String, String)> {
+    let (head, body) = match line.strip_prefix(STDERR_PREFIX) {
+        Some(rest) => (STDERR_PREFIX, rest),
+        None => ("", line),
+    };
+    let bytes = body.as_bytes();
+    if bytes.len() < 24
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'.'
+    {
+        return None;
+    }
+    let digits = bytes[20..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if !(3..=9).contains(&digits) || bytes.get(20 + digits) != Some(&b'Z') {
+        return None;
+    }
+    let message = format!("{head}{}", body[21 + digits..].trim_start());
+    let at = body[..21 + digits].parse::<jiff::Timestamp>().ok()?;
+    let local = at.to_zoned(zone.clone());
+    let time = format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        local.hour(),
+        local.minute(),
+        local.second(),
+        local.millisecond()
+    );
+    Some((time, message))
+}
+
+fn strip_ansi(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains('\x1b') {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        if chars.peek() == Some(&'[') {
+            chars.next();
+            for f in chars.by_ref() {
+                if f.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+    use std::time::Duration;
+
+    fn card_state(lines: Vec<String>, dropped: u64) -> LogsState {
+        let query = signal(String::new());
+        let level = signal(LevelFilter::All);
+        let lines_rc = Rc::new(lines);
+        let lines: Rc<dyn Fn() -> Rc<Vec<String>>> = Rc::new(move || lines_rc.clone());
+        let dropped: Rc<dyn Fn() -> u64> = Rc::new(move || dropped);
+        let epoch = computed(|| 0);
+        let filtered = filtered_logs(query, level, lines.clone(), epoch, dropped.clone());
+        LogsState {
+            query,
+            level,
+            dismissed: signal(None),
+            epoch,
+            filtered,
+            lines,
+            dropped,
+        }
+    }
+
+    fn card_fixture(lines: Vec<String>, dropped: u64) -> impl IntoElement {
+        logs_card(card_state(lines, dropped), Events::new(), || {}, || {})
+    }
+
+    #[test]
+    fn log_level_draft_only_flags_a_level_change() {
+        assert!(!log_level_draft_changed(LogLevel::Info, LogLevel::Info));
+        assert!(log_level_draft_changed(LogLevel::Warning, LogLevel::Info));
+        assert!(log_level_draft_changed(LogLevel::Debug, LogLevel::Error));
+    }
+
+    #[test]
+    fn footer_counts_dropped_lines_only_when_nonzero() {
+        assert_eq!(
+            logs_footer_text(120, 0, 3, 0),
+            "120 行日志 · 0 错误 · 3 警告"
+        );
+        assert_eq!(
+            logs_footer_text(120, 2, 3, 48),
+            "120 行日志 · 2 错误 · 3 警告 · 已丢弃 48 行"
+        );
+    }
+
+    #[test]
+    fn level_classification_requires_leading_level_word() {
+        let line_level = |line: &str| IndexedLog::parse(line, crate::clock::system_zone()).level;
+        assert_eq!(
+            line_level("2026-11-14T11:49:13.791Z  INFO x: y"),
+            LineLevel::Info
+        );
+        assert_eq!(
+            line_level("[stderr] 2026-11-14T11:49:13.791Z ERROR x: y"),
+            LineLevel::Error
+        );
+        assert_eq!(line_level("WARN boot degraded"), LineLevel::Warn);
+        assert_eq!(line_level("INFO x: see WARN docs"), LineLevel::Info);
+        assert_eq!(line_level("XUN v0.4.0 — Be the wind."), LineLevel::Info);
+    }
+
+    #[test]
+    fn split_level_extracts_word_and_rest() {
+        assert_eq!(
+            split_level("WARN something"),
+            Some(("WARN", LineLevel::Warn, " something"))
+        );
+        assert_eq!(
+            split_level("[stderr] ERROR x: y"),
+            Some(("ERROR", LineLevel::Error, " x: y"))
+        );
+        assert_eq!(
+            split_level("DEBUG detail"),
+            Some(("DEBUG", LineLevel::Info, " detail"))
+        );
+        assert!(split_level("xun started").is_none());
+    }
+
+    #[test]
+    fn highlight_spans_segments_matches() {
+        assert_eq!(highlight_spans("abc", ""), vec![("abc".to_owned(), false)]);
+        assert_eq!(
+            highlight_spans("a WARN b warn c", "warn"),
+            vec![
+                ("a ".to_owned(), false),
+                ("WARN".to_owned(), true),
+                (" b ".to_owned(), false),
+                ("warn".to_owned(), true),
+                (" c".to_owned(), false),
+            ]
+        );
+        assert_eq!(highlight_spans("abc", "İ"), vec![("abc".to_owned(), false)]);
+    }
+
+    #[component]
+    fn PopulatedLogsFixture() -> impl IntoElement {
+        card_fixture(
+            vec![
+                "INFO first line".into(),
+                "\x1b[31mWARN\x1b[0m second line".into(),
+            ],
+            0,
+        )
+    }
+
+    #[component]
+    fn LevelFixture() -> impl IntoElement {
+        card_fixture(
+            vec![
+                "INFO alpha".into(),
+                "WARN beta".into(),
+                "ERROR gamma".into(),
+            ],
+            0,
+        )
+    }
+
+    #[component]
+    fn DroppedFixture() -> impl IntoElement {
+        card_fixture(vec!["INFO alpha".into()], 48)
+    }
+
+    #[component]
+    fn EmptyLogsFixture() -> impl IntoElement {
+        card_fixture(Vec::new(), 0)
+    }
+
+    #[component]
+    fn LogsMenuFixture() -> impl IntoElement {
+        let copied = signal(0_u32);
+        let cleared = signal(0_u32);
+        view()
+            .flex_col()
+            .child(text(move || format!("复制次数 {}", copied.get())))
+            .child(text(move || format!("清空次数 {}", cleared.get())))
+            .child(logs_actions_menu(
+                move || copied.update(|count| *count += 1),
+                move || cleared.update(|count| *count += 1),
+                || false,
+            ))
+    }
+
+    #[component]
+    fn LogSelectionPrototype() -> impl IntoElement {
+        let mut column = nsh_base::DataTableColumn::default();
+        column.key = "line".into();
+        let lines = [
+            strip_ansi("INFO first line").into_owned(),
+            strip_ansi("\x1b[31mWARN\x1b[0m second line").into_owned(),
+            strip_ansi("ERROR third line").into_owned(),
+        ];
+        nsh_base::data_table()
+            .h(px(200.0))
+            .w(px(500.0))
+            .cell_selectable(true)
+            .cell_range_selectable(true)
+            .columns(vec![column])
+            .data(nsh_base::DataTableRows::new(lines.len()).texts("line", lines))
+    }
+
+    #[test]
+    fn log_selection_prototype_copies_only_selected_sanitized_rows() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<LogSelectionPrototype>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for_within("INFO first line", Duration::from_secs(10))?;
+        app.press("text:INFO first line")?;
+        app.press_key("shift+down")?;
+        app.press_key("mod+c")?;
+        assert_eq!(
+            app.screen().clipboard(),
+            Some("INFO first line\nWARN second line")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn log_menu_escape_closes_without_action_and_reopens() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<LogsMenuFixture>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for_within("id:logs-menu", Duration::from_secs(10))?;
+        app.press("id:logs-menu")?;
+        app.wait_for_within(
+            "复制已保留的日志（可能含敏感信息）",
+            Duration::from_secs(10),
+        )?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "复制已保留的日志（可能含敏感信息）",
+            Duration::from_secs(10),
+        )?;
+        assert!(app.screen().matches("复制次数 0")?);
+        assert!(app.screen().matches("清空次数 0")?);
+        app.press("id:logs-menu")?;
+        app.wait_for_within(
+            "复制已保留的日志（可能含敏感信息）",
+            Duration::from_secs(10),
+        )?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for_within("复制次数 1", Duration::from_secs(10))?;
+        assert!(app.screen().matches("清空次数 0")?);
+        Ok(())
+    }
+
+    #[test]
+    fn search_filters_and_clear_button_restores_logs() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<PopulatedLogsFixture>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for_within("INFO", Duration::from_secs(10))?;
+        app.wait_for_within("WARN", Duration::from_secs(10))?;
+        assert!(!app.screen().matches("text:行新日志")?);
+
+        app.type_text("id:log-search", " warn ")?;
+        app.wait_for_within("WARN", Duration::from_secs(10))?;
+        assert!(!app.screen().matches("text:INFO")?);
+        assert!(app.screen().matches("text:1 行日志 · 0 错误 · 1 警告")?);
+
+        app.clear("id:log-search")?;
+        app.type_text("id:log-search", "not found")?;
+        app.wait_for_within("无匹配日志", Duration::from_secs(10))?;
+        app.wait_for_within("role:button[清空筛选]", Duration::from_secs(10))?;
+        app.press("role:button[清空筛选]")?;
+        app.wait_for_within("INFO", Duration::from_secs(10))?;
+        app.wait_for_within("WARN", Duration::from_secs(10))?;
+        assert_eq!(app.screen().input_text("id:log-search")?, Some(""));
+        assert!(!app.screen().matches("text:无匹配日志")?);
+        assert!(app.screen().matches("text:2 行日志 · 0 错误 · 1 警告")?);
+        Ok(())
+    }
+
+    #[test]
+    fn level_chips_narrow_and_reset() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<LevelFixture>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for_within("INFO", Duration::from_secs(10))?;
+        app.press("role:radio[日志过滤：错误]")?;
+        app.wait_for_within("ERROR", Duration::from_secs(10))?;
+        assert!(!app.screen().matches("text:INFO")?);
+        assert!(app.screen().matches("text:1 行日志 · 1 错误 · 0 警告")?);
+
+        app.press("role:radio[日志过滤：全部]")?;
+        app.wait_for_within("INFO", Duration::from_secs(10))?;
+        assert!(app.screen().matches("text:3 行日志 · 1 错误 · 1 警告")?);
+        Ok(())
+    }
+
+    #[test]
+    fn dropped_banner_shows_and_dismisses() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<DroppedFixture>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for_within(
+            "内核输出超过保留上限，最早 48 行未保留",
+            Duration::from_secs(10),
+        )?;
+        app.press("role:button[知道了]")?;
+        assert!(
+            !app.screen()
+                .matches("text:内核输出超过保留上限，最早 48 行未保留")?
+        );
+        assert!(
+            app.screen()
+                .matches("text:1 行日志 · 0 错误 · 0 警告 · 已丢弃 48 行")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_logs_remain_empty_when_searching() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<EmptyLogsFixture>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for_within("暂无日志", Duration::from_secs(10))?;
+        app.type_text("id:log-search", "missing")?;
+        app.wait_for_within("暂无日志", Duration::from_secs(10))?;
+        assert!(!app.screen().matches("role:button[清空筛选]")?);
+        Ok(())
+    }
+
+    #[test]
+    fn search_matches_displayed_local_time_and_clean_original() {
+        let zone = jiff::tz::TimeZone::fixed(jiff::tz::Offset::constant(8));
+        let line = "[stderr] 2026-11-14T19:49:13.791056Z \x1b[31mWARN\x1b[0m message";
+        let row = IndexedLog::parse(line, &zone);
+        for needle in ["03:49:13.791", "19:49:13.791056", "warn message"] {
+            assert!(row.matches(needle, LevelFilter::Warn));
+            assert!(!row.matches(needle, LevelFilter::Error));
+        }
+        assert!(!row.matches("04:49", LevelFilter::All));
+        assert!(!row.matches("31m", LevelFilter::All));
+    }
+
+    #[test]
+    fn full_tail_preserves_reading_position_and_follows_new_rows() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<RotatingLogsFixture>()))
+            .map_err(|error| error.to_string())?;
+        let timeout = Duration::from_secs(10);
+        app.wait_for_within("id:log-list", timeout)?;
+        for dropped in 1..=2 {
+            app.scroll("id:log-list", px(-420.0))?;
+            app.wait_for_within("↓ 回到底部", timeout)?;
+            app.press("追加重复行")?;
+            app.wait_for_within(&format!("text:/已丢弃 {dropped} 行/"), timeout)?;
+            app.wait_for_within("↓ 1 行新日志", timeout)?;
+            app.press("↓ 1 行新日志")?;
+            app.wait_for_gone("↓ 1 行新日志", timeout)?;
+            assert!(!app.screen().matches("↓ 回到底部")?);
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn RotatingLogsFixture() -> impl IntoElement {
+        use crate::session::KernelEvent;
+
+        let session = KernelSession::start();
+        let mut lines = vec!["INFO repeated".to_owned(); 2000];
+        lines[0] = "INFO first".into();
+        session.apply(KernelEvent::Logs {
+            lines,
+            dropped_total: 0,
+        });
+        let state = LogsState::from_session(
+            session.clone(),
+            signal(String::new()),
+            signal(LevelFilter::All),
+        );
+        view()
+            .flex_col()
+            .child(quiet_button("追加重复行", move || {
+                session.apply(KernelEvent::Logs {
+                    lines: vec!["INFO repeated".into()],
+                    dropped_total: 0,
+                });
+            }))
+            .child(logs_card(state, Events::new(), || {}, || {}))
+    }
+
+    #[test]
+    fn log_index_reuses_retained_rows_and_handles_gaps() {
+        let mut index = LogIndex::default();
+        let warn = "\x1b[31mWARN\x1b[0m Äpfel";
+        index.update(0, 0, Rc::new(vec!["INFO first".into(), warn.into()]));
+        let retained = index.rows[1].text.as_ptr();
+        let lines = Rc::new(vec![warn.into(), "ERROR next".into()]);
+        index.update(0, 1, lines.clone());
+        assert_eq!(index.rows[0].text.as_ptr(), retained);
+        let matches = index.filter("äpfel", LevelFilter::All);
+        assert!(Rc::ptr_eq(&matches.lines, &lines));
+        assert_eq!(matches.get(0).map(String::as_str), Some(warn));
+        assert_eq!((matches.warns, matches.errors), (1, 0));
+        let all = index.filter("", LevelFilter::All);
+        assert_eq!((all.warns, all.errors), (1, 1));
+        index.update(0, 2, Rc::new(vec![warn.into(), "INFO next".into()]));
+        let all = index.filter("", LevelFilter::All);
+        assert_eq!((all.warns, all.errors), (1, 0));
+    }
+
+    #[test]
+    fn log_filter_resets_after_clear_and_restart() {
+        use crate::session::{KernelEvent, Phase};
+
+        let runtime = nsh_core::element::reactive::Runtime::default();
+        let _entered = runtime.enter();
+        Owner::detached().run(|| {
+            let session = KernelSession::start();
+            let state = LogsState::from_session(
+                session.clone(),
+                signal(" Same ".to_owned()),
+                signal(LevelFilter::All),
+            );
+            let append = |line: &str| {
+                session.apply(KernelEvent::Logs {
+                    lines: vec![line.into()],
+                    dropped_total: 0,
+                });
+            };
+            append("WARN same");
+            assert_eq!(state.filtered.get().warns, 1);
+            session.clear_logs();
+            assert!(state.filtered.get().indices.is_empty());
+            append("ERROR same");
+            assert_eq!(state.filtered.get().errors, 1);
+            session.apply(KernelEvent::StateChanged(Phase::Starting));
+            append("INFO other");
+            assert!(state.filtered.get().indices.is_empty());
+            state.query.set(String::new());
+            let all = state.filtered.get();
+            assert_eq!(all.indices, [0]);
+            assert_eq!((all.warns, all.errors), (0, 0));
+        });
+    }
+
+    #[test]
+    fn full_tail_counts_only_new_matching_rows_even_when_identical() {
+        let mut index = LogIndex::default();
+        let mut lines = Rc::new(vec!["WARN repeated".to_owned(); 2000]);
+        index.update(0, 1, lines.clone());
+        let matches = index.filter("repeat", LevelFilter::Warn);
+        assert_eq!(matches.new_count(2000), 1);
+        Rc::make_mut(&mut lines)[1998] = "INFO repeated".into();
+        Rc::make_mut(&mut lines)[1999] = "WARN other".into();
+        index.update(0, 3, lines.clone());
+        let matches = index.filter("repeat", LevelFilter::Warn);
+        assert_eq!(matches.new_count(2000), 1);
+        let all = index.filter("", LevelFilter::All);
+        assert_eq!(all.new_count(2000), 3);
+        assert_eq!(all.new_count(2003), 0);
+        index.update(0, 6000, lines);
+        assert_eq!(index.filter("", LevelFilter::All).new_count(2003), 2000);
+    }
+
+    #[test]
+    fn split_time_formats_local_and_folds_prefix() {
+        let (time, message) =
+            split_time("2026-11-14T11:49:13.791056Z  INFO xray_proxy::server: Inbound listening")
+                .expect("可解析行应分栏");
+        let (hms, ms) = time.split_once('.').expect("时间列含毫秒");
+        assert_eq!(hms.len(), 8);
+        assert_eq!(ms, "791");
+        assert_eq!(message, "INFO xray_proxy::server: Inbound listening");
+    }
+
+    #[test]
+    fn split_time_handles_stderr_prefix_and_unparsable_lines() {
+        let (time, message) =
+            split_time("[stderr] 2026-11-14T11:49:13.791Z INFO x: y").expect("stderr 行可分栏");
+        assert!(time.ends_with(".791"));
+        assert_eq!(message, "[stderr] INFO x: y");
+        assert!(split_time("XUN v0.4.0 — Be the wind.").is_none());
+    }
+}
+
+#[cfg(test)]
+mod event_section_tests {
+    use super::*;
+    use nsh_base::button;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+    use std::time::Duration;
+
+    #[component]
+    fn EventsFixture() -> impl IntoElement {
+        let events = Events::new();
+        let one = events;
+        let six = events;
+        view()
+            .flex_col()
+            .gap_4()
+            .child(
+                button()
+                    .on_press(move || one.record(EventKind::Success, "已连接 · 测试节点"))
+                    .child(text("记录一条")),
+            )
+            .child(
+                button()
+                    .on_press(move || {
+                        for n in 1..=6 {
+                            six.record(EventKind::Info, format!("事件 {n}"));
+                        }
+                    })
+                    .child(text("记录六条")),
+            )
+            .child(events_section(events))
+    }
+
+    #[test]
+    fn empty_section_is_absent_and_all_events_are_rendered() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<EventsFixture>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for_within("记录一条", Duration::from_secs(10))?;
+        assert_eq!(app.screen().count("本次会话"), Ok(0), "空事件段不应占位");
+        app.press("记录一条")?;
+        app.wait_for_within("已连接 · 测试节点", Duration::from_secs(10))?;
+        app.wait_for_within("本次会话", Duration::from_secs(10))?;
+        app.press("记录六条")?;
+        app.wait_for_within("事件 6", Duration::from_secs(10))?;
+        assert_eq!(app.screen().count("事件 1"), Ok(1), "事件段应全量渲染");
+        Ok(())
+    }
+}

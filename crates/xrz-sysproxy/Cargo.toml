@@ -1,0 +1,20 @@
+[package]
+name = "xrz-sysproxy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+repository = "https://github.com/eno7ee/xun-desktop"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+# 注册表读写（HKCU\...\Internet Settings），值类型语义（DWORD/SZ）贴合系统要求。
+winreg = "0.55"
+# WinINet 广播：InternetSetOption(SETTINGS_CHANGED/REFRESH) 让运行中的应用跟随。
+windows-sys = { version = "0.59", features = ["Win32_Networking_WinInet"] }
+
+[dependencies]
+# 默认绕过列表的单一事实源（词汇层，纯 std，无平台依赖）。
+xrz-share = { path = "../xrz-share" }

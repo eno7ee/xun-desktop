@@ -1,0 +1,3138 @@
+use crate::common;
+
+use crate::common::EnvGuard;
+use std::path::Path;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use nsh_engine::{EngineConfig, Root};
+use nsh_testing::Headless;
+#[cfg(unix)]
+use xrz_model::{DnsPrefs, QueryStrategy};
+use xrz_model::{RuleAction, Settings, Store};
+
+fn start_app() -> Headless {
+    Headless::start(EngineConfig::new(Root::of::<
+        xrz_app::settings_window::SectionRoutingHost,
+    >()))
+    .unwrap()
+}
+
+fn pump(app: &mut Headless) {
+    app.wait(Duration::from_millis(250)).expect("推进 UI 泵");
+}
+
+fn wait_port(port: u16, msg: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{msg}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wait_settings(dir: &Path, msg: &str, ok: impl Fn(&Settings) -> bool) -> Settings {
+    let store = Store::new(dir);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let settings = store.load_settings();
+        if ok(&settings) {
+            return settings;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{msg}（超时前最后读到：{settings:?}）"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn geo_dat(names: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for name in names {
+        let mut body = vec![0x0a, name.len() as u8];
+        body.extend_from_slice(name.as_bytes());
+        out.push(0x0a);
+        out.push(body.len() as u8);
+        out.extend_from_slice(&body);
+    }
+    out
+}
+
+fn full_geo_dat() -> Vec<u8> {
+    geo_dat(&[
+        "cn",
+        "private",
+        "category-ads-all",
+        "openai",
+        "anthropic",
+        "google-gemini",
+        "perplexity",
+        "midjourney",
+        "huggingface",
+        "telegram",
+        "github",
+        "netflix",
+        "disney",
+        "hbo",
+        "primevideo",
+        "youtube",
+    ])
+}
+
+struct GeoDownloaderGuard;
+
+impl Drop for GeoDownloaderGuard {
+    fn drop(&mut self) {
+        xrz_app::geo_manager::clear_downloader();
+    }
+}
+
+struct TempDir(std::path::PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn preset(tag: &str, settings: Settings) -> TempDir {
+    let dir = common::temp_data_dir(tag);
+    let store = Store::new(&dir);
+    store.save_settings(&settings).expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
+    TempDir(dir)
+}
+
+#[test]
+fn presets_follow_the_rule_instead_of_the_window_bottom() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset("routing-layout", Settings::default());
+    let mut app = start_app();
+    for (width, height) in [(900., 760.), (450., 480.), (900., 940.)] {
+        app.set_viewport(nsh_core::Size::new(
+            nsh_core::Points(width),
+            nsh_core::Points(height),
+        ))
+        .unwrap();
+        app.wait_for_within("id:routing-presets", Duration::from_secs(5))
+            .unwrap();
+        let nodes = app.screen().layout_nodes();
+        let bounds = |id: &str| {
+            nodes
+                .iter()
+                .find(|n| n.test_id.as_deref() == Some(id))
+                .unwrap()
+                .bounds
+        };
+        let row = bounds("routing-rule-row");
+        let presets = bounds("routing-presets");
+        let gap = presets.origin.y.0 - row.origin.y.0 - row.size.height.0;
+        assert!((-1.0..=16.0).contains(&gap), "{row:?} {presets:?}");
+        assert!((row.origin.x.0 - presets.origin.x.0).abs() <= 1.);
+        assert!(presets.origin.x.0 + presets.size.width.0 <= width);
+        assert_eq!(app.screen().count("label:上移规则").unwrap(), 0);
+        assert_eq!(app.screen().count("下载 geo 资产").unwrap(), 0);
+    }
+    app.press("id:routing-geo-toggle").unwrap();
+    app.wait_for_within("下载 geo 资产", Duration::from_secs(5))
+        .unwrap();
+    app.press("label:启用规则 geoip:private").unwrap();
+    app.wait_for_within("已启用 0/1", Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
+fn preset_notification_aligns_with_header_and_clears_save_in_settings() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset("routing-notification", Settings::default());
+    let mut app = Headless::start(EngineConfig::new(Root::of::<
+        xrz_app::settings_window::SettingsPreview,
+    >()))
+    .unwrap();
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(760.0),
+        nsh_core::Points(600.0),
+    ))
+    .unwrap();
+    app.wait_for_within("id:settings-nav-item-routing", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:settings-nav-item-routing").unwrap();
+    app.wait_for_within("局域网直连", Duration::from_secs(10))
+        .unwrap();
+    app.set_environment("放大设置文字", |env| env.font_scale = 1.5)
+        .unwrap();
+    app.press("局域网直连").unwrap();
+    app.wait_for_within("id:notification-toast", Duration::from_secs(10))
+        .unwrap();
+    let nodes = app.screen().layout_nodes();
+    let bounds = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .unwrap()
+            .bounds
+    };
+    let toast = bounds("notification-toast");
+    let list = bounds("routing-rule-list");
+    let title = bounds("settings-page-title");
+    assert!(
+        toast.origin.x.0 >= title.origin.x.0 + title.size.width.0
+            && toast.origin.y.0 <= title.origin.y.0 + title.size.height.0,
+        "{toast:?} {title:?}"
+    );
+    let save = bounds("settings-save");
+    assert!(
+        toast.size.width.0 > 0.0 && toast.origin.x >= list.origin.x,
+        "{toast:?} {list:?}"
+    );
+    assert!(
+        toast.origin.y.0 + toast.size.height.0 <= save.origin.y.0,
+        "{toast:?} {save:?}"
+    );
+    assert!(app.screen().enabled("保存").unwrap());
+}
+
+#[test]
+fn empty_rules_and_long_lists_keep_presets_reachable() {
+    let _guard = EnvGuard::acquire();
+    let mut settings = Settings::default();
+    let seed = settings.routing.rules.pop().unwrap();
+    let _dir = preset("routing-empty", settings.clone());
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(5))
+        .unwrap();
+    app.press("局域网直连").unwrap();
+    app.wait_for_within("text:geoip:private", Duration::from_secs(5))
+        .unwrap();
+    drop(app);
+    for index in 0..50 {
+        let mut rule = seed.clone();
+        rule.id = format!("rule-{index}");
+        rule.pattern = format!("192.0.2.{index}");
+        settings.routing.rules.push(rule);
+    }
+    let _long = preset("routing-long", settings);
+    let mut app = start_app();
+    app.wait_for_within("跳到预设", Duration::from_secs(5))
+        .unwrap();
+    app.press("跳到预设").unwrap();
+    app.wait_for_within("局域网直连", Duration::from_secs(5))
+        .unwrap();
+    app.press("局域网直连").unwrap();
+    app.wait_for_within("text:geoip:private", Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
+fn nav_opens_rules_and_dns_sections() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset("routing-nav", Settings::default());
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:geoip:private", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("DNS").unwrap();
+    app.wait_for_within(
+        "text:/这里的 DNS 用于路由匹配，不改变系统 DNS/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("text:/直连拨号仍由系统解析/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/先在本机解析域名/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/随内核重启生效/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("添加服务器", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("id:dns-draft-fact", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/当前草稿 DNS：使用系统解析/", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(app.screen().count("text:/使用系统解析/").unwrap(), 1);
+    assert!(!app.screen().matches("text:设置已保存").unwrap());
+
+    app.press("规则").unwrap();
+    app.wait_for_within("text:geoip:private", Duration::from_secs(10))
+        .unwrap();
+}
+
+#[test]
+fn edit_rule_dialog_centers_and_keeps_actions_visible() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset("routing-edit-layout", Settings::default());
+    let mut app = start_app();
+    app.wait_for_within("label:更多操作", Duration::from_secs(5))
+        .unwrap();
+    app.press("label:更多操作").unwrap();
+    app.press("编辑规则…").unwrap();
+    app.wait_for_within("id:rule-pattern", Duration::from_secs(5))
+        .unwrap();
+    for (width, height) in [(900., 760.), (450., 360.)] {
+        app.set_viewport(nsh_core::Size::new(
+            nsh_core::Points(width),
+            nsh_core::Points(height),
+        ))
+        .unwrap();
+        let nodes = app.screen().layout_nodes();
+        let bounds = |id: &str| {
+            nodes
+                .iter()
+                .find(|n| n.test_id.as_deref() == Some(id))
+                .unwrap()
+                .bounds
+        };
+        let card = bounds("settings-form-card");
+        let body = bounds("settings-form-scroll");
+        let actions = bounds("settings-form-actions");
+        assert!((card.origin.x.0 * 2. + card.size.width.0 - width).abs() <= 2.);
+        assert!((card.origin.y.0 * 2. + card.size.height.0 - height).abs() <= 2.);
+        assert!(card.origin.x.0 >= 15. && card.origin.y.0 >= 15.);
+        assert!(
+            body.size.height.0 > 0. && body.origin.y.0 + body.size.height.0 <= actions.origin.y.0
+        );
+        assert!(
+            actions.size.height.0 > 0.
+                && actions.origin.y.0 + actions.size.height.0
+                    <= card.origin.y.0 + card.size.height.0
+        );
+    }
+    app.press("取消").unwrap();
+    pump(&mut app);
+    assert!(!app.screen().matches("id:settings-form-card").unwrap());
+}
+
+#[test]
+fn adding_rule_then_saving_persists_it() {
+    let _guard = EnvGuard::acquire();
+    let dir = preset("routing-add", Settings::default());
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("添加规则").unwrap();
+    app.wait_for_within("匹配目标", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:rule-pattern", "geosite:cn").unwrap();
+    app.press("添加").unwrap();
+    app.wait_for_within("text:geosite:cn", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("设置未保存", Duration::from_secs(10))
+        .unwrap();
+
+    common::wait_enabled(&mut app, "保存", true, "改动后保存应可点");
+    app.press("保存").unwrap();
+    app.wait_for_within("text:分流规则已保存", Duration::from_secs(5))
+        .unwrap();
+
+    let settings = wait_settings(&dir.0, "规则应落盘", |settings| {
+        settings
+            .routing
+            .rules
+            .iter()
+            .any(|rule| rule.pattern == "geosite:cn")
+    });
+    assert_eq!(settings.routing.rules.len(), 2);
+    assert_eq!(settings.routing.rules[0].pattern, "geoip:private");
+    assert_eq!(settings.routing.rules[1].pattern, "geosite:cn");
+    app.wait_for_gone("设置未保存", Duration::from_secs(10))
+        .unwrap();
+    app.press("label:启用规则 geoip:private").unwrap();
+    app.wait_for_within("设置未保存", Duration::from_secs(5))
+        .unwrap();
+    assert!(!app.screen().matches("text:分流规则已保存").unwrap());
+    app.press("放弃更改").unwrap();
+    app.wait_for_gone("设置未保存", Duration::from_secs(5))
+        .unwrap();
+    assert!(!app.screen().matches("text:分流规则已保存").unwrap());
+}
+
+#[test]
+fn rule_conditions_and_sniffing_consent_stay_in_draft_until_settings_save() {
+    let _guard = EnvGuard::acquire();
+    let mut original = Settings::default();
+    original.routing.mode = xrz_model::RoutingMode::Global;
+    let dir = preset("routing-edit-sniffing", original.clone());
+    let mut app = start_app();
+    let timeout = Duration::from_secs(10);
+    app.wait_for_within("label:更多操作", timeout).unwrap();
+    app.press("label:更多操作").unwrap();
+    app.press("编辑规则…").unwrap();
+    app.wait_for_within("id:rule-advanced-toggle", timeout)
+        .unwrap();
+    app.press("id:rule-advanced-toggle").unwrap();
+    for label in [
+        "text:/已填条件须全部满足/",
+        "text:/同一字段匹配任一值即可/",
+        "text:目标域名",
+        "text:目标 IP",
+        "text:目标端口",
+        "text:来源端口",
+        "text:入站标签",
+    ] {
+        app.wait_for_within(label, timeout).unwrap();
+    }
+    let format_hint = "text:/关键词中的逗号会保留/";
+    assert_eq!(app.screen().count(format_hint), Ok(0));
+    app.press("格式说明").unwrap();
+    app.wait_for_within(format_hint, timeout).unwrap();
+    app.press("收起格式说明").unwrap();
+    app.wait_for_gone(format_hint, timeout).unwrap();
+    app.type_text("id:rule-ips", "192.0.2.0/24").unwrap();
+    app.type_text("id:rule-ports", "80,443").unwrap();
+    app.press("label:协议条件：TLS").unwrap();
+    app.wait_for_within("text:/保存分流设置并切回规则档后生效/", timeout)
+        .unwrap();
+    app.press("查看嗅探详情").unwrap();
+    let detail = "text:/内核只读取连接开始时的 HTTP 或 TLS 元数据/";
+    app.wait_for_within(detail, timeout).unwrap();
+    app.press("收起嗅探详情").unwrap();
+    app.wait_for_gone(detail, timeout).unwrap();
+    app.press("保存规则时一并开启嗅探").unwrap();
+    app.wait_for_within("id:rule-sniffing-consent", timeout)
+        .unwrap();
+    app.wait_for_within("text:/仅写入草稿/", timeout).unwrap();
+    app.press("id:settings-form-actions >> text:保存").unwrap();
+    app.wait_for_gone("id:settings-form-card", timeout).unwrap();
+    common::wait_enabled(&mut app, "保存", true, "组合规则应可保存");
+    assert_eq!(Store::new(&dir.0).load_settings().routing, original.routing);
+    app.press("保存").unwrap();
+    let saved = wait_settings(&dir.0, "保存分流设置后应一并启用嗅探", |s| {
+        s.routing.sniffing
+    });
+    let conditions = saved.routing.rules[0].resolved_conditions();
+    assert_eq!(conditions.ips, ["geoip:private", "192.0.2.0/24"]);
+    assert_eq!(conditions.ports, ["80", "443"]);
+    assert_eq!(conditions.protocol, Some(xrz_model::RuleProtocol::Tls));
+}
+
+#[test]
+fn rule_switch_pending_label_tracks_draft_state() {
+    let _guard = EnvGuard::acquire();
+    let dir = preset("routing-pending", Settings::default());
+    let mut app = start_app();
+    app.wait_for_within("text:geoip:private", Duration::from_secs(10))
+        .unwrap();
+
+    assert_eq!(app.screen().count("尚未生效").unwrap(), 0);
+
+    app.press("label:启用规则 geoip:private").unwrap();
+    app.wait_for_within("text:尚未生效", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("label:启用规则 geoip:private").unwrap();
+    app.wait_for_gone("尚未生效", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("label:启用规则 geoip:private").unwrap();
+    app.wait_for_within("text:尚未生效", Duration::from_secs(10))
+        .unwrap();
+    common::wait_enabled(&mut app, "保存", true, "改动后保存应可点");
+    app.press("保存").unwrap();
+    let settings = wait_settings(&dir.0, "启停应落盘", |settings| {
+        settings.routing.rules.iter().all(|rule| !rule.enabled)
+    });
+    assert_eq!(settings.routing.rules[0].pattern, "geoip:private");
+    app.wait_for_gone("尚未生效", Duration::from_secs(10))
+        .unwrap();
+}
+
+#[test]
+fn invalid_port_rule_stays_in_dialog_and_saves_nothing() {
+    let _guard = EnvGuard::acquire();
+    let dir = preset("routing-invalid", Settings::default());
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("添加规则").unwrap();
+    app.wait_for_within("匹配目标", Duration::from_secs(10))
+        .unwrap();
+    app.press("端口").unwrap();
+    app.type_text("id:rule-pattern", "9000-8000").unwrap();
+    app.press("添加").unwrap();
+    app.wait_for_within("text:/起点大于终点/", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(app.screen().count("匹配目标").unwrap(), 1);
+
+    let saved = Store::new(&dir.0).load_settings();
+    assert_eq!(saved.routing, Settings::default().routing);
+
+    app.press("取消").unwrap();
+    app.wait_for_gone("匹配目标", Duration::from_secs(10))
+        .unwrap();
+}
+
+#[test]
+fn dns_server_add_duplicate_and_save() {
+    let _guard = EnvGuard::acquire();
+    let dir = preset("routing-dns", Settings::default());
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for_within("text:/当前草稿 DNS：使用系统解析/", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("添加服务器").unwrap();
+    app.wait_for_within("id:dns-address", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:dns-address", "https://dns.example/dns-query")
+        .unwrap();
+    app.type_text("id:dns-domains", "example.com;example.com")
+        .unwrap();
+    assert_eq!(app.screen().count("text:/仍会使用列表中的第一台/"), Ok(0));
+    app.press("label:不在回落序列中").unwrap();
+    app.wait_for_within("text:/仍会使用列表中的第一台/", Duration::from_secs(10))
+        .unwrap();
+    app.press("添加").unwrap();
+    app.wait_for_within(
+        "text:https://dns.example/dns-query",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+
+    app.wait_for_within("text:不回落", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(app.screen().count("label:上移 DNS 服务器").unwrap(), 0);
+    assert_eq!(app.screen().count("label:下移 DNS 服务器").unwrap(), 0);
+    app.press("添加服务器").unwrap();
+    app.type_text("id:dns-address", "https://dns.example/dns-query")
+        .unwrap();
+    app.press("添加").unwrap();
+    app.wait_for_within("text:/DNS 服务器已存在/", Duration::from_secs(10))
+        .unwrap();
+    app.press("取消").unwrap();
+
+    common::wait_enabled(&mut app, "保存", true, "DNS 改动后保存应可点");
+    app.press("保存").unwrap();
+    app.wait_for_within("text:DNS已保存", Duration::from_secs(5))
+        .unwrap();
+
+    let settings = wait_settings(&dir.0, "DNS 服务器应落盘", |settings| {
+        !settings.dns.servers.is_empty()
+    });
+    assert_eq!(settings.dns.servers.len(), 1);
+    assert!(settings.dns.servers[0].skip_fallback);
+    assert_eq!(
+        settings.dns.servers[0].address,
+        "https://dns.example/dns-query"
+    );
+    assert_eq!(
+        settings.dns.servers[0].domains,
+        vec!["example.com".to_owned()]
+    );
+}
+
+#[test]
+fn preset_buttons_follow_geo_asset_sections() {
+    let _guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-geo"));
+    let geo_dir = dir.0.join("geo");
+    std::fs::create_dir_all(&geo_dir).expect("mkdir geo");
+    std::fs::write(geo_dir.join("geosite.dat"), geo_dat(&["cn", "private"]))
+        .expect("write geosite");
+    std::fs::write(geo_dir.join("geoip.dat"), geo_dat(&["cn", "private"])).expect("write geoip");
+
+    let settings = Settings {
+        geo_asset_dir: Some(geo_dir),
+        ..Settings::default()
+    };
+    let store = Store::new(&dir.0);
+    store.save_settings(&settings).expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("id:routing-geo-toggle").unwrap();
+    app.wait_for_within("text:/缺少 geosite:openai/", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:routing-geo-toggle").unwrap();
+    assert_eq!(app.screen().enabled("AIGC"), Ok(false));
+    assert_eq!(app.screen().enabled("国内直连"), Ok(true));
+
+    app.press("局域网直连").unwrap();
+    app.wait_for_within("text:geosite:private", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/已添加 局域网直连 1 条规则/", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("局域网直连").unwrap();
+    app.wait_for_within("text:/局域网直连 已在列表中/", Duration::from_secs(10))
+        .unwrap();
+}
+
+#[test]
+fn geo_download_success_refreshes_presets_without_rereading_on_progress_and_keeps_draft() {
+    let _guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-geo-refresh"));
+    let geo_dir = dir.0.join("geo");
+    std::fs::create_dir_all(&geo_dir).expect("mkdir geo");
+    std::fs::write(geo_dir.join("geosite.dat"), geo_dat(&["cn", "private"])).expect("seed site");
+    std::fs::write(geo_dir.join("geoip.dat"), geo_dat(&["cn", "private"])).expect("seed ip");
+    let store = Store::new(&dir.0);
+    store
+        .save_settings(&Settings {
+            geo_asset_dir: Some(geo_dir),
+            ..Settings::default()
+        })
+        .expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let new_content = full_geo_dat();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(entered_tx));
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let downloader: xrz_app::geo_manager::Downloader =
+        Arc::new(move |_, _, _, asset, dest, progress| {
+            if asset == "geosite.dat" {
+                std::fs::create_dir_all(dest).map_err(|error| error.to_string())?;
+                for name in ["geosite.dat", "geoip.dat"] {
+                    std::fs::write(dest.join(name), &new_content)
+                        .map_err(|error| error.to_string())?;
+                    std::fs::write(dest.join(format!("{name}.part")), &new_content)
+                        .map_err(|error| error.to_string())?;
+                }
+                let _ = progress(xrz_app::update::Progress {
+                    received: 12,
+                    total: Some(12),
+                });
+                let _ = entered_tx.lock().expect("entered lock").send(());
+                let _ = release_rx
+                    .lock()
+                    .expect("release lock")
+                    .recv_timeout(Duration::from_secs(10));
+            } else {
+                let _ = progress(xrz_app::update::Progress {
+                    received: 12,
+                    total: Some(12),
+                });
+            }
+            Ok(())
+        });
+    xrz_app::geo_manager::set_downloader(downloader);
+    let _downloader = GeoDownloaderGuard;
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(app.screen().enabled("AIGC"), Ok(false));
+
+    app.press("label:启用规则 geoip:private").unwrap();
+    app.wait_for_within("尚未生效", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:routing-geo-toggle").unwrap();
+    app.wait_for_within("下载 geo 资产", Duration::from_secs(10))
+        .unwrap();
+    app.press("下载 geo 资产").unwrap();
+    entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("下载应进入进度等待");
+    pump(&mut app);
+    pump(&mut app);
+    assert_eq!(app.screen().enabled("AIGC"), Ok(false));
+    assert!(app.screen().matches("text:/缺少 geosite:openai/").unwrap());
+
+    release_tx.send(()).expect("放行下载");
+    common::wait_enabled(&mut app, "AIGC", true, "下载完成后预设应可用");
+    assert!(!app.screen().matches("text:/缺少 geosite:openai/").unwrap());
+    assert!(app.screen().matches("text:尚未生效").unwrap());
+    assert!(app.screen().matches("text:设置未保存").unwrap());
+}
+
+#[test]
+fn geo_partial_promotion_refreshes_preset_availability_in_place() {
+    let _guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-geo-partial"));
+    let geo_dir = dir.0.join("geo");
+    std::fs::create_dir_all(&geo_dir).expect("mkdir geo");
+    std::fs::write(geo_dir.join("geosite.dat"), geo_dat(&["cn", "private"])).expect("seed site");
+    std::fs::create_dir_all(geo_dir.join("geoip.dat")).expect("seed geoip dir");
+    let store = Store::new(&dir.0);
+    store
+        .save_settings(&Settings {
+            geo_asset_dir: Some(geo_dir),
+            ..Settings::default()
+        })
+        .expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let new_content = full_geo_dat();
+    let downloader: xrz_app::geo_manager::Downloader = Arc::new(move |_, _, _, asset, dest, _| {
+        std::fs::create_dir_all(dest).map_err(|error| error.to_string())?;
+        std::fs::write(dest.join(format!("{asset}.part")), &new_content)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    });
+    xrz_app::geo_manager::set_downloader(downloader);
+    let _downloader = GeoDownloaderGuard;
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(app.screen().enabled("AIGC"), Ok(false));
+
+    app.press("id:routing-geo-toggle").unwrap();
+    app.wait_for_within("下载 geo 资产", Duration::from_secs(10))
+        .unwrap();
+    app.press("下载 geo 资产").unwrap();
+    common::wait_enabled(&mut app, "AIGC", true, "部分换入 geosite 后预设应可用");
+    assert!(!app.screen().matches("text:/缺少 geosite:openai/").unwrap());
+}
+
+#[cfg(unix)]
+const FAKE_EXPLAIN_JSON: &str = r#"{
+  "input": {"inbound": "socks-in", "to": "example.com:443", "network": "tcp"},
+  "premises": {
+    "domain_strategy": "AsIs",
+    "dns": {"mode": "no-resolve", "error": null},
+    "sniffing": {"enabled": false, "dest_override": [], "route_only": false, "assumed_no_hit": false}
+  },
+  "rules": [
+    {"index": 0, "summary": "ip: geoip:private", "target": "direct", "matched": false,
+     "evaluated": true, "first_miss_dimension": "ip", "dimensions": ["ip"]},
+    {"index": 1, "summary": "domain: domain:example.com", "target": "proxy", "matched": true,
+     "evaluated": true, "dimensions": ["domain"]}
+  ],
+  "decision": {"outbound": "proxy", "outbound_type": "vless"},
+  "certainty": "assumption",
+  "notes": ["sniffing 未启用：域名按目标本身评估"]
+}"#;
+
+#[cfg(unix)]
+fn write_fake_kernel(dir: &Path, args_log: &Path, json: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("fake-kernel.sh");
+    let body = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\ncat <<'JSON'\n{}\nJSON\n",
+        args_log.display(),
+        json
+    );
+    std::fs::write(&script, body).expect("写替身内核");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    script
+}
+
+#[cfg(unix)]
+fn write_fake_kernel_split(
+    dir: &Path,
+    version_log: &Path,
+    args_log: &Path,
+    json: &str,
+) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("fake-kernel-split.sh");
+    let body = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' \"$@\" > \"{}\"\n  echo 'xun 0.4.0'\n  exit 0\nfi\nprintf '%s\\n' \"$@\" > \"{}\"\ncat <<'JSON'\n{}\nJSON\n",
+        version_log.display(),
+        args_log.display(),
+        json
+    );
+    std::fs::write(&script, body).expect("写替身内核");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    script
+}
+
+#[cfg(unix)]
+fn block_explain(kernel: &Path) -> std::path::PathBuf {
+    let pid = kernel.with_extension("pid");
+    let original = std::fs::read_to_string(kernel).unwrap();
+    let block = format!(
+        "if [ \"$3\" = explain ]; then echo $$ > \"{}\"; exec sleep 12; fi\ncat <<",
+        pid.display()
+    );
+    std::fs::write(kernel, original.replace("cat <<", &block)).unwrap();
+    pid
+}
+
+#[cfg(unix)]
+fn cancel_running_kernel(app: &mut Headless, pid_file: &Path, button: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(contents) = std::fs::read_to_string(pid_file)
+            && let Ok(pid) = contents.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "替身内核未启动");
+        pump(app);
+    };
+    let alive = || {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(alive());
+    app.press(button).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while alive() {
+        assert!(Instant::now() < deadline, "{button}后替身内核仍在运行");
+        pump(app);
+    }
+    pump(app);
+}
+
+#[cfg(unix)]
+fn write_fake_kernel_capture(
+    dir: &Path,
+    version_log: &Path,
+    args_log: &Path,
+    config_log: &Path,
+    json: &str,
+) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("fake-kernel-capture.sh");
+    let body = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' \"$@\" > \"{}\"\n  echo 'xun 0.4.0'\n  exit 0\nfi\nprintf '%s\\n' \"$@\" >> \"{}\"\ncp \"$2\" \"{}\"\ncat <<'JSON'\n{}\nJSON\n",
+        version_log.display(),
+        args_log.display(),
+        config_log.display(),
+        json
+    );
+    std::fs::write(&script, body).expect("写替身内核");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    script
+}
+
+#[cfg(unix)]
+fn write_fake_kernel_fail_then_succeed(
+    dir: &Path,
+    version_log: &Path,
+    args_log: &Path,
+    marker: &Path,
+    json: &str,
+) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("fake-kernel-flaky.sh");
+    let body = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' \"$@\" > \"{}\"\n  echo 'xun 0.4.0'\n  exit 0\nfi\nprintf '%s\\n' \"$@\" >> \"{}\"\nif [ ! -f \"{}\" ]; then\n  : > \"{}\"\n  echo 'simulated failure' >&2\n  exit 1\nfi\ncat <<'JSON'\n{}\nJSON\n",
+        version_log.display(),
+        args_log.display(),
+        marker.display(),
+        marker.display(),
+        json
+    );
+    std::fs::write(&script, body).expect("写替身内核");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    script
+}
+
+#[test]
+#[cfg(unix)]
+fn editing_during_explain_invalidates_the_old_request_across_tabs() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-edit"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-edit");
+    store.save_nodes(std::slice::from_ref(&node)).unwrap();
+    store
+        .save_settings(&Settings {
+            current_node: Some(node.id),
+            ..Default::default()
+        })
+        .unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let args = dir.0.join("args");
+    let kernel = write_fake_kernel(&dir.0, &args, FAKE_EXPLAIN_JSON);
+    let original = std::fs::read_to_string(&kernel).unwrap();
+    std::fs::write(
+        &kernel,
+        original.replace(
+            "cat <<",
+            "if [ \"$3\" = explain ]; then sleep 2; fi\ncat <<",
+        ),
+    )
+    .unwrap();
+    guard.set_kernel(&kernel);
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("取消解释", Duration::from_secs(5))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !std::fs::read_to_string(&args).is_ok_and(|log| log.lines().any(|arg| arg == "explain")) {
+        assert!(Instant::now() < deadline, "替身内核未收到首次解释请求");
+        pump(&mut app);
+    }
+    app.press("执行 DNS 解析").unwrap();
+    app.wait_for_gone("取消解释", Duration::from_millis(500))
+        .unwrap();
+    app.press("执行 DNS 解析").unwrap();
+    app.press("规则").unwrap();
+    app.press("解释器").unwrap();
+    assert_eq!(
+        app.screen().input_text("id:explain-target").unwrap(),
+        Some("example.com:443")
+    );
+    let until = Instant::now() + Duration::from_millis(2200);
+    while Instant::now() < until {
+        pump(&mut app);
+    }
+    assert!(!app.screen().matches("text:/命中规则 #2/").unwrap());
+    assert!(
+        !std::fs::read_to_string(&args)
+            .unwrap()
+            .contains("--resolve")
+    );
+
+    app.press("解释这条").unwrap();
+    app.wait_for_within("取消解释", Duration::from_secs(5))
+        .unwrap();
+    app.press("规则").unwrap();
+    app.press("label:启用规则 geoip:private").unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_gone("取消解释", Duration::from_millis(500))
+        .unwrap();
+    app.wait_for_within("设置未保存", Duration::from_secs(5))
+        .unwrap();
+    let until = Instant::now() + Duration::from_millis(2200);
+    while Instant::now() < until {
+        pump(&mut app);
+    }
+    assert!(!app.screen().matches("text:/命中规则 #2/").unwrap());
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_renders_assumption_and_passes_resolve_flag() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain");
+    store
+        .save_nodes(std::slice::from_ref(&node))
+        .expect("保存节点");
+    let settings = Settings {
+        current_node: Some(node.id.clone()),
+        ..Settings::default()
+    };
+    store.save_settings(&settings).expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel(&dir.0, &args_log, FAKE_EXPLAIN_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+
+    app.wait_for_within("text:/命中规则 #2 → 代理/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/含假设前提，结论仅供参考/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/未解析/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/未命中（IP）/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("id:explain-evidence", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/不是运行中连接或实际流量的证据/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/允许真实 DNS 查询：否（no-resolve）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("text:/实际查询：否/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/取得地址：未查询/", Duration::from_secs(10))
+        .unwrap();
+
+    assert_eq!(
+        Store::new(&dir.0).load_settings(),
+        settings,
+        "解释不应写回设置"
+    );
+
+    let logged = std::fs::read_to_string(&args_log).expect("替身内核应记录参数");
+    assert!(logged.contains("explain"), "{logged}");
+    assert!(logged.contains("example.com:443"), "{logged}");
+    assert!(logged.contains("--network\ntcp"), "{logged}");
+    assert!(logged.contains("--json"), "{logged}");
+    assert!(!logged.contains("--resolve"), "{logged}");
+
+    app.press("执行 DNS 解析").unwrap();
+    app.press("解释这条").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if std::fs::read_to_string(&args_log).is_ok_and(|text| text.contains("--resolve")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "重跑后应传 --resolve");
+        pump(&mut app);
+    }
+}
+
+#[cfg(unix)]
+const FAKE_EMPTY_RULES_JSON: &str = r#"{
+  "input": {"inbound": "socks-in", "to": "example.com:443", "network": "tcp"},
+  "premises": {
+    "domain_strategy": "AsIs",
+    "dns": {"mode": "no-resolve", "error": null},
+    "sniffing": {"enabled": false, "dest_override": [], "route_only": false, "assumed_no_hit": false}
+  },
+  "rules": [],
+  "decision": {"outbound": "proxy", "outbound_type": "vless"},
+  "certainty": "definitive",
+  "notes": []
+}"#;
+
+#[test]
+#[cfg(unix)]
+fn explain_shows_default_route_when_no_rule_matches() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-empty"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-empty");
+    store
+        .save_nodes(std::slice::from_ref(&node))
+        .expect("保存节点");
+    store
+        .save_settings(&Settings {
+            current_node: Some(node.id.clone()),
+            ..Settings::default()
+        })
+        .expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel(&dir.0, &args_log, FAKE_EMPTY_RULES_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+
+    app.wait_for_within("text:/走缺省出站（代理）/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/当前草稿没有启用的规则/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("id:explain-certainty", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(
+        app.screen().count("含假设前提"),
+        Ok(0),
+        "definitive 不应出现假设黄字"
+    );
+}
+
+#[test]
+fn explain_without_node_offers_node_page() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset("routing-explain-no-node", Settings::default());
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/请输入目标/", Duration::from_secs(10))
+        .unwrap();
+
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/尚未选择节点/", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(app.screen().count("去控制台选节点"), Ok(1));
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_invalid_target_does_not_spawn_kernel() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-invalid"));
+    Store::new(&dir.0)
+        .save_settings(&Settings::default())
+        .unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("explain-version.txt");
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel_split(&dir.0, &version_log, &args_log, FAKE_EXPLAIN_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:explain-target", "example.com").unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/目标格式无效/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/查看日志/", Duration::from_secs(10))
+        .unwrap();
+    pump(&mut app);
+    pump(&mut app);
+    assert!(!args_log.exists(), "非法目标不得启动内核子进程");
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_cancel_reports_cancelled_and_keeps_retry_paths() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-cancel"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-cancel");
+    store.save_nodes(std::slice::from_ref(&node)).unwrap();
+    store
+        .save_settings(&Settings {
+            current_node: Some(node.id),
+            ..Default::default()
+        })
+        .unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("explain-version.txt");
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel_split(&dir.0, &version_log, &args_log, FAKE_EXPLAIN_JSON);
+    let pid = block_explain(&kernel);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("取消解释", Duration::from_secs(5))
+        .unwrap();
+    cancel_running_kernel(&mut app, &pid, "取消解释");
+    app.wait_for_within("text:/已取消本次解释/", Duration::from_secs(5))
+        .unwrap();
+    app.wait_for_gone("取消解释", Duration::from_millis(500))
+        .unwrap();
+    app.wait_for_within("text:/可点重试重新执行/", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(app.screen().count("重试"), Ok(1));
+    assert_eq!(app.screen().count("查看日志"), Ok(1));
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_failure_retries_and_keeps_logs_entry() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-retry"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-retry");
+    store.save_nodes(std::slice::from_ref(&node)).unwrap();
+    store
+        .save_settings(&Settings {
+            current_node: Some(node.id),
+            ..Default::default()
+        })
+        .unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("explain-version.txt");
+    let args_log = dir.0.join("explain-args.txt");
+    let marker = dir.0.join("explain-failed-once");
+    let kernel = write_fake_kernel_fail_then_succeed(
+        &dir.0,
+        &version_log,
+        &args_log,
+        &marker,
+        FAKE_EXPLAIN_JSON,
+    );
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/simulated failure/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("重试", Duration::from_secs(5)).unwrap();
+    app.wait_for_within("查看日志", Duration::from_secs(5))
+        .unwrap();
+    app.press("重试").unwrap();
+    app.wait_for_within("text:/命中规则 #2 → 代理/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("id:explain-evidence", Duration::from_secs(10))
+        .unwrap();
+}
+
+#[cfg(unix)]
+const FAKE_EXPLAIN_DIRECT_JSON: &str = r#"{
+  "input": {"inbound": "socks-in", "to": "example.com:443", "network": "tcp"},
+  "premises": {
+    "domain_strategy": "IPOnDemand",
+    "dns": {"mode": "resolve", "resolved": ["192.0.2.10"], "error": null},
+    "sniffing": {"enabled": false, "dest_override": [], "route_only": false, "assumed_no_hit": false}
+  },
+  "rules": [],
+  "decision": {"outbound": "direct", "outbound_type": "freedom"},
+  "certainty": "definitive",
+  "notes": []
+}"#;
+
+#[test]
+#[cfg(unix)]
+fn explain_uses_actual_default_outbound_domain_strategy_and_snapshot_facts() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-facts"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-facts");
+    store.save_nodes(std::slice::from_ref(&node)).unwrap();
+    let mut dns = DnsPrefs {
+        disable_cache: true,
+        ..Default::default()
+    };
+    dns.add_host("local.test", vec!["192.0.2.10".to_owned()])
+        .unwrap();
+    let mut settings = Settings {
+        current_node: Some(node.id),
+        dns,
+        ..Default::default()
+    };
+    settings.routing.domain_strategy = xrz_model::DomainStrategy::IpOnDemand;
+    settings.routing.default_outbound = xrz_model::DefaultOutbound::Direct;
+    store.save_settings(&settings).unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("explain-version.txt");
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel_split(&dir.0, &version_log, &args_log, FAKE_EXPLAIN_DIRECT_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/走缺省出站（直连）/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/当前草稿没有启用的规则：全部流量走缺省出站（直连）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/需要匹配 IP 规则时立即解析域名/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(
+        app.screen()
+            .count("text:/domainStrategy 固定 AsIs/")
+            .unwrap(),
+        0
+    );
+    app.wait_for_within("id:explain-snapshot", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/按需解析（IPOnDemand）/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/缺省直连/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/Hosts 1 条 · 缓存已禁用/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/无运行事实可对照/", Duration::from_secs(10))
+        .unwrap();
+}
+
+#[cfg(unix)]
+const FAKE_EXPLAIN_GLOBAL_JSON: &str = r#"{
+  "input": {"inbound": "socks-in", "to": "example.com:443", "network": "tcp"},
+  "premises": {
+    "domain_strategy": "AsIs",
+    "dns": {"mode": "no-resolve", "error": null},
+    "sniffing": {"enabled": false, "dest_override": [], "route_only": false, "assumed_no_hit": false}
+  },
+  "rules": [],
+  "decision": {"outbound": "proxy", "outbound_type": "vless"},
+  "certainty": "definitive",
+  "notes": []
+}"#;
+
+#[cfg(unix)]
+const FAKE_EXPLAIN_DIRECT_MODE_JSON: &str = r#"{
+  "input": {"inbound": "socks-in", "to": "example.com:443", "network": "tcp"},
+  "premises": {
+    "domain_strategy": "AsIs",
+    "dns": {"mode": "no-resolve", "error": null},
+    "sniffing": {"enabled": false, "dest_override": [], "route_only": false, "assumed_no_hit": false}
+  },
+  "rules": [
+    {"index": 0, "summary": "port: 1-65535", "target": "direct", "matched": true,
+     "evaluated": true, "dimensions": ["port"]}
+  ],
+  "decision": {"outbound": "direct", "outbound_type": "freedom"},
+  "certainty": "definitive",
+  "notes": []
+}"#;
+
+#[test]
+#[cfg(unix)]
+fn explain_global_mode_uses_actual_strategy_and_does_not_claim_rules_disabled() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-global"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-global");
+    store.save_nodes(std::slice::from_ref(&node)).unwrap();
+    let mut settings = Settings {
+        current_node: Some(node.id),
+        ..Default::default()
+    };
+    settings.routing.mode = xrz_model::RoutingMode::Global;
+    settings.routing.domain_strategy = xrz_model::DomainStrategy::IpOnDemand;
+    settings.routing.default_outbound = xrz_model::DefaultOutbound::Direct;
+    store.save_settings(&settings).unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("explain-version.txt");
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel_split(&dir.0, &version_log, &args_log, FAKE_EXPLAIN_GLOBAL_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within(
+        "text:/全局代理档位：走缺省出站（代理）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/全局代理档位不采用规则表：全部流量走缺省出站（代理）。/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/全局代理（不采用规则档规则） · AsIs（不解析域名） · 缺省代理/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(
+        app.screen().count("text:/当前草稿没有启用的规则/").unwrap(),
+        0
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_direct_mode_marks_builtin_rule_without_user_number() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-direct-mode"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-direct-mode");
+    store.save_nodes(std::slice::from_ref(&node)).unwrap();
+    let mut settings = Settings {
+        current_node: Some(node.id),
+        ..Default::default()
+    };
+    settings.routing.mode = xrz_model::RoutingMode::Direct;
+    settings.routing.domain_strategy = xrz_model::DomainStrategy::IpOnDemand;
+    settings.routing.default_outbound = xrz_model::DefaultOutbound::Proxy;
+    store.save_settings(&settings).unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("explain-version.txt");
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel_split(
+        &dir.0,
+        &version_log,
+        &args_log,
+        FAKE_EXPLAIN_DIRECT_MODE_JSON,
+    );
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/直连档位内置规则 → 直连/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/直连档位使用内置全端口直连规则/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/直连（内置全部流量直连，不采用规则档规则） · AsIs（不解析域名） · 缺省直连/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(app.screen().count("text:/命中规则 #1/").unwrap(), 0);
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_failure_view_logs_opens_diagnostics_section() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-logs"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-logs");
+    store.save_nodes(std::slice::from_ref(&node)).unwrap();
+    store
+        .save_settings(&Settings {
+            current_node: Some(node.id),
+            ..Default::default()
+        })
+        .unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("explain-version.txt");
+    let args_log = dir.0.join("explain-args.txt");
+    let marker = dir.0.join("explain-logs-failed-once");
+    let kernel = write_fake_kernel_fail_then_succeed(
+        &dir.0,
+        &version_log,
+        &args_log,
+        &marker,
+        FAKE_EXPLAIN_JSON,
+    );
+    guard.set_kernel(&kernel);
+
+    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    app.wait_for_within("id:console-menu", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:console-menu").unwrap();
+    app.wait_for_within("role:menuitem[设置…]", Duration::from_secs(10))
+        .unwrap();
+    app.press("role:menuitem[设置…]").unwrap();
+    app.wait_for_gone("role:menuitem[设置…]", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("id:settings-nav-item-routing", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:settings-nav-item-routing").unwrap();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/simulated failure/", Duration::from_secs(10))
+        .unwrap();
+    app.press("查看日志").unwrap();
+    app.wait_for_within("text:/记录级别/", Duration::from_secs(10))
+        .unwrap();
+}
+
+#[cfg(unix)]
+const FAKE_EXPLAIN_SNIFF_JSON: &str = r#"{
+  "input": {"inbound": "socks-in", "to": "example.com:443", "network": "tcp", "protocol": "tls"},
+  "premises": {
+    "domain_strategy": "AsIs",
+    "dns": {"mode": "no-resolve", "error": null},
+    "sniffing": {
+      "enabled": true,
+      "dest_override": ["http", "tls"],
+      "route_only": true,
+      "assumed_protocol": "tls",
+      "assumed_no_hit": false
+    }
+  },
+  "rules": [
+    {"index": 0, "summary": "ip: geoip:private", "target": "direct", "matched": false,
+     "evaluated": true, "first_miss_dimension": "ip", "dimensions": ["ip"]},
+    {"index": 1, "summary": "protocol: tls", "target": "proxy", "matched": true,
+     "evaluated": true, "dimensions": ["protocol"]}
+  ],
+  "decision": {"outbound": "proxy", "outbound_type": "vless"},
+  "certainty": "assumption",
+  "notes": []
+}"#;
+
+#[cfg(unix)]
+const FAKE_EXPLAIN_FIXED_JSON: &str = r#"{
+  "input": {"inbound": "socks-in", "to": "example.com:443", "network": "tcp"},
+  "premises": {
+    "domain_strategy": "AsIs",
+    "dns": {"mode": "no-resolve", "error": null},
+    "sniffing": {"enabled": false, "dest_override": [], "route_only": false, "assumed_no_hit": false}
+  },
+  "rules": [
+    {"index": 0, "summary": "ip: geoip:private", "target": "direct", "matched": false,
+     "evaluated": true, "first_miss_dimension": "ip", "dimensions": ["ip"]},
+    {"index": 1, "summary": "domain: domain:example.com", "target": "fixed-1", "matched": true,
+     "evaluated": true, "dimensions": ["domain"]}
+  ],
+  "decision": {"outbound": "fixed-1", "outbound_type": "vless"},
+  "certainty": "definitive",
+  "notes": []
+}"#;
+
+#[cfg(unix)]
+fn press_row_menu_settled(app: &mut Headless, target: &str) {
+    let mut last = None;
+    let mut stable = 0;
+    for _ in 0..40 {
+        let id = app.screen().press_target(target).ok().flatten();
+        if id.is_some() && id == last {
+            stable += 1;
+            if stable >= 3 {
+                break;
+            }
+        } else {
+            stable = 0;
+        }
+        last = id;
+        let _ = app.wait(Duration::from_millis(8));
+    }
+    let mut last_error = String::new();
+    for _ in 0..50 {
+        match app.press(target) {
+            Ok(()) => return,
+            Err(error) => last_error = error,
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("菜单触发器始终不可按（{target}）：{last_error}");
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_protocol_replay_only_under_rules_sniffing_tcp_and_passes_protocol() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-protocol"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-protocol");
+    store
+        .save_nodes(std::slice::from_ref(&node))
+        .expect("保存节点");
+    let mut settings = Settings {
+        current_node: Some(node.id.clone()),
+        ..Settings::default()
+    };
+    settings.routing.sniffing = true;
+    store.save_settings(&settings).expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel(&dir.0, &args_log, FAKE_EXPLAIN_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("label:嗅探协议：不假设", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/通过 --protocol 重放假设的嗅探协议/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("text:/不记录载荷、不改写拨号目标/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/不是实测/", Duration::from_secs(10))
+        .unwrap();
+
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/命中规则 #2 → 代理/", Duration::from_secs(10))
+        .unwrap();
+    let logged = std::fs::read_to_string(&args_log).expect("读取解释参数");
+    assert!(logged.contains("--network\ntcp"), "{logged}");
+    assert!(
+        !logged.contains("--protocol"),
+        "不假设时不应传 --protocol：{logged}"
+    );
+
+    app.press("label:嗅探协议：HTTP").unwrap();
+    app.wait_for_gone("text:/命中规则 #2/", Duration::from_millis(500))
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/命中规则 #2 → 代理/", Duration::from_secs(10))
+        .unwrap();
+    let logged = std::fs::read_to_string(&args_log).expect("读取解释参数");
+    assert!(logged.contains("--protocol\nhttp"), "{logged}");
+
+    app.press("label:嗅探协议：TLS").unwrap();
+    app.wait_for_gone("text:/命中规则 #2/", Duration::from_millis(500))
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/命中规则 #2 → 代理/", Duration::from_secs(10))
+        .unwrap();
+    let logged = std::fs::read_to_string(&args_log).expect("读取解释参数");
+    assert!(logged.contains("--protocol\ntls"), "{logged}");
+
+    app.press("label:模拟网络：UDP").unwrap();
+    app.wait_for_gone("label:嗅探协议：TLS", Duration::from_millis(500))
+        .unwrap();
+    app.wait_for_gone("text:/命中规则 #2/", Duration::from_millis(500))
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/命中规则 #2 → 代理/", Duration::from_secs(10))
+        .unwrap();
+    let logged = std::fs::read_to_string(&args_log).expect("读取解释参数");
+    assert!(logged.contains("--network\nudp"), "{logged}");
+    assert!(
+        !logged.contains("--protocol"),
+        "UDP 不得传 --protocol：{logged}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_hides_protocol_replay_when_sniffing_is_off() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-no-sniff"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-no-sniff");
+    store
+        .save_nodes(std::slice::from_ref(&node))
+        .expect("保存节点");
+    store
+        .save_settings(&Settings {
+            current_node: Some(node.id.clone()),
+            ..Settings::default()
+        })
+        .expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel(&dir.0, &args_log, FAKE_EXPLAIN_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(
+        app.screen().count("label:嗅探协议：不假设").unwrap(),
+        0,
+        "嗅探关闭时不应显示嗅探协议假设"
+    );
+    assert!(
+        !app.screen()
+            .matches("text:/通过 --protocol 重放假设的嗅探协议/")
+            .unwrap()
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_renders_sniffing_assumption_boundary_not_measured() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-sniff"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "explain-sniff");
+    store
+        .save_nodes(std::slice::from_ref(&node))
+        .expect("保存节点");
+    let mut settings = Settings {
+        current_node: Some(node.id.clone()),
+        ..Settings::default()
+    };
+    settings.routing.sniffing = true;
+    store.save_settings(&settings).expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel(&dir.0, &args_log, FAKE_EXPLAIN_SNIFF_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+
+    app.wait_for_within("text:/命中规则 #2 → 代理/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/destOverride: http, tls；routeOnly: true/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/假设协议：tls（模拟嗅探结果，不是实测）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/嗅探仅读取连接初始协议元数据，不记录载荷、不改写拨号目标/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("text:/不是实测结果/", Duration::from_secs(10))
+        .unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_renders_fixed_outbound_node_name_without_leaking_secrets() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-fixed"));
+    let store = Store::new(&dir.0);
+    let current = common::unreachable_reality_node("东京", "fixed-current");
+    let mut fixed = common::unreachable_reality_node("柏林", "fixed-target");
+    fixed.address = "198.51.100.42".to_owned();
+    fixed.uuid = "11111111-2222-3333-4444-555555555555".to_owned();
+    store
+        .save_nodes(&[current.clone(), fixed.clone()])
+        .expect("保存节点");
+    let mut settings = Settings {
+        current_node: Some(current.id.clone()),
+        ..Settings::default()
+    };
+    let rule_id = settings
+        .routing
+        .add_rule(
+            xrz_model::RuleKind::Domain,
+            "domain:example.com",
+            RuleAction::Proxy,
+        )
+        .expect("添加规则");
+    settings
+        .routing
+        .rules
+        .iter_mut()
+        .find(|rule| rule.id == rule_id)
+        .expect("找到规则")
+        .fixed_node_id = Some(fixed.id.clone());
+    store.save_settings(&settings).expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel(&dir.0, &args_log, FAKE_EXPLAIN_FIXED_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+
+    app.wait_for_within("text:/命中规则 #2 → 柏林/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/固定出口：柏林 · 出站 tag fixed-1 · 类型 vless/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(
+        app.screen().count("text:/命中规则 #2 → 东京/").unwrap(),
+        0,
+        "固定出口不应显示当前节点名称"
+    );
+    assert_eq!(
+        app.screen().count("text:/198\\.51\\.100\\.42/").unwrap(),
+        0,
+        "固定出口名称不得泄露地址"
+    );
+    assert_eq!(
+        app.screen()
+            .count("text:/11111111-2222-3333-4444-555555555555/")
+            .unwrap(),
+        0,
+        "固定出口名称不得泄露 UUID"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn explain_result_invalidates_when_node_library_changes() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-explain-node-change"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "0");
+    store
+        .save_nodes(std::slice::from_ref(&node))
+        .expect("保存节点");
+    store
+        .save_settings(&Settings {
+            current_node: Some(node.id.clone()),
+            console_view: xrz_model::ConsoleView::Advanced,
+            ..Settings::default()
+        })
+        .expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("explain-version.txt");
+    let args_log = dir.0.join("explain-args.txt");
+    let kernel = write_fake_kernel_split(&dir.0, &version_log, &args_log, FAKE_EXPLAIN_JSON);
+    guard.set_kernel(&kernel);
+
+    let mut config = EngineConfig::new(Root::of::<xrz_app::App>());
+    config.environment.os = nsh_core::platform::Os::Linux;
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for_within("id:console-menu", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:console-menu").unwrap();
+    app.wait_for_within("role:menuitem[设置…]", Duration::from_secs(10))
+        .unwrap();
+    app.press("role:menuitem[设置…]").unwrap();
+    app.wait_for_within("id:settings-nav-item-routing", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:settings-nav-item-routing").unwrap();
+    app.wait_for_within("解释器", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/命中规则 #2 → 代理/", Duration::from_secs(10))
+        .unwrap();
+
+    app.press_window_close("settings").expect("关闭设置窗口");
+    app.wait_for_gone("id:settings-nav-item-routing", Duration::from_secs(5))
+        .unwrap();
+    app.wait_for_within("id:row-menu-node-0", Duration::from_secs(10))
+        .unwrap();
+    press_row_menu_settled(&mut app, "id:row-menu-node-0");
+    app.wait_for_within("text:编辑…", Duration::from_secs(5))
+        .unwrap();
+    app.press("编辑…").unwrap();
+    app.wait_for_within("text:编辑节点", Duration::from_secs(10))
+        .unwrap();
+    app.clear("id:m-name").unwrap();
+    app.type_text("id:m-name", "东京改").unwrap();
+    app.press("text:保存").unwrap();
+    app.wait_for_within("text:/已保存 东京改/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_gone("text:编辑节点", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("id:console-menu").unwrap();
+    app.wait_for_within("role:menuitem[设置…]", Duration::from_secs(10))
+        .unwrap();
+    app.press("role:menuitem[设置…]").unwrap();
+    app.wait_for_within("id:settings-nav-item-routing", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:settings-nav-item-routing").unwrap();
+    app.wait_for_within("解释器", Duration::from_secs(10))
+        .unwrap();
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/输入目标后选择/", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        app.screen().input_text("id:explain-target").unwrap(),
+        Some("example.com:443"),
+        "草稿目标应保留"
+    );
+    assert!(
+        !app.screen().matches("text:/命中规则 #2/").unwrap(),
+        "节点库变化后旧解释结果应失效"
+    );
+}
+
+#[test]
+fn rule_save_restart_then_explain_matches() {
+    let guard = EnvGuard::acquire();
+    let Some(kernel) = common::kernel_bin() else {
+        eprintln!("SKIP: 未找到内核二进制（bin/xun 或 XC_KERNEL_BIN）");
+        return;
+    };
+    guard.set_kernel(&kernel);
+
+    let dir = TempDir(common::temp_data_dir("routing-e2e"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "e2e");
+    let ports = common::free_ports(3);
+    let settings = Settings {
+        socks_port: ports[0],
+        http_port: ports[1],
+        api_port: ports[2],
+        current_node: Some(node.id.clone()),
+        auto_connect: true,
+        ..Settings::default()
+    };
+    store
+        .save_nodes(std::slice::from_ref(&node))
+        .expect("保存节点");
+    store.save_settings(&settings).expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    wait_port(ports[0], "自动连接后 SOCKS 端口应可连");
+
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("添加规则").unwrap();
+    app.wait_for_within("匹配目标", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:rule-pattern", "domain:example.com")
+        .unwrap();
+    app.press("添加").unwrap();
+    app.wait_for_within("text:domain:example.com", Duration::from_secs(10))
+        .unwrap();
+    app.press("保存并重启内核").unwrap();
+    app.wait_for_within(
+        "text:/内核设置已生效.*分流规则 2 条/",
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    app.wait_for_within("text:分流规则已保存", Duration::from_secs(5))
+        .unwrap();
+    app.wait_for_within("id:routing-running-fact", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/当前内核规则：2 条/", Duration::from_secs(10))
+        .unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for_within("id:dns-kernel-fact", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/当前内核 DNS 配置：使用系统解析/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("text:/当前草稿 DNS：使用系统解析/", Duration::from_secs(10))
+        .unwrap();
+
+    app.press("解释器").unwrap();
+    app.wait_for_within("id:explain-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:explain-target", "example.com:443")
+        .unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:/命中规则 #2 → 代理/", Duration::from_secs(20))
+        .unwrap();
+    app.wait_for_within("text:/确定/", Duration::from_secs(10))
+        .unwrap();
+}
+
+#[test]
+fn running_snapshot_facts_show_hosts_cache_default_outbound_and_domain_strategy() {
+    let guard = EnvGuard::acquire();
+    let Some(kernel) = common::kernel_bin() else {
+        eprintln!("SKIP: 未找到内核二进制（bin/xun 或 XC_KERNEL_BIN）");
+        return;
+    };
+    guard.set_kernel(&kernel);
+
+    let dir = TempDir(common::temp_data_dir("routing-snapshot"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "snapshot");
+    let ports = common::free_ports(3);
+    let mut dns = xrz_model::DnsPrefs {
+        disable_cache: true,
+        ..Default::default()
+    };
+    dns.add_server("udp://1.1.1.1:53", Vec::new(), false)
+        .expect("server");
+    dns.add_host("local.test", vec!["192.0.2.10".to_owned()])
+        .expect("host");
+    let mut settings = Settings {
+        socks_port: ports[0],
+        http_port: ports[1],
+        api_port: ports[2],
+        current_node: Some(node.id.clone()),
+        auto_connect: true,
+        dns,
+        ..Default::default()
+    };
+    settings.routing.domain_strategy = xrz_model::DomainStrategy::IpOnDemand;
+    settings.routing.default_outbound = xrz_model::DefaultOutbound::Direct;
+    store
+        .save_nodes(std::slice::from_ref(&node))
+        .expect("保存节点");
+    store.save_settings(&settings).expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let mut app = start_app();
+    wait_port(ports[0], "自动连接后 SOCKS 端口应可连");
+    app.wait_for_within(
+        "text:/当前内核规则：1 条 · 缺省走直连/",
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for_within("id:dns-kernel-fact", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/当前内核 DNS 配置：1 台 · 默认 · Hosts 1 条 · 缓存已禁用/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(app.screen().count("暂无运行快照"), Ok(0));
+    assert_eq!(app.screen().count("id:dns-diag-running-fact"), Ok(0));
+    app.press("role:button[查看配置对照]").unwrap();
+    app.wait_for_within("id:dns-diag-running-fact", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "id:dns-diag-running-fact >> text:/启动快照：当前内核 DNS 配置：1 台 · 默认 · Hosts 1 条 · 缓存已禁用/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "id:dns-diag-running-fact >> text:/当前内核规则与策略：1 条规则 · IPOnDemand（按需解析） · 缺省走直连/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.press("role:button[收起配置对照]").unwrap();
+    app.wait_for_gone("id:dns-diag-running-fact", Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
+fn rejected_rule_keeps_draft_and_reports_reason() {
+    let guard = EnvGuard::acquire();
+    let Some(kernel) = common::kernel_bin() else {
+        eprintln!("SKIP: 未找到内核二进制（bin/xun 或 XC_KERNEL_BIN）");
+        return;
+    };
+    guard.set_kernel(&kernel);
+
+    let dir = TempDir(common::temp_data_dir("routing-reject"));
+    let store = Store::new(&dir.0);
+    let node = common::unreachable_reality_node("东京", "reject");
+    let ports = common::free_ports(3);
+    let settings = Settings {
+        socks_port: ports[0],
+        http_port: ports[1],
+        api_port: ports[2],
+        current_node: Some(node.id.clone()),
+        auto_connect: true,
+        ..Settings::default()
+    };
+    store
+        .save_nodes(std::slice::from_ref(&node))
+        .expect("保存节点");
+    store.save_settings(&settings).expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    wait_port(ports[0], "自动连接后 SOCKS 端口应可连");
+    app.wait_for_within("保存并重启内核", Duration::from_secs(10))
+        .unwrap();
+    let pidfile = dir.0.join(xrz_core::PIDFILE_NAME);
+    let before = std::fs::read(&pidfile).unwrap();
+    let live_config = std::fs::read(dir.0.join("config.json")).unwrap();
+
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("添加规则").unwrap();
+    app.wait_for_within("匹配目标", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:rule-pattern", "geosite:definitely-not-a-tag")
+        .unwrap();
+    app.press("添加").unwrap();
+    app.wait_for_within("text:geosite:definitely-not-a-tag", Duration::from_secs(10))
+        .unwrap();
+    app.press("保存并重启内核").unwrap();
+
+    app.wait_for_within("text:/内核设置未生效/", Duration::from_secs(20))
+        .unwrap();
+    app.wait_for_within("text:/definitely-not-a-tag/", Duration::from_secs(20))
+        .unwrap();
+    assert!(!app.screen().matches("text:分流规则已保存").unwrap());
+    app.wait_for_within("text:geosite:definitely-not-a-tag", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("设置未保存", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(std::fs::read(pidfile).unwrap(), before);
+    assert_eq!(
+        std::fs::read(dir.0.join("config.json")).unwrap(),
+        live_config
+    );
+    std::net::TcpStream::connect(("127.0.0.1", ports[0])).expect("校验拒绝后旧内核仍监听");
+    let saved = Store::new(&dir.0).load_settings();
+    assert!(
+        !saved
+            .routing
+            .rules
+            .iter()
+            .any(|rule| rule.pattern.contains("definitely-not-a-tag")),
+        "失败后落盘不应保留被拒绝的规则：{saved:?}"
+    );
+}
+
+#[cfg(unix)]
+const FAKE_DNS_DIAG_JSON: &str = r#"{
+  "input": {"inbound": "socks-in", "to": "example.com:53", "network": "udp"},
+  "premises": {
+    "domain_strategy": "IPOnDemand",
+    "dns": {"mode": "resolve", "resolved": ["192.0.2.10", "2001:db8::10"], "error": null},
+    "sniffing": {"enabled": false, "dest_override": [], "route_only": false, "assumed_no_hit": false}
+  },
+  "rules": [],
+  "decision": {"outbound": "direct", "outbound_type": "freedom"},
+  "certainty": "definitive",
+  "notes": []
+}"#;
+
+#[cfg(unix)]
+const FAKE_DNS_HOSTS_JSON: &str = r#"{
+  "input": {"inbound": "socks-in", "to": "local.test:53", "network": "udp"},
+  "premises": {
+    "domain_strategy": "IPOnDemand",
+    "dns": {"mode": "resolve", "resolved": ["192.0.2.10"], "error": null},
+    "sniffing": {"enabled": false, "dest_override": [], "route_only": false, "assumed_no_hit": false}
+  },
+  "rules": [],
+  "decision": {"outbound": "direct", "outbound_type": "freedom"},
+  "certainty": "definitive",
+  "notes": []
+}"#;
+
+#[test]
+#[cfg(unix)]
+fn dns_diagnostic_plans_draft_and_queries_only_when_explicit() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-dns-diag"));
+    let geo_dir = dir.0.join("geo");
+    std::fs::create_dir_all(&geo_dir).unwrap();
+    let mut dns = DnsPrefs {
+        query_strategy: QueryStrategy::UseIpv4,
+        disable_cache: true,
+        ..Default::default()
+    };
+    dns.add_server("udp://1.1.1.1:53", vec!["example.com".to_owned()], false)
+        .expect("server 1");
+    dns.add_server("tcp://[2001:db8::1]:53", Vec::new(), false)
+        .expect("server 2");
+    dns.add_host("local.test", vec!["192.0.2.10".to_owned()])
+        .expect("host");
+    let settings = Settings {
+        dns,
+        geo_asset_dir: Some(geo_dir.clone()),
+        ..Default::default()
+    };
+    Store::new(&dir.0)
+        .save_settings(&settings)
+        .expect("保存设置");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+
+    let version_log = dir.0.join("dns-diag-version.txt");
+    let args_log = dir.0.join("dns-diag-args.txt");
+    let config_log = dir.0.join("dns-diag-config.json");
+    let kernel = write_fake_kernel_capture(
+        &dir.0,
+        &version_log,
+        &args_log,
+        &config_log,
+        FAKE_DNS_DIAG_JSON,
+    );
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("id:dns-diag-server", Duration::from_secs(10))
+        .unwrap();
+    let timeout = Duration::from_secs(10);
+    app.wait_for_within("label:目标域名", timeout).unwrap();
+    app.wait_for_within("不含协议、端口或路径", timeout)
+        .unwrap();
+    app.wait_for_within(
+        "text:/诊断解析、在域名框按回车或重试可能发起真实 DNS 查询。仅用 DNS 草稿，不改运行配置。/",
+        timeout,
+    )
+    .unwrap();
+    app.wait_for_within("暂无运行快照", timeout).unwrap();
+    assert_eq!(app.screen().count("id:dns-diag-running-fact"), Ok(0));
+    assert_eq!(app.screen().count("text:/完整草稿预计解析顺序/"), Ok(0));
+    app.wait_for_within("text:/Hosts 1 条/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/缓存已禁用/", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:dns-diag-target", "example.com").unwrap();
+    app.wait_for_within("完整草稿预计解析顺序 · example.com", timeout)
+        .unwrap();
+    app.wait_for_within("本地预览不发起查询，不随诊断范围改变。", timeout)
+        .unwrap();
+    app.wait_for_within("Hosts 优先，命中不代表访问了上游服务器。", timeout)
+        .unwrap();
+    app.wait_for_within("下次诊断：全部服务器（2 台）", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/域名匹配/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/回落/", Duration::from_secs(10))
+        .unwrap();
+    app.press("role:button[查看配置对照]").unwrap();
+    app.wait_for_within(
+        "id:dns-diag-running-fact >> text:/当前草稿 DNS：2 台 · 仅 IPv4 · Hosts 1 条 · 缓存已禁用/",
+        timeout,
+    )
+    .unwrap();
+    app.wait_for_within("无运行快照可对照", timeout).unwrap();
+    app.wait_for_within(
+        "text:/诊断不使用节点或用户分流规则，运行快照仅供对照/",
+        timeout,
+    )
+    .unwrap();
+    app.press("role:button[收起配置对照]").unwrap();
+    app.wait_for_gone("id:dns-diag-running-fact", timeout)
+        .unwrap();
+    app.wait_for_within("暂无运行快照", timeout).unwrap();
+    let version_deadline = Instant::now() + Duration::from_secs(5);
+    while !version_log.exists() {
+        assert!(
+            Instant::now() < version_deadline,
+            "启动应探查内核 --version"
+        );
+        pump(&mut app);
+    }
+    let version = std::fs::read_to_string(&version_log).expect("读取启动版本探测日志");
+    assert!(version.contains("--version"), "{version}");
+    assert!(
+        !args_log.exists(),
+        "输入目标、预览和切换配置对照不得运行 route explain"
+    );
+    assert!(!config_log.exists(), "主动诊断前不得写入诊断配置");
+
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("id:dns-diag-evidence", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("独立内核报告，不代表实际流量分流。", timeout)
+        .unwrap();
+    app.wait_for_within("上次诊断：example.com", timeout)
+        .unwrap();
+    app.wait_for_within("配置范围：全部服务器（2 台）", timeout)
+        .unwrap();
+    app.wait_for_within("text:/Hosts 匹配：否/", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(app.screen().count("id:dns-diag-report-details"), Ok(0));
+    app.wait_for_within("text:/实际查询：是/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/取得地址：2 个（IPv4 1 · IPv6 1）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("text:/不符合策略的 IPv6/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/可用性：已返回地址（连通性未验证）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+
+    let captured: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&config_log).expect("诊断临时配置应被捕获"))
+            .expect("诊断配置应为 JSON");
+    assert_eq!(captured["inbounds"][0]["tag"], "socks-in");
+    assert_eq!(captured["inbounds"][0]["protocol"], "socks");
+    assert_eq!(captured["inbounds"][0]["listen"], "127.0.0.1");
+    assert_eq!(captured["outbounds"].as_array().map(Vec::len), Some(2));
+    assert_eq!(captured["outbounds"][0]["tag"], "direct");
+    assert_eq!(captured["outbounds"][0]["protocol"], "freedom");
+    assert_eq!(captured["outbounds"][1]["tag"], "block");
+    assert_eq!(captured["routing"]["domainStrategy"], "IPOnDemand");
+    assert_eq!(
+        captured["routing"]["geoAssetDir"],
+        serde_json::json!(geo_dir.to_string_lossy().into_owned())
+    );
+    let rules = captured["routing"]["rules"].as_array().expect("诊断规则");
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["outboundTag"], "direct");
+    assert_eq!(rules[0]["ip"], serde_json::json!(["0.0.0.0/0", "::/0"]));
+    assert_eq!(captured["dns"]["servers"].as_array().map(Vec::len), Some(2));
+    assert_eq!(captured["dns"]["queryStrategy"], "UseIPv4");
+    assert_eq!(captured["dns"]["hosts"]["local.test"], "192.0.2.10");
+    assert_eq!(captured["dns"]["disableCache"], true);
+    let config_text = serde_json::to_string(&captured).unwrap();
+    assert!(!config_text.contains("proxy"), "{config_text}");
+    assert!(!config_text.contains("vless"), "{config_text}");
+    assert!(!config_text.contains("geoip:private"), "{config_text}");
+
+    let logged = std::fs::read_to_string(&args_log).expect("替身内核应记录参数");
+    assert!(logged.contains("explain"), "{logged}");
+    assert!(logged.contains("example.com:53"), "{logged}");
+    assert!(logged.contains("--resolve"), "{logged}");
+    assert_eq!(
+        Store::new(&dir.0).load_settings(),
+        settings,
+        "DNS 诊断不应写回设置"
+    );
+
+    app.press("role:button[查看报告详情]").unwrap();
+    app.wait_for_within(
+        "id:dns-diag-report-details >> text:/UDP:53 · 仅 IPv4 · Hosts 1 条 · 缓存已禁用/",
+        timeout,
+    )
+    .unwrap();
+    app.wait_for_within(
+        "id:dns-diag-report-details >> text:/允许真实 DNS 查询：是（resolve）/",
+        timeout,
+    )
+    .unwrap();
+    app.wait_for_within("地址：192.0.2.10, 2001:db8::10", timeout)
+        .unwrap();
+    app.press("role:button[收起报告详情]").unwrap();
+    app.wait_for_gone("id:dns-diag-report-details", timeout)
+        .unwrap();
+    app.wait_for_within("text:/不符合策略的 IPv6/", timeout)
+        .unwrap();
+    app.press("id:dns-diag-server").unwrap();
+    app.wait_for_within("role:option[/#2/]", Duration::from_secs(10))
+        .unwrap();
+    app.press("role:option[/#2/]").unwrap();
+    app.wait_for_gone("role:option[/#2/]", Duration::from_secs(2))
+        .unwrap();
+    app.wait_for_within(
+        "下次诊断：仅 #2 tcp://[2001:db8::1]:53，不回落到其他服务器。",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/完整草稿预计解析顺序 · example.com/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("text:/域名匹配/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/配置范围：全部服务器（2 台）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&args_log).unwrap(),
+        logged,
+        "切换报告详情和诊断范围不得重新运行内核"
+    );
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("id:dns-diag-compare", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/配置范围：仅 #2/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "id:dns-diag-compare >> text:/全部服务器（2 台）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "id:dns-diag-compare >> text:/仅 #2/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    let single: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&config_log).expect("单台诊断临时配置应被捕获"),
+    )
+    .expect("单台诊断配置应为 JSON");
+    let servers = single["dns"]["servers"].as_array().expect("单台服务器");
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0]["address"], "tcp://[2001:db8::1]:53");
+    assert_eq!(single["dns"]["hosts"]["local.test"], "192.0.2.10");
+    assert_eq!(single["dns"]["disableCache"], true);
+    assert_eq!(single["routing"]["domainStrategy"], "IPOnDemand");
+    assert_eq!(
+        Store::new(&dir.0).load_settings(),
+        settings,
+        "单台诊断不应写回设置"
+    );
+
+    let success = std::fs::read_to_string(&kernel).unwrap();
+    std::fs::write(&kernel, success.replace("cat <<", "exit 1\ncat <<")).unwrap();
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("重试", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "id:dns-diag-compare >> text:/全部服务器（2 台）（历史报告）/",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(
+        app.screen().count("id:dns-diag-compare >> text:/仅 #2/"),
+        Ok(0)
+    );
+    assert_eq!(
+        app.screen().count("id:dns-diag-compare >> text:/本次报告/"),
+        Ok(0)
+    );
+    std::fs::write(&kernel, success).unwrap();
+    app.press("id:dns-diag-server").unwrap();
+    app.wait_for_within("role:option[/#1/]", Duration::from_secs(10))
+        .unwrap();
+    app.press("role:option[/#1/]").unwrap();
+    app.wait_for_gone("role:option[/#1/]", Duration::from_secs(2))
+        .unwrap();
+    app.press("诊断解析").unwrap();
+    app.wait_for_within(
+        "id:dns-diag-compare >> text:/仅 #1 .*（本次报告）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "id:dns-diag-compare >> text:/全部服务器（2 台）（历史报告）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(
+        app.screen().count("id:dns-diag-compare >> text:/仅 #2/"),
+        Ok(0)
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn dns_diagnostic_does_not_run_kernel_for_system_resolution() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-dns-system"));
+    Store::new(&dir.0)
+        .save_settings(&Settings::default())
+        .unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("dns-diag-version.txt");
+    let args_log = dir.0.join("dns-diag-args.txt");
+    let config_log = dir.0.join("dns-diag-config.json");
+    let kernel = write_fake_kernel_capture(
+        &dir.0,
+        &version_log,
+        &args_log,
+        &config_log,
+        FAKE_DNS_DIAG_JSON,
+    );
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:dns-diag-target", "example.com").unwrap();
+    app.wait_for_within(
+        "text:/草稿未配置 DNS 服务器与 Hosts：使用系统解析/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("text:/不代查系统解析器/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/添加服务器或 Hosts 后再诊断/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    pump(&mut app);
+    pump(&mut app);
+    assert_eq!(app.screen().count("id:dns-diag-evidence"), Ok(0));
+    assert!(!args_log.exists(), "系统解析边界不得启动内核 explain");
+    assert!(!config_log.exists(), "系统解析边界不得写诊断配置");
+}
+
+#[test]
+#[cfg(unix)]
+fn dns_diagnostic_hosts_only_does_not_claim_upstream_query() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-dns-hosts"));
+    let mut dns = DnsPrefs::default();
+    dns.add_host("local.test", vec!["192.0.2.10".to_owned()])
+        .expect("host");
+    let settings = Settings {
+        dns,
+        ..Default::default()
+    };
+    Store::new(&dir.0).save_settings(&settings).unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("dns-hosts-version.txt");
+    let args_log = dir.0.join("dns-hosts-args.txt");
+    let config_log = dir.0.join("dns-hosts-config.json");
+    let kernel = write_fake_kernel_capture(
+        &dir.0,
+        &version_log,
+        &args_log,
+        &config_log,
+        FAKE_DNS_HOSTS_JSON,
+    );
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:dns-diag-target", "local.test").unwrap();
+    app.wait_for_within(
+        "text:/草稿未配置上游服务器：仅 Hosts 映射可返回地址/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("id:dns-diag-evidence", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/Hosts 匹配：是/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/不代表访问了上游 DNS 服务器/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/取得地址：1 个（IPv4 1 · IPv6 0）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    let captured: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&config_log).expect("Hosts 诊断配置应被捕获"),
+    )
+    .unwrap();
+    assert_eq!(captured["dns"]["servers"].as_array().map(Vec::len), Some(0));
+    assert_eq!(captured["dns"]["hosts"]["local.test"], "192.0.2.10");
+    assert_eq!(
+        Store::new(&dir.0).load_settings(),
+        settings,
+        "Hosts 诊断不应写回设置"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn dns_diagnostic_failure_retries_and_keeps_logs_entry() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-dns-retry"));
+    let mut dns = DnsPrefs {
+        query_strategy: QueryStrategy::UseIpv4,
+        ..Default::default()
+    };
+    dns.add_server("udp://1.1.1.1:53", Vec::new(), false)
+        .expect("server");
+    let settings = Settings {
+        dns,
+        ..Default::default()
+    };
+    Store::new(&dir.0).save_settings(&settings).unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("dns-retry-version.txt");
+    let args_log = dir.0.join("dns-retry-args.txt");
+    let marker = dir.0.join("dns-retry-failed-once");
+    let kernel = write_fake_kernel_fail_then_succeed(
+        &dir.0,
+        &version_log,
+        &args_log,
+        &marker,
+        FAKE_DNS_DIAG_JSON,
+    );
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:dns-diag-target", "example.com").unwrap();
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("text:/simulated failure/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("重试", Duration::from_secs(5)).unwrap();
+    app.wait_for_within("查看日志", Duration::from_secs(5))
+        .unwrap();
+    app.press("重试").unwrap();
+    app.wait_for_within("id:dns-diag-evidence", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/取得地址：2 个（IPv4 1 · IPv6 1）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn dns_diagnostic_cancel_reports_cancelled_and_keeps_retry_paths() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-dns-cancel"));
+    let mut dns = DnsPrefs {
+        query_strategy: QueryStrategy::UseIpv4,
+        ..Default::default()
+    };
+    dns.add_server("udp://1.1.1.1:53", Vec::new(), false)
+        .expect("server");
+    let settings = Settings {
+        dns,
+        ..Default::default()
+    };
+    Store::new(&dir.0).save_settings(&settings).unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("dns-cancel-version.txt");
+    let args_log = dir.0.join("dns-cancel-args.txt");
+    let kernel = write_fake_kernel_split(&dir.0, &version_log, &args_log, FAKE_DNS_DIAG_JSON);
+    let original = std::fs::read_to_string(&kernel).unwrap();
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:dns-diag-target", "example.com").unwrap();
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("id:dns-diag-evidence", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:dns-diag-server").unwrap();
+    app.wait_for_within("role:option[/#1/]", Duration::from_secs(10))
+        .unwrap();
+    app.press("role:option[/#1/]").unwrap();
+    app.wait_for_gone("role:option[/#1/]", Duration::from_secs(2))
+        .unwrap();
+    app.press("诊断解析").unwrap();
+    app.wait_for_within(
+        "id:dns-diag-compare >> text:/仅 #1 .*（本次报告）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    let pid = block_explain(&kernel);
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("取消诊断", Duration::from_secs(5))
+        .unwrap();
+    cancel_running_kernel(&mut app, &pid, "取消诊断");
+    app.wait_for_within("text:/已取消本次诊断/", Duration::from_secs(5))
+        .unwrap();
+    app.wait_for_gone("取消诊断", Duration::from_millis(500))
+        .unwrap();
+    app.wait_for_within(
+        "text:/重试使用当前选择的范围，可能发起真实 DNS 查询/",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(app.screen().count("重试"), Ok(1));
+    assert_eq!(app.screen().count("查看日志"), Ok(1));
+    assert_eq!(app.screen().count("id:dns-diag-evidence"), Ok(0));
+    assert_eq!(
+        app.screen()
+            .count("id:dns-diag-compare >> text:/仅 #1 .*（历史报告）/"),
+        Ok(1)
+    );
+    assert_eq!(
+        app.screen()
+            .count("id:dns-diag-compare >> text:/全部服务器（1 台）（历史报告）/"),
+        Ok(1)
+    );
+    assert_eq!(
+        app.screen().count("id:dns-diag-compare >> text:/本次报告/"),
+        Ok(0)
+    );
+    std::fs::write(&kernel, original).unwrap();
+    app.press("重试").unwrap();
+    app.wait_for_within(
+        "id:dns-diag-compare >> text:/仅 #1 .*（本次报告）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "id:dns-diag-compare >> text:/全部服务器（1 台）（历史报告）/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.clear("id:dns-diag-target").unwrap();
+    app.wait_for_gone("id:dns-diag-compare", Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn dns_diagnostic_receipts_clear_when_dns_draft_changes() {
+    let guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("routing-dns-invalidate"));
+    let mut dns = DnsPrefs {
+        query_strategy: QueryStrategy::UseIpv4,
+        ..Default::default()
+    };
+    dns.add_server("udp://1.1.1.1:53", Vec::new(), false)
+        .expect("server");
+    let settings = Settings {
+        dns,
+        ..Default::default()
+    };
+    Store::new(&dir.0).save_settings(&settings).unwrap();
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
+    let version_log = dir.0.join("dns-invalidate-version.txt");
+    let args_log = dir.0.join("dns-invalidate-args.txt");
+    let config_log = dir.0.join("dns-invalidate-config.json");
+    let kernel = write_fake_kernel_capture(
+        &dir.0,
+        &version_log,
+        &args_log,
+        &config_log,
+        FAKE_DNS_DIAG_JSON,
+    );
+    guard.set_kernel(&kernel);
+
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
+        .unwrap();
+    app.type_text("id:dns-diag-target", "example.com").unwrap();
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("id:dns-diag-evidence", Duration::from_secs(10))
+        .unwrap();
+    app.clear("id:dns-diag-target").unwrap();
+    app.type_text("id:dns-diag-target", "example.org").unwrap();
+    app.wait_for_gone("id:dns-diag-evidence", Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
+fn fixed_outlet_export_offers_no_copy_or_file_action() {
+    let _guard = EnvGuard::acquire();
+    let mut settings = Settings::default();
+    let fixed = common::unreachable_reality_node("柏林", "export-target");
+    settings.routing.rules[0].action = RuleAction::Proxy;
+    settings.routing.rules[0].fixed_node_id = Some(fixed.id.clone());
+    let dir = preset("routing-export-rejected", settings);
+    Store::new(&dir.0).save_nodes(&[fixed]).unwrap();
+    let mut app = start_app();
+    let timeout = Duration::from_secs(5);
+    app.wait_for_within("规则操作", timeout).unwrap();
+    app.press("规则操作").unwrap();
+    app.wait_for_within("导出规则…", timeout).unwrap();
+    app.press("导出规则…").unwrap();
+    app.wait_for_within("id:rule-export-error", timeout)
+        .unwrap();
+    for selector in ["id:rule-export-json", "复制 JSON", "保存到文件…"] {
+        assert_eq!(app.screen().count(selector).unwrap(), 0, "{selector}");
+    }
+    app.press("关闭").unwrap();
+    app.wait_for_gone("id:rule-export-error", timeout).unwrap();
+}
+
+#[test]
+fn rule_import_preview_applies_to_draft_and_export_shows_versions() {
+    let _guard = EnvGuard::acquire();
+    let default = Settings::default();
+    let original_id = default.routing.rules[0].id.clone();
+    let dir = preset("routing-import-export", default.clone());
+    let mut app = start_app();
+    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("规则操作", Duration::from_secs(10))
+        .unwrap();
+    app.press("规则操作").unwrap();
+    app.wait_for_within("导入规则…", Duration::from_secs(10))
+        .unwrap();
+    app.press("导入规则…").unwrap();
+    app.wait_for_within("id:rule-import-input", Duration::from_secs(10))
+        .unwrap();
+
+    let import = r#"{
+      "format": "xun-routing-rules",
+      "version": 1,
+      "rules": [
+        {"kind": "domain", "pattern": "geosite:cn", "action": "direct", "enabled": true},
+        {"kind": "ip", "pattern": "geoip:private", "action": "proxy", "enabled": false},
+        {"kind": "domain", "pattern": "example.com", "action": "block", "enabled": true},
+        {"kind": "domain", "pattern": "example.com", "action": "direct", "enabled": true},
+        {"kind": "ip", "pattern": "not-an-ip", "action": "proxy", "enabled": true}
+      ]
+    }"#;
+    app.type_text("id:rule-import-input", import).unwrap();
+    app.wait_for_within("id:rule-import-preview", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/将新增 2 条 · 更新 1 条 · 跳过重复 1 条 · 无效 1 条/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("text:/文件内重复，仅采用第一条/", Duration::from_secs(10))
+        .unwrap();
+    app.press("应用到草稿").unwrap();
+    app.wait_for_gone("id:settings-form-card", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        "text:/已导入规则：新增 2 条，更新 1 条，跳过 2 条/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("已启用 2/3", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("设置未保存", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(
+        Store::new(&dir.0).load_settings(),
+        default,
+        "导入只改草稿，保存前不应落盘"
+    );
+
+    common::wait_enabled(&mut app, "保存", true, "导入后保存应可点");
+    app.press("保存").unwrap();
+    let saved = wait_settings(&dir.0, "导入的规则应落盘", |settings| {
+        settings.routing.rules.len() == 3
+    });
+    assert_eq!(saved.routing.rules[0].id, original_id);
+    assert_eq!(saved.routing.rules[0].pattern, "geoip:private");
+    assert_eq!(saved.routing.rules[0].action, RuleAction::Proxy);
+    assert!(!saved.routing.rules[0].enabled);
+    assert_eq!(saved.routing.rules[1].pattern, "geosite:cn");
+    assert_eq!(saved.routing.rules[1].action, RuleAction::Direct);
+    assert_eq!(saved.routing.rules[2].pattern, "example.com");
+    assert_eq!(saved.routing.rules[2].action, RuleAction::Block);
+
+    app.wait_for_gone("设置未保存", Duration::from_secs(10))
+        .unwrap();
+    app.press("规则操作").unwrap();
+    app.wait_for_within("导出规则…", Duration::from_secs(10))
+        .unwrap();
+    app.press("导出规则…").unwrap();
+    app.wait_for_within("id:rule-export-json", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:/xun-routing-rules/", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within(
+        r#"text:/"pattern": "example.com"/"#,
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(app.screen().count("复制 JSON").unwrap(), 1);
+    assert!(app.screen().enabled("保存到文件…").unwrap());
+    assert!(
+        !app.screen().matches("text:/existing-a/").unwrap_or(false),
+        "导出不应包含内部规则 ID"
+    );
+}
+
+fn bounds_of(app: &mut Headless, id: &str) -> (f32, f32, f32, f32) {
+    let nodes = app.screen().layout_nodes();
+    let bounds = nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some(id))
+        .expect("布局节点应存在")
+        .bounds;
+    (
+        bounds.origin.x.0,
+        bounds.origin.y.0,
+        bounds.size.width.0,
+        bounds.size.height.0,
+    )
+}
+
+fn assert_frame_stable(before: (f32, f32, f32, f32), after: (f32, f32, f32, f32), label: &str) {
+    let old_frame: [f32; 4] = before.into();
+    let new_frame: [f32; 4] = after.into();
+    for (index, (old, new)) in old_frame.into_iter().zip(new_frame).enumerate() {
+        assert!(
+            (old - new).abs() <= 1.0,
+            "{label} 第 {index} 项应保持稳定：{before:?} -> {after:?}"
+        );
+    }
+}
+
+fn assert_primary_action_anchor_stable(
+    before: (f32, f32, f32, f32),
+    after: (f32, f32, f32, f32),
+    label: &str,
+) {
+    assert!(
+        (before.0 + before.2 - after.0 - after.2).abs() <= 1.0,
+        "{label} 主操作右缘应保持稳定：{before:?} -> {after:?}"
+    );
+    assert!(
+        (before.1 - after.1).abs() <= 1.0,
+        "{label} 主操作顶部应保持稳定：{before:?} -> {after:?}"
+    );
+    assert!(
+        (before.3 - after.3).abs() <= 1.0,
+        "{label} 主操作高度应保持稳定：{before:?} -> {after:?}"
+    );
+}
+
+#[test]
+fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_preview() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset("routing-form-stability", Settings::default());
+    let mut app = start_app();
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(900.0),
+        nsh_core::Points(760.0),
+    ))
+    .unwrap();
+    app.wait_for_within("label:更多操作", Duration::from_secs(5))
+        .unwrap();
+    app.press("label:更多操作").unwrap();
+    app.press("编辑规则…").unwrap();
+    app.wait_for_within("id:rule-pattern", Duration::from_secs(5))
+        .unwrap();
+    pump(&mut app);
+    let card = bounds_of(&mut app, "settings-form-card");
+    let body = bounds_of(&mut app, "settings-form-scroll");
+    let actions = bounds_of(&mut app, "settings-form-actions");
+    assert!(card.3 < 500.0, "短表单不应出现巨大永久空白：{card:?}");
+
+    app.press("端口").unwrap();
+    app.clear("id:rule-pattern").unwrap();
+    app.type_text("id:rule-pattern", "9000-8000").unwrap();
+    app.press("保存").unwrap();
+    app.wait_for_within("text:/起点大于终点/", Duration::from_secs(5))
+        .unwrap();
+    pump(&mut app);
+    assert_frame_stable(card, bounds_of(&mut app, "settings-form-card"), "规则校验");
+    assert_frame_stable(
+        body,
+        bounds_of(&mut app, "settings-form-scroll"),
+        "规则校验",
+    );
+    assert_frame_stable(
+        actions,
+        bounds_of(&mut app, "settings-form-actions"),
+        "规则校验",
+    );
+    app.press("取消").unwrap();
+    app.wait_for_gone("id:settings-form-card", Duration::from_secs(5))
+        .unwrap();
+
+    app.press("规则操作").unwrap();
+    app.wait_for_within("导入规则…", Duration::from_secs(5))
+        .unwrap();
+    app.press("导入规则…").unwrap();
+    app.wait_for_within("id:rule-import-input", Duration::from_secs(5))
+        .unwrap();
+    pump(&mut app);
+    let card = bounds_of(&mut app, "settings-form-card");
+    let body = bounds_of(&mut app, "settings-form-scroll");
+    let actions = bounds_of(&mut app, "settings-form-actions");
+    assert!(card.3 < 500.0, "导入表单初始不应出现巨大永久空白：{card:?}");
+
+    let import = r#"{
+      "format": "xun-routing-rules",
+      "version": 1,
+      "rules": [
+        {"kind": "domain", "pattern": "geosite:cn", "action": "direct", "enabled": true},
+        {"kind": "ip", "pattern": "geoip:private", "action": "proxy", "enabled": false},
+        {"kind": "domain", "pattern": "example.com", "action": "block", "enabled": true},
+        {"kind": "domain", "pattern": "example.com", "action": "direct", "enabled": true},
+        {"kind": "ip", "pattern": "not-an-ip", "action": "proxy", "enabled": true}
+      ]
+    }"#;
+    app.type_text("id:rule-import-input", import).unwrap();
+    app.wait_for_within("id:rule-import-preview", Duration::from_secs(5))
+        .unwrap();
+    pump(&mut app);
+    assert_frame_stable(card, bounds_of(&mut app, "settings-form-card"), "导入预览");
+    assert_frame_stable(
+        body,
+        bounds_of(&mut app, "settings-form-scroll"),
+        "导入预览",
+    );
+    assert_frame_stable(
+        actions,
+        bounds_of(&mut app, "settings-form-actions"),
+        "导入预览",
+    );
+
+    app.clear("id:rule-import-input").unwrap();
+    app.type_text("id:rule-import-input", "{").unwrap();
+    app.wait_for_within("id:rule-import-error", Duration::from_secs(5))
+        .unwrap();
+    pump(&mut app);
+    assert_frame_stable(card, bounds_of(&mut app, "settings-form-card"), "导入校验");
+    assert_frame_stable(
+        body,
+        bounds_of(&mut app, "settings-form-scroll"),
+        "导入校验",
+    );
+    assert_frame_stable(
+        actions,
+        bounds_of(&mut app, "settings-form-actions"),
+        "导入校验",
+    );
+
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(450.0),
+        nsh_core::Points(360.0),
+    ))
+    .unwrap();
+    pump(&mut app);
+    let card = bounds_of(&mut app, "settings-form-card");
+    let body = bounds_of(&mut app, "settings-form-scroll");
+    let actions = bounds_of(&mut app, "settings-form-actions");
+    assert!(
+        (card.0 + card.2 / 2.0 - 225.0).abs() <= 2.0
+            && (card.1 + card.3 / 2.0 - 180.0).abs() <= 2.0,
+        "小窗口应居中：{card:?}"
+    );
+    assert!(card.0 >= 15.0 && card.1 >= 15.0, "{card:?}");
+    assert!(
+        body.3 > 0.0 && body.1 + body.3 <= actions.1 + 1.0,
+        "表单正文应保留可滚动视口：{body:?} {actions:?}"
+    );
+    assert!(
+        actions.1 + actions.3 <= 360.0,
+        "小窗口主操作应保持可见：{actions:?}"
+    );
+    app.press("取消").unwrap();
+    app.wait_for_gone("id:settings-form-card", Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
+fn save_bar_keeps_primary_action_anchor_and_discard_behavior() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset("network-save-stability", Settings::default());
+    let mut app = Headless::start(EngineConfig::new(Root::of::<
+        xrz_app::settings_window::SectionNetworkHost,
+    >()))
+    .unwrap();
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(900.0),
+        nsh_core::Points(760.0),
+    ))
+    .unwrap();
+    app.wait_for_within("id:http-port", Duration::from_secs(5))
+        .unwrap();
+    pump(&mut app);
+    let confirm = bounds_of(&mut app, "settings-save-confirm");
+    let bar = bounds_of(&mut app, "settings-save");
+    let reset = app.screen().count("放弃更改").unwrap();
+    assert_eq!(reset, 0, "干净态不显示放弃更改");
+
+    let replacement = common::free_ports(1)[0];
+    app.clear("id:http-port").unwrap();
+    app.type_text("id:http-port", &replacement.to_string())
+        .unwrap();
+    app.wait_for_within("text:端口未保存", Duration::from_secs(5))
+        .unwrap();
+    pump(&mut app);
+    assert_primary_action_anchor_stable(
+        confirm,
+        bounds_of(&mut app, "settings-save-confirm"),
+        "端口脏态",
+    );
+    assert_frame_stable(bar, bounds_of(&mut app, "settings-save"), "端口脏态");
+    assert_eq!(app.screen().count("放弃更改").unwrap(), 1);
+
+    app.clear("id:http-port").unwrap();
+    app.type_text("id:http-port", "99999").unwrap();
+    pump(&mut app);
+    app.press("保存端口").unwrap();
+    app.wait_for_within(
+        "text:/HTTP 端口需为 1–65535 的整数/",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    pump(&mut app);
+    assert_primary_action_anchor_stable(
+        confirm,
+        bounds_of(&mut app, "settings-save-confirm"),
+        "端口错误态",
+    );
+    assert!(
+        app.screen()
+            .matches("text:/HTTP 端口需为 1–65535 的整数/")
+            .unwrap()
+    );
+
+    app.press("放弃更改").unwrap();
+    app.wait_for_gone("text:端口未保存", Duration::from_secs(5))
+        .unwrap();
+    pump(&mut app);
+    assert_primary_action_anchor_stable(
+        confirm,
+        bounds_of(&mut app, "settings-save-confirm"),
+        "放弃后",
+    );
+    assert_frame_stable(bar, bounds_of(&mut app, "settings-save"), "放弃后");
+    assert!(
+        !app.screen()
+            .matches("text:/HTTP 端口需为 1–65535 的整数/")
+            .unwrap()
+    );
+    assert!(!app.screen().enabled("保存端口").unwrap());
+}
+
+#[test]
+fn diagnostics_save_bar_keeps_primary_action_stable_across_draft_states() {
+    let _data = common::DataDirGuard::acquire("settings-diagnostics-layout");
+    let mut app = Headless::start(EngineConfig::new(Root::of::<
+        xrz_app::settings_window::SectionDiagnosticsHost,
+    >()))
+    .unwrap();
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(900.0),
+        nsh_core::Points(760.0),
+    ))
+    .unwrap();
+    app.wait_for_within("记录级别", Duration::from_secs(10))
+        .unwrap();
+    pump(&mut app);
+    let confirm = bounds_of(&mut app, "settings-save-confirm");
+    let bar = bounds_of(&mut app, "settings-save");
+    assert_eq!(app.screen().count("放弃更改").unwrap(), 0);
+    assert!(!app.screen().matches("text:记录级别已保存").unwrap());
+
+    app.press("label:记录级别：警告").unwrap();
+    app.wait_for_within("text:记录级别未保存", Duration::from_secs(10))
+        .unwrap();
+    pump(&mut app);
+    assert_primary_action_anchor_stable(
+        confirm,
+        bounds_of(&mut app, "settings-save-confirm"),
+        "诊断脏态",
+    );
+    let dirty_bar = bounds_of(&mut app, "settings-save");
+    assert!(
+        (bar.3 - dirty_bar.3).abs() <= 1.0,
+        "保存栏高度不应因未保存提示变化：{bar:?} -> {dirty_bar:?}"
+    );
+    assert_eq!(app.screen().count("放弃更改").unwrap(), 1);
+
+    app.press("放弃更改").unwrap();
+    app.wait_for_gone("text:记录级别未保存", Duration::from_secs(10))
+        .unwrap();
+    pump(&mut app);
+    assert_primary_action_anchor_stable(
+        confirm,
+        bounds_of(&mut app, "settings-save-confirm"),
+        "诊断放弃后",
+    );
+    assert!(!app.screen().matches("text:记录级别已保存").unwrap());
+    assert_eq!(app.screen().count("放弃更改").unwrap(), 0);
+    assert!(!app.screen().enabled("保存").unwrap());
+}

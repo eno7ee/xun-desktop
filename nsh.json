@@ -1,0 +1,29 @@
+{
+  "name": "XUN Desktop",
+  "id": "io.github.eno7ee.xun-desktop",
+  "version": "0.2.0",
+  "build": 5,
+  "appearance": "system",
+  "theme": "theme.json",
+  "icon": "crates/xrz-app/assets/app-icon.png",
+  "schemes": ["xun-desktop"],
+  "singleInstance": true,
+  "capabilities": {
+    "application": true,
+    "notifications": true,
+    "windows": { "kinds": ["normal", "dialog"], "max": 2 },
+    "openUrl": true,
+    "clipboard": true
+  },
+  "window": {
+    "titleBar": { "style": "hidden", "height": 32 },
+    "defaultSize": { "width": 560, "height": 720 },
+    "minSize": { "width": 560, "height": 720 },
+    "maxSize": { "width": 960, "height": 720 },
+    "resizable": false,
+    "maximizable": false,
+    "closeOnPress": false
+  },
+  "rust": "crates/xrz-app",
+  "root": "App"
+}

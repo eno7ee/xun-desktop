@@ -1,0 +1,138 @@
+# 验证说明
+
+## 日常开发
+
+在仓库根目录按测试目标构建，避免先链接全部集成程序再筛用例：
+
+```sh
+sh scripts/ci-local.sh focus xrz-app proxy::tests
+sh scripts/ci-local.sh focus crates/xrz-app/tests/console/console_stage.rs single_node
+```
+
+第一个参数为 crate 名（仅库单测）或集成测试文件，第二个参数可省略，按测试名子串匹配。目标不存在、零匹配、测试失败都会非零退出。该命令不推断调用方，不跑文档测试、忽略用例或平台默认 feature，也不安装内核。
+
+跨模块改动要同时验证接口和实际调用方。共享夹具改动、跨 crate 或无法确定范围时运行 `sh scripts/ci-local.sh tests-linux`（含工作区文档测试），并按平台和改动类型补充其他门禁。需要真实内核时先读[内核测试](#内核测试)，不能把提前返回视为覆盖。
+
+在 `crates/xrz-app/tests/` 对应组的 `main.rs` 声明新增模块；`focus` 传模块路径只运行该模块，传 `main.rs` 选择整组。操作环境变量或替换探测后端前先持有公共环境守卫，直到应用退出和后端恢复。`DataDirGuard` 已持有 `EnvGuard`，两者不能嵌套获取同一把锁。不要另建模块私锁。
+
+## 本地门禁与 CI
+
+- `sh scripts/ci-local.sh docs`：当前状态文档日期与仓内链接。链接检查覆盖已跟踪及未被 Git 忽略的未跟踪 Markdown，被忽略的文件不检查。`workflows`：步骤映射、actionlint、Shell 语法与 ShellCheck。Linux CI 使用固定摘要的 actionlint 和 ShellCheck；本地使用 PATH，不自动安装。
+- `sh scripts/ci-local.sh push` 用于日常代码；`all` 另做 Windows release 资源交叉验收。用 `sh scripts/ci-local.sh repro` 查各项复现命令。`linux-native` 需要 GTK 4.14+、WebKitGTK 6.0、Clang 开发依赖。`linux-bundle` 独立运行。
+- 仓库提供 `.githooks/pre-push`。先用 `git config --get core.hooksPath` 和 `git rev-parse --git-path hooks/pre-push` 核对已有 Hook；确认可以切换后，执行 `git config --local core.hooksPath .githooks`。该配置对仓库内所有 Hook 生效，不合并旧 Hook。用 `git config --local --unset core.hooksPath` 撤销本地覆盖（先前有自定义路径时还原原值）。
+- Hook 只验证当前检出的提交，拒绝有已跟踪差异的推送。纯 Markdown 走 `docs`，日常代码走 `push`，版本标签、新引用、比较基线缺失、`KERNEL_VERSION`、资源、工作流和发行/打包脚本变更走 `all`。不能确定覆盖范围时手动跑 `all`。
+- 直接推送分支（包括 `main`）不触发远程 CI。若分支已有 PR，更新 PR 仍触发 `pull_request` 检查，包括纯文档改动。同一 PR 的新运行会取消进行中的旧运行。
+- 远程构建使用 Actions → `ci` → Run workflow，或推送 `v*` 发布标签。手动构建不发布，平台选项和依赖见[产物门禁](specs/SPEC-artifact-gating.md#契约)。
+- 只需未签名 Windows 测试包时，手动选择 Linux `none`、勾选 Windows 和未签名测试包（`windows_test`），不勾选 macOS。同次双平台检查通过后下载 `xun-desktop-windows`。
+- Linux 快门测试使用 `CARGO_PROFILE_TEST_DEBUG=0 sh scripts/ci-local.sh tests-linux`，本机默认测试配置不变。保留调试断言和符号名，但回溯可能缺少源码行号；排错时去掉变量重跑对应目标。Job Summary 记录缓存精确命中及测试前后工作区所在分区的可用空间（不是峰值）。对照日志中 Cargo 的 `Finished`、nextest 的 `Summary` 和缓存传输耗时，冷缓存与热缓存分开比较。
+- 通过 Windows Job Summary 比较同类型连续运行的精确命中、恢复指纹数、编译与执行耗时。更换缓存键后先记录冷启动，再对比至少三次仅修改项目源码的热启动；同时核对总耗时及 runner 分钟。正式发布和远端分支保护需单独验收。
+
+### 正式候选包验收
+
+从同一次构建下载并解包四个 artifact，保留各自目录名，在其父目录之外执行 `python3 -B scripts/release.py --verify ARTIFACTS`。记录提交、运行链接、系统与架构、文件摘要。预检不写候选目录、不访问发布接口。不同构建即使版本相同也不能混用。按[签名与公证规则](release/signing.md)对照随包说明与实际签名，再验证应用对内核和资源的使用。
+
+| 平台 | 原生验收 |
+| --- | --- |
+| Windows x86_64 | ZIP 解包后检查签名、运行时、协议注册及内置内核；独立 EXE 另验缺内核引导，不能当安装器 |
+| macOS | 分别核对 `Contents/Helpers/xun` 和 `.app` 的签名，验证公证、装订及首次打开。隔离数据目录下核对首次复制、已有内核不覆盖、失效 `XC_KERNEL_BIN` 不回退；更新可写副本后重新验证 `.app` 签名。裸程序和原始预览另验缺内核引导 |
+| Linux x86_64、aarch64 | 分别安装 DEB、RPM 并从桌面启动；运行 AppImage 及解包后的 AppRun，核对图标、字体、协议、内置内核和版本 |
+
+各平台用独立用户目录验证导入、本地启动、停止、退出、重开；核对系统代理和登录项恢复后再卸载或清除便携包，检查系统入口残留。真实接管需获准的隔离桌面，按下文执行。
+
+含 Geo 基线的候选包还需断网首启，核对数据目录 `geo` 中两份文件与包内摘要、分流预设及内核装配。再次启动、清除目录设置或指定自己的目录后，不应覆盖用户数据。未提供基线的包须保留手动选择和下载入口，不因启动而联网。
+
+## 内核测试
+
+运行内核门控测试前，使用 `sh scripts/fetch-kernel.sh` 将固定内核安装到仓库根 `bin/`。凭据、稳定版检查和升级流程见[内核发布通道](release/kernel-releases.md)。缺少内核时应报告显式 SKIP 的范围。
+
+Windows 常规测试保留无内核环境，汇总显式 SKIP 提示（不是 Nextest 的过滤计数）。随后安装固定内核并运行 `sh scripts/ci-local.sh kernel-smoke`。Linux 可在本地复现同组测试，但不覆盖 Windows 原生行为；Unix SIGTERM 退出断言不能当成 Windows `TerminateProcess` 验收。
+
+`kernel-smoke` 核对 `bin/xun`（Windows 为 `bin/xun.exe`）与 `KERNEL_VERSION`，验证 CLI、控制面、启动与节点切换，再单独运行 `xrz-core` 的 `inspection::tests::pinned_kernel_contract`。脚本向该用例传入已核对的绝对路径，不采用外部候选版。缺内核、版本不符、扩展用例零匹配或失败均阻断冒烟。扩展契约覆盖 `capabilities`、`config schema`、`validate --json-v1`、同文件与域名策略变更的 `config diff`、`doctor` 和回环实例 `status`；不替代下方其余候选版验收。
+
+### 网络设置验收
+
+- 先用 `sh scripts/ci-local.sh focus xrz-model` 和 `cargo test --locked -p xrz-model --no-default-features --test kernel_validate` 核对旧设置、装配与固定内核，再用 `sh scripts/ci-local.sh focus crates/xrz-app/tests/preferences/routing.rs` 验证交互。未安装内核时不得把提前返回计为内核通过。
+- DNS：使用 `example.test` 的静态 Hosts 和文档保留地址，校验命中、不命中、空结果和双栈策略。设置无关的缺失 Geo 分类，再分别运行 DNS 测试与路由解释，前者不应因后者的规则失败。Hosts 命中不证明 DoH 可用；真实服务器测试单独授权，记录访问目标。
+- 协议条件：用固定内核的 `explain --protocol http`、`--protocol tls` 与无假设重放对照；只说明模拟的规则选择。实际嗅探另用临时回环服务和自建客户端，比较开关前后 HTTP 与 TLS 首段的去向，不接触其他应用流量。嗅探域名与拨号目标不同时核对实际收件端。
+- 固定出口：分别从分流面板和节点菜单新增规则；取消不得改变选择和磁盘配置。保存后切换当前节点，对比两个出站的目标。检查重名、改名、运行中修改连接参数、停用规则、批量删除、引用丢失及历史回退；不得静默替换为当前节点。隐私模式下检查菜单、列表、解释与错误反馈。
+- 代理：自动化只用假代理或隔离的内存后端。隔离桌面另核对手动代理、PAC、自动发现、IPv6 回环、多网络服务、权限拒绝、切换中断和第三方改写。分别记录写前、写后、恢复后的读数与请求行为，不能用设置回读代替请求结果。
+- 内核检查：旧版无 `capabilities` 时能继续启动和校验。对候选版先检查 `capabilities --json-v1`、`config schema`、`validate --json-v1`、`doctor --json-v1`，再用两份隔离配置测试 `config diff OLD NEW --impact --json-v1`，分别覆盖相同配置、只改域名策略、修改 DNS 和无效配置。检查输出不得出现配置正文或令牌。`status` 的正例需要本客户端启动并拥有的回环实例。
+- 候选版实测：`XUN_INSPECTION_CONTRACT_KERNEL=/绝对路径/xun sh scripts/ci-local.sh focus xrz-core real_v06_contract_is_optional_via_explicit_environment`。仅指定可信二进制；测试会在本机回环地址启动临时内核，等待就绪、查询 `status` 后停止。不设置该变量时不会运行真实候选版，不能据此宣称新版兼容。该变量不替换正式内核路径 `XC_KERNEL_BIN`。
+
+### P08 / P16 计时
+
+Linux 可选运行真实原生内核与 NSH headless 测试：准备已核验的 `bin/xun` 或设置 `XC_KERNEL_BIN`，然后执行 `cargo test --locked -p xrz-app --no-default-features --test diagnostics ux_timing:: -- --ignored --nocapture`。缺少内核时测试失败，不计为已测。`XRZ_UX_NODES` 设置节点数，默认 3，范围 2–10000；使用独立数据目录、回环节点和本机临时端口，不进行外部探测。端口释放后存在被其他进程抢占的竞态，遇到冲突应记录失败。
+
+输出单位为微秒：`mount_us` 从 headless 引擎启动到停止状态与内核开关可见；`start_us` 从点击到运行中可见；`open_us` 从点击节点选择器到目标行可见；`switch_us` 从选择节点到切换成功提示可见；`stop_us` 从点击到已停止可见。最多测两个不同目标节点。切换前确认 SOCKS5 入站握手，切换期间每次握手超时 40 ms、间隔 4 ms，最多观察 5 秒；`outage_us` 是首次失败到随后首次成功的采样间隔，`returned_us` 从选择操作开始计时。未捕获失败输出“未观测”，不是零中断；有失败但窗口内未恢复单独标明。采样不能证明真实业务流不中断，也不测外网连通性。该测试不包含真实桌面窗口和应用进程冷启动，不能称为桌面冷启动成绩。
+
+同时记录 `start_batch_us`、`open_batch_us`、`switch_batch_us` 和 `stop_batch_us`，分别以观察到含“运行中”、目标行名称、成功提示和“已停止”的首个 NSH 文本挂载批次为终点。100 个节点以上还会在停止后重新打开列表，输入末行的数字编号，记录从输入到该行文本挂载的 `search_batch_us` 和测试驱动确认的 `search_us`。批次表示引擎向宿主交付内容，不是屏幕已绘制；常规计时包含 headless 的按下、动画与空闲等待，连续操作时可显著晚于该批次。不要混合这两种口径。
+
+另在 Linux 执行 `cargo test --locked -p xrz-app --no-default-features --test diagnostics switch_safety:: -- --ignored --nocapture --test-threads=1`，验证拒绝校验时保留原进程、启动失败时恢复原运行配置，以及遗留进程缓慢退出期间主窗可用但禁止启动。需要真实内核和可执行脚本的独立临时目录；测试只使用回环节点和自建子进程。
+
+原生手工计时另在隔离桌面和独立用户数据目录进行：记录系统、硬件、构建、内核版本、节点数和冷热状态；关闭应用并确认进程退出，从启动可执行文件到主窗口可交互计时，分别记录冷启动及多次热启动。用回环测试节点依次从点击内核开关到运行中、打开节点选择器到目标显示、选择节点到成功提示、点击停止到已停止计时；本机 SOCKS5 握手若需连续采样，记录采样频率、超时与未观测情况。重复多次保留每次结果，不将 headless 数据与真实桌面数据混为一谈；不得向外部目标发起探测。
+
+## 桌面窗口与托盘验证
+
+在独立数据目录分别验证 Windows、macOS 和 Linux。明暗主题下检查主窗和设置窗的标题栏高度、图标、拖动区域与系统按钮避让。关闭设置窗后主窗仍可操作，重开设置时未保存的绕过列表仍在。
+
+在 760×600 和 960×720 设置窗分别用键盘和指针展开、收起 DNS 配置对照与内核检查详情。确认焦点留在触发项、内容可滚动到末尾，操作不触发新查询或检查。放大字号后核对警告、未验证状态和保存操作仍可见或可滚动到达。主窗核对系统代理适用范围的展开与收起不改变开关状态。
+
+Windows 和 macOS 默认关闭主窗后，核对窗口已隐藏而非最小化、内核未停止。分别通过托盘菜单和重新打开应用唤回；另在托盘图标不可见时验证重新打开仍有效。关闭隐藏偏好后再按主窗 ×，以及在 Linux 上按主窗 ×，应进入退出流程。
+
+选好节点后分别模拟缺少内核、指定路径失效，从主窗、托盘和应用菜单进入「设置 → 内核」。用可信测试文件取消首次安装，确认没有执行文件。模拟本地安装失败后检查恢复动作不访问网络。运行中取消更新或回退，确认原进程和连接不受影响。
+
+用受控回环节点完成隧道检测，停止再启动，未重新检测前不能把上次成功当成当前可用。用模拟 DNS 依次执行 A 成功、A 超时、B 成功，对照不得将 A 标成当前成功。
+
+把主窗分别放在屏幕中央和左右边缘，从更多菜单及应用菜单往返切换默认与高级视图，途中快速反向。确认主窗不累积偏移，设置窗不跟随调整，主开关和底部控件不闪空、不上下跳动，节点面板与搜索内容按最终选择恢复。分别在亮色、暗色及减少动态效果下检查；另用窄屏预览跨过 859/860 点验证入口与分栏互斥。Headless 可核对控件身份、坐标与动效指令，实际流畅度需真机确认。
+
+Windows 在 150% 显示缩放、应用标准字号下检查默认窗（560 × 720 逻辑点）。使用长名称的本机回环 IPv4 节点，确认超宽时名称保留首尾、悬停可读全名，短名称不省略。停止内核后点击连通检测；结果出现时本地端口标题仍完整可见，无需滚动。展开端口，确认标题与按钮留有间距，SOCKS、HTTP 和五位端口号均不折行。两种视图分别进入隐私显示，检查标题不贴顶、开关与匿名节点对中、上下留白均衡；放大字号后检查滚动能到达完整的复制警告。
+
+在高级列表首行、末行和快速切换中悬停长名称节点，检查明暗主题下提示内的名称与地址清晰可读、不与底层文字重叠。连续收藏和取消，检查星标随最终状态显示或隐藏，行高和延迟列位置不变；开启减少动态效果后星标直接切换。
+
+NSH 的 Web 预览可检查提示全文与布局，单行中间省略时节点名称首尾是否完整需在桌面端验收。
+
+在独立数据目录模拟慢盘，分别记录首次导入点击到出现保存反馈、到节点和当前选择均已落盘的时间。保存期间尝试重复提交、取消后重开、修改草稿和显式退出；确认窗口可响应，未提前显示成功或退出，旧任务没有覆盖新输入。另在日流量周期保存期间继续采样再停止，重开核对累计量没有回退。模拟延迟仅用于隔离测试，不代表真机磁盘耗时。
+
+隐藏后从托盘或平台菜单退出，确认草稿选择出现在前台，返回编辑不启动清理。用隔离的模拟代理验证恢复失败时窗口保持可见、可以重试；退出处理中再次关闭不能隐藏进度。Headless 中的托盘命令和重开事件不能证明真实系统已显示图标或投递事件。
+
+## 网络能力验证
+
+- Linux 构建需要 GIO 开发包及 pkg-config。GNOME 测试需要 gsettings-desktop-schemas，无需桌面环境。运行 `cargo nextest run --locked -p xrz-sysproxy` 通过独立内存后端验证读写、回读和恢复逻辑。应用测试 `sh scripts/ci-local.sh focus crates/xrz-app/tests/exit_proxy/proxy_ui.rs` 注入失败后端。
+- 异常退出专项：`cargo nextest run --locked -p xrz-app --no-default-features -E 'test(restart_after_interrupted) | test(stale_leftover) | test(unreadable_current)'` 用模拟后端验证重开、第三方改写和失败重试。Windows、macOS 和 GNOME 另在隔离用户下分别记录原设置、启动前标记、接管中断及已生效后强制退出，再启动时先核对提示与实际请求。未保存跨进程原快照时只允许显式关闭，不声称已恢复原设置；在确认前外部改写必须阻止旧操作。写入被拒后重新读取、再确认、重试，核对最终设置与标记。
+- 固定内核就绪后，`python3 -B scripts/check_transparent_proxy.py` 仅检查透明代理配置的接受和拒绝，不能替代真实流量验收。
+- 经授权的隔离 GNOME 用户会话：分别从关闭、手动、自动模式开启，核对入口和绕过项；改动绕过列表后停止，核对原模式与外部修改；第三方改写入口后退出，确认未覆盖。另验无总线、只读策略、异常退出后重新打开。不得在日常账户执行写入验证。
+
+## 工具链升级
+
+经用户授权后，确认目标 Rust 版本及其 rustfmt 版本和 commit，用 `cargo fmt --all -- --check` 检查格式影响，同步 `.fmt-toolchain` 和 `.github/workflows/` 下 `ci.yml`、`nsh-package-preview.yml` 中所有 `toolchain` 项，再运行全量门禁。缺少工具或 target 时报告阻塞和未运行的档位；CI 结果需另行验证。
+
+## 平台资源
+
+图标源或版本号调整后，运行 `sh scripts/ci-local.sh windows-resources`。该档交叉构建 Windows release 应用，检查 PE 图标组和 VERSIONINFO，并运行检查器的离线测试。
+
+在仓库根目录运行 `python3 -B crates/xrz-app/assets/generate-app-icon.py --all`，从 `app-icon.svg`（100 × 100 网格）重建同目录的 8 档 ICO、1024 × 1024 PNG、窗口单色路径 `brand.path` 与托盘轮廓 `tray.alpha`。只重建托盘轮廓可运行 `python3 -B crates/xrz-app/assets/generate-tray.py`。重建需 Python 3、librsvg、GdkPixbuf 与 GObject，应用运行与常规构建直接用仓内产物。修改源图时同步核对[品牌母版](design-standards.md#产品标识)。
+
+分别在深浅背景检查 16–32 px 的回锋、横向间隙、底部斜切留白与托盘状态文字。验证灰 → 金 → 绿、绿 → 金 → 灰、启动失败与运行异常直切红色、深浅切换及同相位下图标稳定。过渡期间打开托盘菜单，检查选项和点击响应。检查主窗、设置和关于页主题色切换，以及减少动态效果下的静态显示。
+
+正式打包前执行 `python3 -B scripts/prepare_misans.py`，也可传入从[小米官网](https://hyperos.mi.com/font/zh/download)获取的 MiSans.zip。将 `XRZ_MISANS_PATH` 设为校验后的 `bin/MiSansVF.ttf` 绝对路径再构建。只在应用中嵌入，不单独分发。未设置时使用已安装的 MiSans 或系统回退。Geist 与 Geist Mono 来自 npm `geist@1.10.0` 的原始可变 TTF，许可随字体存放，在「关于」中可查看。检查常规设置三种方案、双窗同步、混排与缺字回退。
+
+`nsh package` 的版本、独立锁文件风险与预览范围见[打包契约](specs/SPEC-nsh-package-migration.md#验证契约)。离线契约测试运行 `sh scripts/ci-local.sh scripts-tests`。
+
+### Linux x86_64 与 ARM64 正式包
+
+CI 设置 `XRZ_MAX_GLIBC=2.39`。在较新发行版上复现此门槛时也应设置该变量；默认本地构建可能要求更高的 glibc 版本。符号检查不代替目标系统启动测试。
+
+分别在两种架构的原生 Linux 上运行 `sh scripts/ci-local.sh linux-bundle`，产物位于 `.nsh/linux-release/`。需要 NSH 0.11.1、Rust、Python 3.12+、已授权的 gh、clang、GTK 4.14+ 和 WebKitGTK 6.0 开发库，以及 readelf、dpkg-deb、rpmbuild、rpm、rpm2cpio、cpio、mksquashfs、desktop-file-validate。打包机无需桌面会话。固定 AppImage type2-runtime 发行版 `20251108` 的 x86_64、aarch64 资产和 SHA-256；升级时同步修改下载 ID 与摘要。
+
+在 Fedora 和 Debian 系桌面另测安装、升级、卸载、应用菜单、xun-desktop://、字体、启动内核和本地端口。AppImage 的 FUSE 启动与解包启动分别检查。无桌面解包验证不能替代这些检查。
+
+### Windows 与 macOS
+
+Windows 签名前检查 PE 资源；重建归档后、改名和删除包目录前检查最终包。`--ignore-build` 只放行文件版本第四段，最终检查仍要求该段等于 `nsh.json` 的 `build`，产品版本等于 `version`。
+
+```sh
+python3 -B scripts/check_windows_resources.py "bundle/XUN Desktop/XUN Desktop.exe" --binary-name "XUN Desktop" --ignore-build
+python3 -B scripts/check_nsh_package.py --target windows --out bundle --require-sidecar --cargo-manifest crates/xrz-app/Cargo.toml
+```
+
+macOS 在注入内核前检查原始 `.app`，见[验证方法](specs/SPEC-macos-app-bundle.md#验证方法)与[签名和公证](release/signing.md)。

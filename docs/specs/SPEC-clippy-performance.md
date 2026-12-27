@@ -1,0 +1,31 @@
+# 规格：构建与检查耗时、覆盖约束（clippy-performance）
+
+能力图：[clippy-performance](../../CAPABILITY-MAP-ci.md)。性能优化不得改变[产物门禁](SPEC-artifact-gating.md)。
+
+## 契约
+
+- **覆盖**：`linux` 与 `windows` 的检查项、crate 与 feature 组合、`--locked` 与 `-D warnings` 门槛逐项保留，不删检查、不降门槛。当前例外：`windows` job 不跑 clippy 与 doc tests；`xrz-app` 的 clippy 面由 `scripts/ci-local.sh` 的 `clippy-gate` 与 `cross-windows` 覆盖。新增或调整检查项须同步本地门禁与映射表。
+- **工具链**：CI 钉版；本地用 PATH 中的 `cargo`，解析依赖带 `--locked`；`.fmt-toolchain` 钉 rustfmt 版本。[工具链升级](../verification.md#工具链升级)须先获授权。
+- **测量**：基线写入任务清单；改动前后按[本地门禁与 CI](../verification.md#本地门禁与-ci)用同触发类型、同缓存口径对比，无数据不宣布收益。
+- **平台**：保留 Linux 原生后端编译、格式和工作流检查，Windows 保留[固定内核冒烟](../verification.md#内核测试)，区分提前返回与实际覆盖。
+- **缓存**：key 含工具链版本与 `Cargo.lock` 摘要；缓存命中不得掩盖失败。Windows 门禁仅使用 rust-cache，记录有效指纹数及编译和执行耗时，缓存缺失时由 Cargo 重建。
+- **第三方 action**：以 commit SHA 固定，来源与用途记录。
+
+## 快速反馈与磁盘预算
+
+- [局部测试](../verification.md#日常开发)不替代工作区、平台或推送门禁。
+- Linux 快门在不改变断言、优化级别、测试清单和功能组合的前提下控制测试调试信息体积。记录缓存命中、磁盘余量与耗时，区分测试编译和执行；不清理系统工具或复用其他构建配置的缓存。
+- 固定内核冒烟先选择契约和控制台两个集成测试目标，再单独运行 `xrz-core` 库中的固定内核扩展契约。两步分别过滤用例，零匹配或失败均阻断。常规全量测试和文档测试不套用此过滤。
+
+- 调整集成测试分组时，按模块还原旧名称，逐项对照测试名及忽略状态。修改全局 panic 钩子的生命周期测试保留独立程序。
+- nextest 保持逐用例进程隔离；普通 Cargo 并行运行时，同一程序内操作进程环境和探测后端的用例共用一把锁，退出时恢复数据目录与内核路径。
+
+## 验证
+
+- 覆盖等价：从 workflow YAML 解析 job/步骤/命令清单对照，改动前后一致（本规格列出的例外除外）。
+- 门禁等价：静态核对依赖图；实际调度按 SPEC-artifact-gating 待授权验证。
+- 缓存与工具链：工具链升级后旧缓存不得导致假绿；未命中回退全量构建仍须全绿。
+
+## 边界
+
+不减少检查项或放宽门槛；不更换 CI 提供商或改用 self-hosted runner；不用 nightly 或新增 `rust-toolchain.toml`；不用缓存或并行掩盖失败；不提交凭据或把 secrets 落入缓存；不把缓存命中或 job 拆分表述为验证通过；未授权不触发远端运行、不静默删除检查。引入新的第三方 action、改变 runner 用量或并发、修改触发条件/分支保护/token 权限前先询问。

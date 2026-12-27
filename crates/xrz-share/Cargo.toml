@@ -1,0 +1,18 @@
+[package]
+name = "xrz-share"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+repository = "https://github.com/eno7ee/xun-desktop"
+
+# 纯 std，零依赖：vless:// 链接格式固定简单（userinfo@host:port?query#fragment），
+# 手写解析比引入 url crate 更可控——后者对非特殊 scheme 的 host/port 处理有怪癖。
+
+[features]
+# 持久化需要时启用（xrz-model）：协议枚举与流设置派生 serde。
+# 核心解析/生成路径保持零依赖。
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }

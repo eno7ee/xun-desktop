@@ -1,0 +1,24 @@
+name: Feature request
+description: Describe a use case and the desired change.
+body:
+  - type: markdown
+    attributes:
+      value: "Use the security policy for private reports. Remove all keys, tokens, connection links and personal data."
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+    validations:
+      required: true
+  - type: textarea
+    id: proposed
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false

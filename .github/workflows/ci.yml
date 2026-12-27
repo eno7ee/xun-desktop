@@ -1,0 +1,502 @@
+# 同次双平台检查成功后才打包；只有 publish 可以写 Release。
+name: ci
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      linux:
+        description: Linux 发行包
+        type: choice
+        options: [both, x86_64, aarch64, none]
+        default: both
+      windows:
+        description: 构建 Windows 包
+        type: boolean
+        default: true
+      windows_test:
+        description: Windows 使用未签名测试包（仅构建 Windows 时生效）
+        type: boolean
+        default: false
+      macos:
+        description: 构建 macOS 发行包
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# 只有同一 PR 的新运行会取消进行中的旧运行。
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  linux:
+    name: 快门（lint + test + wasm）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      # Linux 集成测试静态链接同一套 UI 依赖；不在每个测试程序中复制调试行表。
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 发布版本与构建范围预检
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          EMPTY: ${{ github.event_name == 'workflow_dispatch' && inputs.linux == 'none' && !inputs.windows && !inputs.macos }}
+        run: |
+          if [ "$EMPTY" = true ]; then echo '::error::至少选择一个构建平台'; exit 1; fi
+          python3 -B scripts/release.py --tag "$RELEASE_TAG"
+      - name: 工作流检查
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          archive="$RUNNER_TEMP/shellcheck.tar.gz"
+          curl -fsSL --retry 3 https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.gz -o "$archive"
+          echo "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" --strip-components=1 shellcheck-v0.12.0/shellcheck
+          PATH="$RUNNER_TEMP:$PATH" sh scripts/ci-local.sh workflows
+      - name: 离线脚本契约测试
+        run: sh scripts/ci-local.sh scripts-tests
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.101.0"
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - name: Rust 格式
+        run: sh scripts/ci-local.sh fmt-check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cache
+        with:
+          key: linux-test-debug0-v1
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: nextest@0.9.154
+      - name: 准备 Linux 原生后端与 GNOME 隔离测试依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev gsettings-desktop-schemas
+      - name: 安装固定内核（KERNEL_VERSION）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-kernel.sh
+      - name: 透明代理配置契约
+        run: python3 -B scripts/check_transparent_proxy.py
+      - name: clippy（workspace，无平台后端）
+        run: sh scripts/ci-local.sh clippy-workspace
+      - name: Linux 原生后端编译
+        run: sh scripts/ci-local.sh linux-native
+      - name: 测试（真实内核，集成测试实跑）
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        shell: bash
+        run: |
+          disk() {
+            printf -- '- %s：磁盘可用 %s MiB\n' "$1" "$(df -Pm . | awk 'NR==2 {print $4}')" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          echo "Linux rust-cache: exact=${CACHE_HIT:-false}, test debug=$CARGO_PROFILE_TEST_DEBUG" >> "$GITHUB_STEP_SUMMARY"
+          disk 测试前
+          trap 'disk 测试后' EXIT
+          sh scripts/ci-local.sh tests-workspace
+      - name: wasm 编译检查
+        run: sh scripts/ci-local.sh wasm
+      - name: 本地复现
+        if: always()
+        run: sh scripts/ci-local.sh repro >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    name: windows（测试，门禁）
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # 避免 MSVC 链接命令超过 CreateProcess 长度上限。
+      CARGO_TARGET_DIR: 'D:\t'
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.101.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cache
+        with:
+          workspaces: ". -> ../../../t"
+          key: msvc-test-v5
+          cache-on-failure: false
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: nextest@0.9.154
+      - name: MSVC 编译与测试
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: bash scripts/windows-tests.sh
+      - name: 安装 Windows 固定内核
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-kernel.sh
+      - name: Windows 真实内核契约与节点切换
+        shell: bash
+        run: sh scripts/ci-local.sh kernel-smoke
+      - name: 本地复现
+        if: always()
+        shell: bash
+        run: sh scripts/ci-local.sh repro >> "$GITHUB_STEP_SUMMARY"
+
+  linux-bundle:
+    name: linux ${{ matrix.arch }}（DEB + RPM + AppImage + tar.gz）
+    needs: [linux, windows]
+    if: >-
+      success() &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.linux != 'none'))
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.linux == 'x86_64' && '["x86_64"]' || inputs.linux == 'aarch64' && '["aarch64"]' || '["x86_64","aarch64"]') }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.101.0"
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: v0.11.1
+      - name: 安装 Linux 构建依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev libgtk-4-dev \
+            libwebkitgtk-6.0-dev rpm rpm2cpio cpio squashfs-tools desktop-file-utils
+      - name: 构建并验收 Linux 发行包
+        env:
+          XRZ_MAX_GLIBC: "2.39"
+          GH_TOKEN: ${{ github.token }}
+          XRZ_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          sh scripts/ci-local.sh linux-bundle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xun-desktop-linux-${{ matrix.arch }}
+          path: .nsh/linux-release/
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+  windows-bundle:
+    name: windows（release 产物 + bundle）
+    needs: [linux, windows]
+    if: >-
+      success() &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.windows))
+    runs-on: windows-latest
+    # release 构建冷缓存耗时较长，保留余量。
+    timeout-minutes: 45
+    env:
+      TEST_ARTIFACT: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_test }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 检查签名凭据
+        # 证书是条件配置：dispatch 没有 secret 时跳过签名但如实标注；tag
+        # 是发布动作，缺证书直接判红。有 secret 时必须签成功并验签，
+        # 不允许「配了证书却悄悄产出未签名 exe」。手动测试包跳过本步，
+        # 不读取凭据、不签名。
+        if: env.TEST_ARTIFACT != 'true'
+        id: win_sign
+        shell: bash
+        env:
+          CERT: ${{ env.TEST_ARTIFACT != 'true' && secrets.WINDOWS_CERT_PFX_B64 || '' }}
+          CERT_PASSWORD: ${{ env.TEST_ARTIFACT != 'true' && secrets.WINDOWS_CERT_PASSWORD || '' }}
+        run: |
+          present=false
+          if [ -n "$CERT" ]; then present=true; fi
+          if [ "$present" = true ] && [ -z "$CERT_PASSWORD" ]; then
+            echo '::error::配置了 WINDOWS_CERT_PFX_B64 却没有 WINDOWS_CERT_PASSWORD'
+            exit 1
+          fi
+          echo "present=$present" >> "$GITHUB_OUTPUT"
+          if [ "$present" = false ]; then
+            if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo '::error::发布 tag 必须配置 WINDOWS_CERT_PFX_B64 与 WINDOWS_CERT_PASSWORD'
+              exit 1
+            fi
+            echo "未配置 WINDOWS_CERT_PFX_B64：本产物不签名"
+          fi
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.101.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: false
+      - name: 安装 nsh（v0.11.1）
+        uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: v0.11.1
+      - name: 准备并校验 MiSans 内嵌字体
+        run: python3 -B scripts/prepare_misans.py
+      - name: nsh package（Windows 产物）
+        env:
+          XRZ_MISANS_PATH: ${{ github.workspace }}/bin/MiSansVF.ttf
+        shell: bash
+        run: |
+          rm -rf bundle
+          nsh package --target windows --out bundle
+          # sidecar 在打包后注入，安装器不会包含它；验证前不发布。
+          rm -f "bundle/XUN Desktop-setup.exe" "bundle/XUN Desktop.iss"
+      - name: 注入内核 sidecar 与说明
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sh scripts/fetch-kernel.sh --dest "bundle/XUN Desktop"
+          bash scripts/windows-readme.sh
+      - name: 注入 geo 资源（存在时）
+        shell: bash
+        run: python3 -B scripts/geo_assets.py --source resources/geo --dest "bundle/XUN Desktop/bin/geo"
+      - name: 核对产物（sidecar 与资源）
+        shell: bash
+        run: |
+          ls -lR bundle
+          test -f "bundle/XUN Desktop/bin/xun.exe"
+          test "$("bundle/XUN Desktop/bin/xun.exe" --version | tr -d '\r')" = "xun $(tr -d '[:space:]' < KERNEL_VERSION)"
+          version=$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')
+          python3 -B scripts/check_windows_resources.py "bundle/XUN Desktop/XUN Desktop.exe" \
+            --version "$version" --binary-name "XUN Desktop" --ignore-build
+      - name: 代码签名（配置了证书时）
+        if: steps.win_sign.outputs.present == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_B64: ${{ steps.win_sign.outputs.present == 'true' && secrets.WINDOWS_CERT_PFX_B64 || '' }}
+          WINDOWS_CERT_PASSWORD: ${{ steps.win_sign.outputs.present == 'true' && secrets.WINDOWS_CERT_PASSWORD || '' }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64))
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw '未找到 signtool.exe（Windows SDK 缺失）' }
+            # 只签应用本体：内核 sidecar 必须与发布资产的 sha256 逐字节一致，
+            # 签名会改写二进制，破坏这条可核对的不变式。
+            & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:WINDOWS_CERT_PASSWORD `
+              /d 'XUN Desktop' /tr http://timestamp.digicert.com /td SHA256 "bundle/XUN Desktop/XUN Desktop.exe"
+            if ($LASTEXITCODE -ne 0) { throw "签名失败：$LASTEXITCODE" }
+            & $signtool.FullName verify /pa /v "bundle/XUN Desktop/XUN Desktop.exe"
+            if ($LASTEXITCODE -ne 0) { throw "签名校验失败：$LASTEXITCODE" }
+          } finally {
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+          }
+      - name: 写入签名状态（说明文件）
+        # 说明文件必须与实际产物一致：签名与否都写清楚，不给下载者
+        # 「构建成功就当已签名」的暗示。手动测试包单独标注，不沿用未配置凭据措辞。
+        shell: bash
+        env:
+          SIGNED: ${{ steps.win_sign.outputs.present }}
+        run: |
+          if [ "$TEST_ARTIFACT" = "true" ]; then
+            printf '%s\n' \
+              '本产物为手动构建的测试包，不用于发布，未做代码签名。' \
+              >> "bundle/XUN Desktop/README.txt"
+          elif [ "$SIGNED" = "true" ]; then
+            printf '%s\n' \
+              '本产物已做代码签名并带时间戳；首次运行前可在文件属性里核对签名者。' \
+              >> "bundle/XUN Desktop/README.txt"
+          else
+            printf '%s\n' \
+              '本产物未做代码签名：本次构建没有配置签名证书，Windows 可能显示"未知发布者"。' \
+              >> "bundle/XUN Desktop/README.txt"
+          fi
+          cp "bundle/XUN Desktop/README.txt" bundle/README-windows.txt
+      - name: 重建归档并核对最终产物
+        shell: bash
+        run: bash scripts/windows-archive.sh
+      - name: 上传产物
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xun-desktop-windows
+          path: bundle
+          compression-level: 0
+          retention-days: 14
+          # 产物为空时直接失败：核对与签名都已完成，缺文件说明组装失败。
+          if-no-files-found: error
+
+  macos:
+    needs: [linux, windows]
+    name: macos（bin 构建 + bundle，按需）
+    runs-on: macos-latest
+    # nsh package 从生成的 workspace 冷构建，公证还要等待，保留余量。
+    timeout-minutes: 60
+    if: >-
+      success() &&
+      ((github.event_name == 'workflow_dispatch' && inputs.macos) ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 检查签名与公证凭据
+        # 凭据是条件配置：dispatch 且未配置时跳过并在说明文件里如实
+        # 标注；tag 是发布动作，缺凭据直接判红，不允许悄悄产出未签名
+        # 或未公证的发布物。证书用 P12 单文件（含私钥），密码另存。
+        id: mac_sign
+        shell: bash
+        env:
+          CERT: ${{ secrets.MACOS_CERT_P12_B64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
+          TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+        run: |
+          sign=false
+          notary=false
+          if [ -n "$CERT" ]; then sign=true; fi
+          if [ -n "$APPLE_ID" ] && [ -n "$TEAM_ID" ] && [ -n "$NOTARY_PASSWORD" ]; then
+            notary=true
+          fi
+          if [ "$sign" = true ] && [ -z "$CERT_PASSWORD" ]; then
+            echo '::error::配置了 MACOS_CERT_P12_B64 却没有 MACOS_CERT_PASSWORD'
+            exit 1
+          fi
+          if [ "$notary" = true ] && [ "$sign" != true ]; then
+            echo '::error::公证需要先签名：同时配置 MACOS_CERT_P12_B64 与 MACOS_CERT_PASSWORD'
+            exit 1
+          fi
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+          echo "notary=$notary" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [ "$sign" != true ]; then
+              echo '::error::发布 tag 必须配置 MACOS_CERT_P12_B64（Developer ID 证书）与 MACOS_CERT_PASSWORD'
+              exit 1
+            fi
+            if [ "$notary" != true ]; then
+              echo '::error::发布 tag 必须配置 MACOS_APPLE_ID / MACOS_TEAM_ID / MACOS_NOTARY_PASSWORD'
+              exit 1
+            fi
+            echo "tag 发布：签名与公证凭据齐备"
+          else
+            echo "签名：$sign，公证：$notary（dispatch 未配置时按未签名产物发布）"
+          fi
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.101.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: false
+      - name: 安装 nextest
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: nextest@0.9.154
+      - name: 测试（macOS 不安装内核，内核门控测试 SKIP）
+        run: |
+          # 两条 -p 合并为一次调用；doc tests 由 cargo test --doc 补位。
+          cargo nextest run --locked -p xrz-core -p xrz-sysproxy
+          cargo test --locked -p xrz-core -p xrz-sysproxy --doc
+      - name: 安装 nsh（v0.11.1）
+        uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: v0.11.1
+      - name: 准备并校验 MiSans 内嵌字体
+        run: python3 -B scripts/prepare_misans.py
+      - name: nsh package（macOS 产物）
+        env:
+          XRZ_MISANS_PATH: ${{ github.workspace }}/bin/MiSansVF.ttf
+        shell: bash
+        run: |
+          rm -rf bundle
+          nsh package --target macos --out bundle
+      - name: 注入 geo 资源（存在时）
+        shell: bash
+        run: python3 -B scripts/geo_assets.py --source resources/geo --dest "bundle/XUN Desktop.app/Contents/Resources/geo"
+      - name: 核对应用包结构
+        # 签名会改写 Mach-O；结构、plist 与图标清单在签名前核对。
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/macos-check.sh
+      - name: 代码签名（配置了证书时）
+        if: steps.mac_sign.outputs.sign == 'true'
+        shell: bash
+        env:
+          MACOS_CERT_P12_B64: ${{ secrets.MACOS_CERT_P12_B64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: bash scripts/macos-sign.sh
+      - name: 清理签名钥匙串
+        # 无论签名成败都删：后续步骤不需要私钥，钥匙串留在 runner 上只会
+        # 扩大凭据暴露面。
+        if: always() && steps.mac_sign.outputs.sign == 'true'
+        shell: bash
+        run: |
+          keychain="$RUNNER_TEMP/xun-desktop-signing.keychain-db"
+          security list-keychains -d user -s login.keychain-db 2>/dev/null || true
+          security delete-keychain "$keychain" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/xun-desktop-cert.p12"
+      - name: 压缩、公证与装订（配置了公证凭据时）
+        if: steps.mac_sign.outputs.notary == 'true'
+        shell: bash
+        env:
+          MACOS_APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+        run: bash scripts/macos-notarize.sh
+      - name: 打包产物与状态说明
+        shell: bash
+        env:
+          SIGNED: ${{ steps.mac_sign.outputs.sign }}
+          NOTARIZED: ${{ steps.mac_sign.outputs.notary }}
+        run: bash scripts/macos-archive.sh
+      - name: 上传产物
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xun-desktop-macos
+          path: bundle
+          compression-level: 0
+          retention-days: 14
+          # 同 windows：空产物大声失败。
+          if-no-files-found: error
+
+  publish:
+    environment: release
+    name: 汇总校验并发布
+    needs: [linux-bundle, windows-bundle, macos]
+    if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: xun-desktop-*
+          path: artifacts
+      - name: 验证全部发行文件与远端草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py --tag "$GITHUB_REF_NAME" --publish artifacts

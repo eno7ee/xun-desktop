@@ -1,0 +1,16 @@
+[package]
+name = "xrz-model"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+repository = "https://github.com/eno7ee/xun-desktop"
+
+# 节点/设置模型与 JSON 持久化。协议语义类型复用 xrz-share（serde feature），
+# 存储层只依赖 std（serde/serde_json 纯 Rust，无构建脚本，符合 workspace 依赖纪律）。
+# 用户数据目录的定位由调用方（xrz-app）决定，本 crate 只管理给定目录。
+
+[dependencies]
+xrz-share = { path = "../xrz-share", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
