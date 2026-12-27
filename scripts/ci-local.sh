@@ -156,6 +156,7 @@ cross_windows() {
     echo "[ci-local] 缺 target，先安装：rustup target add $CROSS_TARGET" >&2
     exit 1
   }
+  cargo check --locked -p xrz-core --tests --target "$CROSS_TARGET"
   cargo clippy --locked -p xrz-app -p xrz-sysproxy --all-targets \
     --target "$CROSS_TARGET" -- -D warnings
 }
@@ -175,9 +176,9 @@ mapping_rows() {
 | Linux 原生后端 | 步骤 `Linux 原生后端编译` | `sh scripts/ci-local.sh linux-native` |
 | 真实内核冒烟 | 步骤 `Windows 真实内核契约与节点切换` | `sh scripts/ci-local.sh kernel-smoke`（需要固定版本内核） |
 | 工作流 | 步骤 `工作流检查` | `sh scripts/ci-local.sh workflows` |
-| windows 测试（含 xrz-model 文件替换） | job `windows（测试，门禁）` | —（仅 Windows runner，无本地镜像） |
+| Windows Geo 预检与测试（含 xrz-model 文件替换） | job `windows（测试，门禁）` | `PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python3 -B scripts/geo_assets.py --source resources/geo --dest "${RUNNER_TEMP:?}/geo-preflight"`；MSVC 测试需 Windows runner |
 | xrz-app clippy | 无 CI 对应（原生默认 feature 仅在本地验证） | Windows/macOS 宿主：`sh scripts/ci-local.sh clippy-gate` |
-| windows gnu 交叉 clippy（push 预检） | 无 CI 对应 | Linux 宿主：`sh scripts/ci-local.sh cross-windows` |
+| Windows GNU 独立检查 xrz-core 测试及交叉 Clippy（push 预检） | 无 CI 对应 | Linux 宿主：`sh scripts/ci-local.sh cross-windows` |
 | Linux x86_64、ARM64 发行包 | 步骤 `构建并验收 Linux 发行包` | `sh scripts/ci-local.sh linux-bundle` |
 | Windows 图标 + VERSIONINFO（产物资源） | 步骤 `核对产物（sidecar 与资源）` | `sh scripts/ci-local.sh windows-resources` |
 | 离线脚本契约测试 | 步骤 `离线脚本契约测试` | `sh scripts/ci-local.sh scripts-tests` |
@@ -324,6 +325,19 @@ repro() {
   cargo nextest --version | sed 's/^/- nextest: /'
 }
 
+check_nsh() {
+  python3 -B - <<'PY'
+import subprocess
+import tomllib
+
+with open("crates/xrz-app/Cargo.toml", "rb") as manifest:
+    required = tomllib.load(manifest)["dependencies"]["nsh-core"]
+actual = subprocess.check_output(["nsh", "--version"], text=True).split()
+if len(actual) < 2 or actual[0] != "nsh" or f"={actual[1]}" != required:
+    raise SystemExit(f"requires nsh{required}, got {' '.join(actual)}")
+PY
+}
+
 linux_bundle() (
   set -eu
   case "$(uname -sm)" in
@@ -331,7 +345,7 @@ linux_bundle() (
     'Linux aarch64') runtime_id=326011362 ;;
     *) echo 'linux-bundle requires Linux x86_64 or aarch64' >&2; exit 1 ;;
   esac
-  [ "$(nsh --version | cut -d ' ' -f 2)" = '0.11.1' ] || { echo 'requires nsh 0.11.1' >&2; exit 1; }
+  check_nsh
   mkdir -p .nsh
   work=$(mktemp -d "$PWD/.nsh/linux-build.XXXXXX")
   trap 'rm -rf "$work"' EXIT
@@ -349,6 +363,7 @@ linux_bundle() (
 
 case "${1:-}" in
   focus) shift; focus "$@" ;;
+  check-nsh) check_nsh ;;
   linux-bundle) linux_bundle ;;
   clippy-workspace) clippy_workspace ;;
   tests-linux) tests_linux ;;
@@ -391,7 +406,7 @@ case "${1:-}" in
     tests_linux
     ;;
   *)
-    echo "usage: ci-local.sh <focus|docs|push|workflows|linux-native|kernel-smoke|tests-workspace|linux-bundle|check-mapping|fmt-check|comment-zero|date-zero|link-check|clippy-workspace|tests-linux|wasm|clippy-gate|cross-windows|windows-resources|tests-windows|scripts-tests|repro|all>" >&2
+    echo "usage: ci-local.sh <focus|docs|push|workflows|check-nsh|linux-native|kernel-smoke|tests-workspace|linux-bundle|check-mapping|fmt-check|comment-zero|date-zero|link-check|clippy-workspace|tests-linux|wasm|clippy-gate|cross-windows|windows-resources|tests-windows|scripts-tests|repro|all>" >&2
     exit 2
     ;;
 esac

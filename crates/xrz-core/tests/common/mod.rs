@@ -23,15 +23,13 @@ pub fn kernel_bin() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-pub fn free_ports(n: usize) -> Vec<u16> {
-    (0..n)
-        .map(|_| {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
-            let port = listener.local_addr().expect("local_addr").port();
-            drop(listener);
-            port
-        })
-        .collect()
+pub fn reserve_ports<const N: usize>() -> ([u16; N], [TcpListener; N]) {
+    let listeners =
+        std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0"));
+    let ports = listeners
+        .each_ref()
+        .map(|listener| listener.local_addr().expect("local_addr").port());
+    (ports, listeners)
 }
 
 pub struct TestKernel {
@@ -49,10 +47,7 @@ impl Drop for TestKernel {
 }
 
 pub fn render_config(token: Option<&str>) -> TestKernel {
-    let mut ports = free_ports(3);
-    let api_port = ports.pop().expect("port");
-    let socks_port = ports.pop().expect("port");
-    let unreachable_out_port = ports.pop().expect("port");
+    let ([socks_port, api_port, unreachable_out_port], _reservations) = reserve_ports();
     let api_addr = format!("127.0.0.1:{api_port}");
 
     let mut api = serde_json::json!({ "listen": api_addr });
@@ -134,13 +129,7 @@ pub fn render_config(token: Option<&str>) -> TestKernel {
 }
 
 pub fn render_bad_config() -> TestKernel {
-    let [socks_port, api_port] = {
-        let mut ports = free_ports(3);
-        let _unreachable = ports.pop().expect("port");
-        let api_port = ports.pop().expect("port");
-        let socks_port = ports.pop().expect("port");
-        [socks_port, api_port]
-    };
+    let ([socks_port, api_port], _reservations) = reserve_ports();
     let api_addr = format!("127.0.0.1:{api_port}");
     let config = serde_json::json!({
         "inbounds": [],

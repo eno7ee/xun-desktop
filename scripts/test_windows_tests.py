@@ -11,13 +11,12 @@ SCRIPT = ROOT / "scripts/windows-tests.sh"
 
 
 class WindowsTestsScriptTests(unittest.TestCase):
-    def run_script(self, nextest_output, nextest_exit=0, tee_exit=0):
+    def run_script(self, nextest_output, nextest_exit=0, tee_exit=0, *, cache_hit=False,
+                   compile_output="", compile_exit=0):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bindir = root / "bin"
             bindir.mkdir()
-            target = root / "target"
-            target.mkdir()
             summary = root / "summary.md"
             summary.write_text("")
             args_log = root / "args.log"
@@ -31,17 +30,16 @@ class WindowsTestsScriptTests(unittest.TestCase):
                 path.write_text(f"#!/bin/sh\n{body}\n")
                 path.chmod(0o755)
 
-            stub("cygpath", 'printf "%s\\n" "$2"')
             stub("cargo", """
 printf '%s\\n' "$*" >> "$CARGO_ARGS"
 case " $* " in
-  *" --no-run "*) exit 0 ;;
+  *" --no-run "*) printf '%s' "$COMPILE_OUTPUT"; exit "$COMPILE_EXIT" ;;
 esac
 cat "$NEXTEST_OUTPUT"
 exit "$NEXTEST_EXIT"
 """.strip())
             stub("tee", f"""
-if [ "$TEE_EXIT" -ne 0 ]; then
+if [ "$TEE_EXIT" -ne 0 ] && [ "$1" != "-a" ]; then
   cat >/dev/null
   echo "tee: simulated write failure" >&2
   exit "$TEE_EXIT"
@@ -52,14 +50,15 @@ exec "{real_tee}" "$@"
             env = os.environ.copy()
             env.update({
                 "PATH": f"{bindir}:{env['PATH']}",
-                "CARGO_TARGET_DIR": str(target),
+                "COMPILE_OUTPUT": compile_output,
+                "COMPILE_EXIT": str(compile_exit),
+                "CACHE_HIT": str(cache_hit).lower(),
                 "CARGO_ARGS": str(args_log),
                 "NEXTEST_OUTPUT": str(output),
                 "NEXTEST_EXIT": str(nextest_exit),
                 "TEE_EXIT": str(tee_exit),
                 "GITHUB_STEP_SUMMARY": str(summary),
             })
-            env.pop("CACHE_HIT", None)
             result = subprocess.run(
                 ["bash", str(SCRIPT)],
                 cwd=ROOT,
@@ -68,6 +67,24 @@ exec "{real_tee}" "$@"
                 text=True,
             )
             return result, summary.read_text(), args_log.read_text()
+
+    def test_cache_report_uses_cargo_artifacts(self):
+        built = '{"reason":"compiler-artifact","fresh":false}\n'
+        reused = '{"reason":"compiler-artifact","fresh":true}\n'
+        messages = built + reused * 2 + '{"reason":"build-finished","success":true}\n'
+        result, summary, args = self.run_script("", cache_hit=True, compile_output=messages)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--no-run --cargo-message-format json-render-diagnostics", args)
+        self.assertIn("exact=true, fresh=2, rebuilt=1", summary)
+        self.assertNotIn("::warning::", result.stderr)
+        result, summary, _ = self.run_script("", cache_hit=True, compile_output=built)
+        self.assertIn("exact=true, fresh=0, rebuilt=1", summary)
+        self.assertIn("::warning::", result.stderr)
+
+    def test_compile_failure_blocks_execution(self):
+        result, _, args = self.run_script("", compile_exit=101)
+        self.assertEqual(result.returncode, 101)
+        self.assertEqual(len(args.splitlines()), 1)
 
     def test_success_keeps_skip_summary_and_no_fail_fast(self):
         result, summary, args = self.run_script(

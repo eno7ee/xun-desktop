@@ -1,7 +1,6 @@
 # nsh package 预览：验证锁定版本 nsh 的产物契约，不发布。
 #
-# 只允许手动触发，避免与 ci.yml 的 dispatch 发布互相取消；不写 GitHub
-# Release，不上传正式产物，不替换现有打包链路。
+# 只允许手动触发，不写 GitHub Release，不上传正式产物。
 name: nsh-package-preview
 
 on:
@@ -9,6 +8,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
 
 concurrency:
   group: nsh-package-preview-${{ github.ref }}
@@ -38,15 +41,17 @@ jobs:
           toolchain: "1.101.0"
       - name: 安装 Linux 打包依赖（GTK 4.14+ 与 WebKitGTK 6.0）
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev
       # 产物契约随 nsh 版本变化，预览固定版本，不跟随 stable。
-      - name: 安装 nsh（v0.11.1）
+      - name: 安装 NSH
         uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
           version: v0.11.1
       - name: nsh package（${{ matrix.target }}）
         shell: bash
-        run: nsh package --target "${{ matrix.target }}" --out "$RUNNER_TEMP/nsh-out"
+        run: |
+          sh scripts/ci-local.sh check-nsh
+          nsh package --target "${{ matrix.target }}" --out "$RUNNER_TEMP/nsh-out"
       - name: 核对产物结构与资源
         shell: bash
         run: python3 -B scripts/check_nsh_package.py --target "${{ matrix.target }}" --out "$RUNNER_TEMP/nsh-out" --cargo-manifest crates/xrz-app/Cargo.toml

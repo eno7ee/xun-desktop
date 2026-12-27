@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn stage_source_is_not_removed() {
         let dir = temp_dir("replace-stage-source");
-        let target = dir.join("bin").join("xun");
+        let target = place_target(&dir);
         let backup = backup_path(&target);
         let stage = stage_path(&target);
         write(&target, b"old");

@@ -784,6 +784,7 @@ mod tests {
     use super::*;
     use crate::validate::TempConfig;
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const CAPABILITIES_JSON: &str = r#"{"schema_version":1,"ok":true,"command":"capabilities","version":"0.6.0","commands":["config","validate","doctor","status"],"features":{"config_schema":true,"routing_reload_on_hup":true,"runtime_status":true},"machine_versions":[1],"reload":{"supported":true,"requires_opt_in":true}}"#;
@@ -1333,14 +1334,17 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     struct TempScript(PathBuf);
 
+    #[cfg(unix)]
     impl Drop for TempScript {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
     }
 
+    #[cfg(unix)]
     static SCRIPT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     #[cfg(unix)]
@@ -1542,7 +1546,12 @@ mod tests {
         assert_eq!(verdict["valid"], true);
         let diff = diff_config_files(&kernel, old.path(), new.path()).expect("真实 diff");
         assert!(!diff.equal);
-        assert_eq!(diff.impact, DiffImpact::Reloadable);
+        let routing_impact = if cfg!(unix) {
+            DiffImpact::Reloadable
+        } else {
+            DiffImpact::RestartRequired
+        };
+        assert_eq!(diff.impact, routing_impact);
         assert!(
             diff.changes
                 .iter()

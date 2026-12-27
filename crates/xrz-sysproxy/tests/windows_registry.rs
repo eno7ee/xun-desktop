@@ -29,7 +29,9 @@ fn apply_and_restore_round_trip_on_hkcu() {
     let cfg = ProxyConfig::single("127.0.0.1:18443");
     backend.apply(&cfg).expect("应用代理配置");
 
-    let applied = backend.snapshot().expect("读取应用后快照");
+    let applied = backend.snapshot();
+    backend.restore(&before).expect("还原快照");
+    let applied = applied.expect("读取应用后快照");
     let ProxySnapshot::Windows {
         enabled,
         server_raw,
@@ -46,7 +48,6 @@ fn apply_and_restore_round_trip_on_hkcu() {
         "apply 应写入绕过列表"
     );
 
-    backend.restore(&before).expect("还原快照");
     let after = backend.snapshot().expect("读取还原后快照");
     assert_eq!(after, before, "restore 后应回到应用前状态");
 }
@@ -68,9 +69,11 @@ fn clear_disables_without_touching_server_value() {
     backend
         .apply(&ProxyConfig::single("127.0.0.1:18444"))
         .expect("应用代理配置");
-    backend.clear().expect("关闭系统代理");
-
-    let after = backend.snapshot().expect("读取关闭后快照");
+    let cleared = backend.clear();
+    let after = backend.snapshot();
+    backend.restore(&before).expect("还原快照");
+    cleared.expect("关闭系统代理");
+    let after = after.expect("读取关闭后快照");
     let ProxySnapshot::Windows {
         enabled,
         server_raw,
@@ -86,5 +89,5 @@ fn clear_disables_without_touching_server_value() {
         "clear 只关开关，不动服务器值"
     );
 
-    backend.restore(&before).expect("还原快照");
+    assert_eq!(backend.snapshot().expect("读取还原后快照"), before);
 }

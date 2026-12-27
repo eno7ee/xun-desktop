@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,48 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class WorkflowTriggerTests(unittest.TestCase):
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    preview = (ROOT / ".github/workflows/nsh-package-preview.yml").read_text(encoding="utf-8")
+
+    def test_parallel_checks_block_all_packages(self):
+        jobs = self.workflow.split("\njobs:\n", 1)[1]
+        sections = re.split(r"^  ([\w-]+):\n", jobs, flags=re.MULTILINE)
+        jobs = dict(zip(sections[1::2], sections[2::2]))
+        for check in ("linux", "windows"):
+            self.assertNotRegex(jobs[check], r"(?m)^    (needs|if|continue-on-error):")
+        for bundle in ("linux-bundle", "windows-bundle", "macos"):
+            gate = jobs[bundle].split("\n    steps:", 1)[0]
+            self.assertIn("    needs: [linux, windows]\n", gate)
+            self.assertIn("    if: >-\n      success() &&", gate)
+            self.assertNotIn("always()", gate)
+        self.assertIn("cache-on-failure: ${{ github.event_name == 'pull_request' }}", jobs["windows"])
+
+    def test_pinned_actions_and_tools_agree_across_workflows(self):
+        pins = {}
+        for workflow in (self.workflow, self.preview):
+            for action, ref in re.findall(r"uses: ([^@\s]+)@(\S+)", workflow):
+                self.assertRegex(ref, r"^[a-f0-9]{40}$", action)
+                self.assertEqual(pins.setdefault(action, ref), ref, action)
+            self.assertIn("uses: native-shell/setup-nsh@", workflow)
+        both = self.workflow + "\n" + self.preview
+        for key in ("toolchain:", "tool:"):
+            values = re.findall(r"(?m)^ +" + key + r" (\S+)", both)
+            self.assertEqual(len(set(values)), 1, key)
+
+    def test_nsh_cli_matches_direct_and_locked_crates(self):
+        with (ROOT / "crates/xrz-app/Cargo.toml").open("rb") as manifest:
+            app = tomllib.load(manifest)
+        version = app["dependencies"]["nsh-core"].removeprefix("=")
+        for section in (app, *app["target"].values()):
+            for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for name, dep in section.get(kind, {}).items():
+                    if name.startswith("nsh-"):
+                        self.assertEqual(dep if isinstance(dep, str) else dep["version"], "=" + version, name)
+        with (ROOT / "Cargo.lock").open("rb") as lock:
+            packages = tomllib.load(lock)["package"]
+        self.assertEqual({p["version"] for p in packages if p["name"].startswith("nsh-")}, {version})
+        for workflow in (self.workflow, self.preview):
+            self.assertEqual(re.findall(r"setup-nsh@\S+.*\n +with:\n +version: v(\S+)", workflow), [version])
+        self.assertEqual(self.workflow.count("- *setup-nsh"), 2)
 
     def test_push_only_runs_for_release_tags(self):
         triggers = self.workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
@@ -31,6 +74,22 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn("if: env.TEST_ARTIFACT != 'true'", windows)
         self.assertIn("if: steps.win_sign.outputs.present == 'true'", windows)
         self.assertNotIn("refs/heads/main", windows)
+
+    def test_windows_python_encoding_and_geo_preflight(self):
+        for workflow in (self.workflow, self.preview):
+            env = workflow.split("\nenv:\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn('  PYTHONUTF8: "1"', env)
+            self.assertIn('  PYTHONIOENCODING: utf-8', env)
+        gate = self.workflow.split("\n  windows:\n", 1)[1].split("\n  linux-bundle:", 1)[0]
+        self.assertLess(gate.index('scripts/geo_assets.py --source resources/geo --dest "$RUNNER_TEMP/geo-preflight"'),
+                        gate.index("bash scripts/windows-tests.sh"))
+
+    def test_linux_bundle_cache_keeps_native_architectures_separate(self):
+        job = self.workflow.split("\n  linux-bundle:", 1)[1].split("\n  windows-bundle:", 1)[0]
+        self.assertIn('key: linux-nsh-${{ matrix.arch }}', job)
+        self.assertIn('cache-bin: false', job)
+        self.assertIn('cache-on-failure: false', job)
+        self.assertLess(job.index("Swatinem/rust-cache@"), job.index("sh scripts/ci-local.sh linux-bundle"))
 
     def test_publish_still_requires_a_release_tag(self):
         publish = self.workflow.split("\n  publish:", 1)[1]
@@ -65,6 +124,20 @@ class ToolchainChecks(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
+
+    def test_nsh_binary_must_match_manifest(self):
+        files = {"crates/xrz-app/Cargo.toml": '[dependencies]\nnsh-core = "=1.2.3"\n'}
+        for version, success in (("1.2.3", True), ("1.2.4", False)):
+            result = self.run_gate("check-nsh", {"nsh": f"echo 'nsh {version} (abc)'"},
+                                   files=files)
+            self.assertEqual(result.returncode == 0, success, result.stderr)
+
+    def test_cross_windows_checks_core_in_isolation_before_app(self):
+        result = self.run_gate("cross-windows", {
+            "rustup": "echo x86_64-pc-windows-gnu", "cargo": 'echo "$*"; exit 42',
+        })
+        self.assertEqual(result.returncode, 42)
+        self.assertEqual(result.stdout.strip(), "check --locked -p xrz-core --tests --target x86_64-pc-windows-gnu")
 
     def test_focus_limits_cargo_targets_and_requires_tests(self):
         for target, expected in [
