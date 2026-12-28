@@ -14,6 +14,23 @@ use xrz_share::parse;
 
 pub const TEST_REALITY_PUBLIC_KEY: &str = "ADGUQsFFkQEMLnEeykWWFJ_Iwyk4zb3LSwCVrBIt1Hg";
 
+#[track_caller]
+pub fn assert_button_names(app: &Headless, expected: &[&str]) {
+    let tree = app.screen().accessibility(None).unwrap().unwrap();
+    let mut pending = vec![&tree];
+    let mut names = Vec::new();
+    while let Some(node) = pending.pop() {
+        if node.role == Some(nsh_core::AccessibilityRole::Button) {
+            names.push(node.name.trim());
+        }
+        pending.extend(&node.children);
+    }
+    assert!(!names.contains(&""), "存在无可访问名称的按钮：{names:?}");
+    for name in expected {
+        assert!(names.contains(name), "缺少按钮「{name}」：{names:?}");
+    }
+}
+
 pub struct BackendGuard;
 
 impl Drop for BackendGuard {

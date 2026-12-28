@@ -659,6 +659,7 @@ fn dns_plan_card(plan: DnsResolutionPlan, target: String, dns: &DnsPrefs) -> imp
                 };
             rows.push(
                 view()
+                    .test_id("dns-plan-row")
                     .flex_row()
                     .items_center()
                     .flex_wrap()
