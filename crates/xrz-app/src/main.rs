@@ -14,8 +14,13 @@ use nsh_platform_windows as platform;
 ))]
 fn main() -> impl std::process::Termination {
     env_logger::init();
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../nsh.json")).expect("应用清单");
+    let window = nsh_core::desktop::MainWindowOptions::from_json(&manifest["window"])
+        .expect("主窗口启动配置");
+    let root = platform::Root::of::<xrz_app::App>().main_window(window);
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<xrz_app::App>()),
+        platform::AppSource::Rust(root),
         platform::AppOptions {
             title: "XUN Desktop".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]

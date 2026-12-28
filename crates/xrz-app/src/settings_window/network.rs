@@ -232,7 +232,7 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
                     "HTTP 端口",
                     port_input(http_text, port_error, "http-port", "HTTP 端口")
                         .element_ref(&http_field),
-                    "系统代理的 HTTP/HTTPS 入口",
+                    "HTTP / HTTPS 共用",
                 )
                 .into_element(),
                 when(
@@ -246,9 +246,7 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(meta_text(
-                                "请先回控制台处理系统代理状态，再修改端口。未保存的改动会保留。",
-                            ))
+                            .child(meta_text("代理状态待处理 · 端口草稿已保留"))
                             .child(default_button(
                                 "回控制台检查系统代理",
                                 || true,
@@ -272,20 +270,55 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
                         let ready = proxy_editable();
                         move || !ready()
                     },
-                    || meta_text("代理设置暂不可用。请等待切换完成，或回控制台核对系统代理状态。"),
+                    || meta_text("代理设置暂不可用 · 等待切换或回控制台核对"),
                 )
                 .into_element(),
-                network_row(
-                    "接管协议",
+                network_columns(
+                    view()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            text("接管协议")
+                                .ui_label()
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            text({
+                                let proxy = proxy.clone();
+                                let session = session.clone();
+                                let data = data.clone();
+                                let editable = proxy_editable();
+                                move || {
+                                    if !editable() {
+                                        return String::new();
+                                    }
+                                    let timing = if proxy.port_hint().is_some() {
+                                        "仅保存偏好"
+                                    } else if proxy.active()
+                                        && session.socks_port().is_some()
+                                        && session.http_port().is_some()
+                                    {
+                                        "更改后立即应用"
+                                    } else {
+                                        "下次接管生效"
+                                    };
+                                    if data.settings().sysproxy.protocols.is_last_on(true) {
+                                        format!("{timing} · 至少保留一项")
+                                    } else {
+                                        timing.to_owned()
+                                    }
+                                }
+                            })
+                            .ui_hint()
+                            .text_color(|| theme().muted_foreground),
+                        ),
                     protocol_choices(data.clone(), set_protocols),
-                    "至少选择一项。仅在已接管时立即生效。",
                 )
                 .into_element(),
                 crate::ui::hairline().into_element(),
-                network_row(
-                    "绕过列表",
+                network_columns(
+                    bypass_label(bypass_text),
                     bypass_control(bypass_text, bypass_dirty, apply_bypass, reset_bypass),
-                    "用分号或换行分隔",
                 )
                 .into_element(),
             ],
@@ -480,6 +513,97 @@ fn proxy_editable() -> impl Fn() -> bool + Clone {
     move || proxy.can_update_prefs(&session) && flow.pending().is_none()
 }
 
+fn bypass_label(value: Signal<String>) -> View {
+    let expanded = signal(false);
+    let entries = computed(move || value.with(|text| parse_bypass(text)));
+    view()
+        .flex_col()
+        .gap_1()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    text("绕过列表")
+                        .ui_label()
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    crate::ui::compact_button(
+                        move || {
+                            entries.with(|items| {
+                                if expanded.get() {
+                                    "收起".to_owned()
+                                } else {
+                                    format!("{} 项", items.len())
+                                }
+                            })
+                        },
+                        move || expanded.get() || entries.with(|items| !items.is_empty()),
+                        move || expanded.update(|open| *open = !*open),
+                    )
+                    .expanded(move || Some(expanded.get()))
+                    .test_id("bypass-items")
+                    .accessibility_label(move || {
+                        Some(SharedString::from(if expanded.get() {
+                            "收起绕过条目".to_owned()
+                        } else {
+                            format!("查看绕过条目：{} 项", entries.with(Vec::len))
+                        }))
+                    }),
+                ),
+        )
+        .child(meta_text("用分号或换行分隔"))
+        .child(when(
+            move || expanded.get(),
+            move || {
+                dynamic(move || {
+                    let items = entries.get();
+                    let count = items.len();
+                    view()
+                        .flex_col()
+                        .gap_1()
+                        .children(items.into_iter().take(12).map(move |item| {
+                            let label = format!("移除绕过条目 {item}");
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    text(item.clone())
+                                        .ui_data()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .text_color(|| theme().foreground),
+                                )
+                                .child(
+                                    crate::ui::small_action(move || {
+                                        let mut next = entries.get_untracked();
+                                        next.retain(|entry| entry != &item);
+                                        value.set(next.join(";"));
+                                    })
+                                    .accessibility_label(label)
+                                    .min_w(px(32.0))
+                                    .min_h(px(32.0))
+                                    .justify_center()
+                                    .child(
+                                        crate::ui::icon_dynamic(
+                                            crate::ui::IconName::Clear,
+                                            14.0,
+                                            || theme().muted_foreground,
+                                        ),
+                                    ),
+                                )
+                        }))
+                        .when(count > 12, |v| {
+                            v.child(meta_text(format!("另有 {} 项 · 在文本框编辑", count - 12)))
+                        })
+                })
+            },
+        ))
+}
+
 fn bypass_control(
     value: Signal<String>,
     dirty: impl Fn() -> bool + 'static,
@@ -546,10 +670,11 @@ fn blocks_port_change(active: bool, leftover: bool, pending: bool, changed: bool
 }
 
 fn parse_bypass(text: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     let mut out: Vec<String> = Vec::new();
     for entry in text.split([';', '\n', '\r']) {
         let entry = entry.trim();
-        if entry.is_empty() || out.iter().any(|kept| kept == entry) {
+        if entry.is_empty() || !seen.insert(entry) {
             continue;
         }
         out.push(entry.to_owned());

@@ -242,7 +242,7 @@ pub fn preference_switch_dynamic(
     checked: impl Fn() -> bool + 'static,
     enabled: impl Fn() -> bool + 'static,
     on_change: impl Fn(bool) + 'static,
-) -> impl IntoElement {
+) -> nsh_base::SwitchElement {
     let checked = std::rc::Rc::new(checked);
     let enabled = std::rc::Rc::new(enabled);
     let for_state = checked.clone();
@@ -831,6 +831,21 @@ pub fn micro_label_zh(content: impl Into<String>) -> impl IntoElement {
     text(content.into())
         .text_xs()
         .text_color(move || theme().muted_foreground)
+}
+
+pub(crate) fn keycap(content: impl IntoElement) -> View {
+    view()
+        .min_w(px(20.0))
+        .min_h(px(20.0))
+        .px_1()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .border(stroke_width)
+        .border_color(|| theme().muted_foreground.opacity(0.35))
+        .bg(|| theme().muted)
+        .accessibility_elements_hidden(true)
+        .child(content)
 }
 
 pub fn footer_meta(content: impl Into<String>) -> impl IntoElement {

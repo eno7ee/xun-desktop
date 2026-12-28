@@ -174,9 +174,7 @@ fn editor(open: Signal<bool>, data: DataStore, saved: FontPrefs) -> impl IntoEle
                         view()
                             .w_full()
                             .gap_3()
-                            .child(ui::meta_text(
-                                "每项填写一个已安装的字体名。留空或不可用时采用“现代精致”。",
-                            ))
+                            .child(ui::meta_text("本机字体 · 缺失时使用「现代精致」"))
                             .child(field("中文", "font-chinese", chinese, "MiSans"))
                             .child(field("英文", "font-latin", latin, "Geist"))
                             .child(field("等宽", "font-mono", mono, "Geist Mono"))
@@ -205,7 +203,7 @@ pub(super) fn attribution() -> impl IntoElement {
         .child(super::shared::setting_row(
             "字体与许可",
             ui::compact_button("查看字体许可…", || true, move || open.set(true)),
-            "本应用使用 MiSans 字体。Geist 与 Geist Mono 采用 SIL OFL 1.1 许可。",
+            "MiSans · Geist · Geist Mono",
         ))
         .child(ui::app_dialog_named(
             open,

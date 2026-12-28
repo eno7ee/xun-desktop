@@ -176,8 +176,8 @@ fn action_label(state: &State) -> &'static str {
 
 fn status_view(state: State) -> AnyElement {
     match state {
-        State::Idle => crate::ui::meta_text("只读检查已保存的配置和运行状态").into_element(),
-        State::Checking(_) => text("正在后台检查内核（只读）…")
+        State::Idle => crate::ui::meta_text("只读 · 已保存配置与运行状态").into_element(),
+        State::Checking(_) => text("只读检查中…")
             .text_sm()
             .test_id("about-kernel-inspection-status")
             .text_color(|| theme().foreground)
@@ -193,7 +193,7 @@ fn status_view(state: State) -> AnyElement {
 }
 
 fn stale_view() -> AnyElement {
-    text("内核或配置已变化，上次检查结果已过期，请重新检查。")
+    text("内核或配置已变化，上次检查结果已过期")
         .text_sm()
         .test_id("about-kernel-inspection-status")
         .text_color(crate::ui::warning_color)
@@ -1205,7 +1205,7 @@ mod tests {
         for action in ["切换再恢复", "切换分区"] {
             let mut app = Headless::start(EngineConfig::new(Root::of::<LifetimeFixture>()))
                 .map_err(|error| error.to_string())?;
-            app.wait_for_within("正在后台检查内核（只读）…", Duration::from_secs(10))?;
+            app.wait_for_within("只读检查中…", Duration::from_secs(10))?;
             app.press(&format!("role:button[{action}]"))?;
             if action == "切换分区" {
                 assert!(!app.screen().matches("role:button[检查中…]")?);
@@ -1225,7 +1225,7 @@ mod tests {
     fn completed_check_expires_on_panel_unmount() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<LifetimeFixture>()))
             .map_err(|error| error.to_string())?;
-        app.wait_for_within("正在后台检查内核（只读）…", Duration::from_secs(10))?;
+        app.wait_for_within("只读检查中…", Duration::from_secs(10))?;
         app.press("role:button[收到回执]")?;
         app.wait_for_within("role:button[查看检查详情]", Duration::from_secs(10))?;
         app.press("role:button[重新检查]")?;
@@ -1247,8 +1247,13 @@ mod tests {
         assert!(!app.screen().matches("role:button[查看检查详情]")?);
         app.press("role:button[检查内核]")?;
         app.wait_for_within("role:button[查看检查详情]", Duration::from_secs(10))?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:button[查看检查详情]")?
+                .expanded,
+            Some(false)
+        );
         for selector in [
-            "text:查看检查详情",
             "text:/已保存配置校验：未通过/",
             "text:/文件不同；校验通过后，可重启内核使更改生效/",
             "text:/提醒 1/",
@@ -1261,7 +1266,12 @@ mod tests {
         assert!(!app.screen().matches("text:/Schema|validate|HUP/")?);
         app.press("role:button[查看检查详情]")?;
         app.wait_for_within("role:button[收起检查详情]", Duration::from_secs(10))?;
-        assert!(app.screen().matches("text:收起检查详情")?);
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:button[收起检查详情]")?
+                .expanded,
+            Some(true)
+        );
         app.wait_for_within("text:/内核能力：v0.6.0/", Duration::from_secs(10))?;
         app.wait_for_within("text:/不执行 HUP/", Duration::from_secs(10))?;
         assert!(app.screen().matches("text:/配置 Schema/")?);
@@ -1304,7 +1314,7 @@ mod tests {
     fn checking_state_disables_duplicate_checks() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<CheckingFixture>()))
             .map_err(|error| error.to_string())?;
-        app.wait_for_within("正在后台检查内核（只读）…", Duration::from_secs(10))?;
+        app.wait_for_within("只读检查中…", Duration::from_secs(10))?;
         app.wait_for_within("role:button[检查中…]", Duration::from_secs(10))?;
         assert!(!app.screen().enabled("role:button[检查中…]")?);
         assert!(!app.screen().matches("role:button[重新检查]")?);

@@ -675,10 +675,17 @@ fn geo_status_line_shows_meta_source_and_age_after_download() {
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within(
-        "text:/已就绪 · 刚刚 · Loyalsoldier/",
+        "id:geo-files >> text:/刚刚 · Loyalsoldier/",
         Duration::from_secs(10),
     )
     .unwrap();
+    for file in ["geosite.dat", "geoip.dat"] {
+        assert!(
+            app.screen()
+                .matches(&format!("id:geo-files >> text:{file} 已就绪"))
+                .unwrap()
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&data_dir);
 }
@@ -1065,6 +1072,7 @@ fn exit_confirmation_lists_geo_and_log_level_drafts() {
     app.type_text("id:geo-source-url", "https://mirror.example.com/geo/")
         .unwrap();
     app.press("id:settings-nav-item-diagnostics").unwrap();
+    app.press("label:诊断视图：偏好").unwrap();
     app.wait_for_within("记录级别", Duration::from_secs(10))
         .unwrap();
     app.press("label:记录级别：警告").unwrap();

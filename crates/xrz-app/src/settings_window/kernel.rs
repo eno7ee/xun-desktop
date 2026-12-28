@@ -8,7 +8,7 @@ use crate::session::KernelSession;
 use crate::switch::SwitchFlow;
 use crate::ui::{
     Toasts, Typography, default_button, destructive_color, keyboard_focus, meta_text, mono_family,
-    motion, primary_button, radio_chip, radius_tile, success_color,
+    motion, primary_button, radius_tile, success_color,
 };
 use xrz_model::geo::{GeoFile, GeoSource};
 use xrz_model::{KernelToken, validate_geo_asset_dir};
@@ -192,19 +192,15 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
                 #[cfg(target_arch = "wasm32")]
                 installed_version_line(session.clone()).into_element(),
             ],
-        ).into_element(),
+        )
+        .into_element(),
         #[cfg(not(target_arch = "wasm32"))]
         inspection::section(&session, data.clone()).into_element(),
         setting_group(
             "geo 资产",
             "目录更改随内核重启生效",
             vec![
-                setting_row(
-                    "资产目录",
-                    geo_controls(draft, toasts.clone()),
-                    "",
-                )
-                .into_element(),
+                setting_row("资产目录", geo_controls(draft, toasts.clone()), "").into_element(),
                 when(
                     move || conflict.get(),
                     move || {
@@ -214,16 +210,20 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
                             .items_center()
                             .gap_2()
                             .child(
-                                text("目录已在后台更新。放弃更改可读取最新目录，或确认使用当前输入。")
+                                text("目录已在后台更新 · 放弃更改可载入新目录")
                                     .ui_hint()
                                     .flex_1()
                                     .min_w(px(180.0))
                                     .text_color(|| theme().muted_foreground),
                             )
-                            .child(default_button("使用当前输入", || true, move || {
-                                draft.geo_picker.invalidate();
-                                conflict.set(false)
-                            }))
+                            .child(default_button(
+                                "使用当前输入",
+                                || true,
+                                move || {
+                                    draft.geo_picker.invalidate();
+                                    conflict.set(false)
+                                },
+                            ))
                     },
                 )
                 .into_element(),
@@ -251,7 +251,7 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
                 setting_row(
                     "GitHub token",
                     token_entry(data.clone(), token_open, token_draft),
-                    "可选，遇到 GitHub 请求限额时填写",
+                    "可选 · GitHub 限额时使用",
                 )
                 .into_element(),
                 token_dialog(token_open, token_draft, data.clone(), toasts.clone()).into_element(),
@@ -428,7 +428,9 @@ fn geo_status(data: DataStore, draft: KernelDraft) -> impl IntoElement {
         let _beat = tick.nonce();
         let col = view().flex_col().gap_1();
         let status = match geo.phase() {
-            _ if draft.geo_dir_changed(&data.geo_asset_dir()) => col.child(crate::ui::meta_text("先保存目录，再下载资产")),
+            _ if draft.geo_dir_changed(&data.geo_asset_dir()) => {
+                col.child(crate::ui::meta_text("先保存目录，再下载资产"))
+            }
             crate::geo_manager::GeoPhase::Idle => col.child(file_status_line(&data)),
             crate::geo_manager::GeoPhase::Downloading {
                 label,
@@ -436,10 +438,10 @@ fn geo_status(data: DataStore, draft: KernelDraft) -> impl IntoElement {
                 total,
             } => col.child(
                 text(geo_progress(label, received, total))
-                .text_xs()
-                .font_family(mono_family)
-                .test_id("geo-progress")
-                .text_color(move || theme().muted_foreground),
+                    .text_xs()
+                    .font_family(mono_family)
+                    .test_id("geo-progress")
+                    .text_color(move || theme().muted_foreground),
             ),
             crate::geo_manager::GeoPhase::Done { saved_at: Some(at) } => col
                 .child(
@@ -464,20 +466,16 @@ fn geo_status(data: DataStore, draft: KernelDraft) -> impl IntoElement {
                 label,
                 message,
             } => col.child(
-                text(format!(
-                    "只更新了一部分：{promoted} 已更新，{label} 未换（{message}）。可点“下载 geo 资产”重试"
-                ))
-                .text_xs()
-                .test_id("geo-error")
-                .text_color(destructive_color()),
+                text(format!("{promoted} 已更新，{label} 未换（{message}）"))
+                    .text_xs()
+                    .test_id("geo-error")
+                    .text_color(destructive_color()),
             ),
             crate::geo_manager::GeoPhase::Failed { message, .. } => col.child(
-                text(format!(
-                    "下载失败：{message}。可点“下载 geo 资产”重试，或检查来源与目录"
-                ))
-                .text_xs()
-                .test_id("geo-error")
-                .text_color(destructive_color()),
+                text(format!("下载失败：{message} · 请检查来源与目录"))
+                    .text_xs()
+                    .test_id("geo-error")
+                    .text_color(destructive_color()),
             ),
         };
         view()
@@ -495,89 +493,96 @@ fn source_choices(
     custom_selected: Signal<bool>,
     toasts: Toasts,
 ) -> impl IntoElement {
-    const CHOICES: [GeoSource; 3] = [
+    static CHOICES: [GeoSource; 3] = [
         GeoSource::Loyalsoldier,
         GeoSource::MetaCubeX,
         GeoSource::Custom { url: String::new() },
     ];
-    let mut row = super::shared::choice_group();
-    for choice in CHOICES {
-        let data_for_checked = data.clone();
-        let data_for_select = data.clone();
-        let toasts_for_select = toasts.clone();
-        let is_custom = matches!(choice, GeoSource::Custom { .. });
-        let choice_for_checked = choice.clone();
-        let choice_for_select = choice.clone();
-        row = row.child(radio_chip(
-            choice.label(),
-            "geo 来源",
-            || true,
-            move || {
-                if custom_selected.get() {
-                    return is_custom;
+    let saved = data.clone();
+    crate::ui::segmented_choice(
+        "geo 来源",
+        CHOICES
+            .each_ref()
+            .map(|choice| (choice, choice.label(), choice.label())),
+        move || {
+            if custom_selected.get() {
+                &CHOICES[2]
+            } else {
+                match saved.settings().geo_source {
+                    GeoSource::Loyalsoldier => &CHOICES[0],
+                    GeoSource::MetaCubeX => &CHOICES[1],
+                    GeoSource::Custom { .. } => &CHOICES[2],
                 }
-                data_for_checked.settings().geo_source == choice_for_checked
-            },
-            move || {
-                if is_custom {
-                    custom_selected.set(true);
-                    let draft = custom_draft.get();
-                    if custom_url_error(&draft).is_some() {
-                        toasts_for_select.info("先填写完整的自定义 geo 链接，再保存");
-                    }
-                    url_error.set(custom_url_status(
-                        &data_for_select.settings().geo_source,
-                        &draft,
-                    ));
-                    return;
+            }
+        },
+        || true,
+        move |choice| {
+            if matches!(choice, GeoSource::Custom { .. }) {
+                custom_selected.set(true);
+                let draft = custom_draft.get();
+                if custom_url_error(&draft).is_some() {
+                    toasts.info("先填写完整的自定义 geo 链接，再保存");
                 }
-                if let Err(error) = data_for_select.set_geo_source(choice_for_select.clone()) {
-                    toasts_for_select.failure("保存 geo 来源失败", error);
-                    return;
-                }
-                custom_selected.set(false);
-                url_error.set(None);
-            },
-        ));
-    }
-    row
+                url_error.set(custom_url_status(&data.settings().geo_source, &draft));
+                return;
+            }
+            if let Err(error) = data.set_geo_source(choice.clone()) {
+                toasts.failure("保存 geo 来源失败", error);
+                return;
+            }
+            custom_selected.set(false);
+            url_error.set(None);
+        },
+    )
 }
 
 fn file_status_line(data: &DataStore) -> AnyElement {
     let dir = data.geo_asset_dir();
-    let line = match dir {
+    match dir {
         Some(dir) if !dir.as_os_str().is_empty() => {
-            let describe = |ready: bool, name: &str| {
-                if ready {
-                    format!("{name} 已就绪")
-                } else {
-                    format!("{name} 缺失")
-                }
-            };
             let files = [GeoFile::GeoSite, GeoFile::GeoIp].map(|file| {
                 let name = file.file_name();
                 (dir.join(name).is_file(), name)
             });
-            let mut line = format!(
-                "{} · {}",
-                describe(files[0].0, files[0].1),
-                describe(files[1].0, files[1].1)
-            );
+            let mut rows = view()
+                .test_id("geo-files")
+                .flex_col()
+                .gap_1()
+                .children(files.map(|(ready, name)| {
+                    let (glyph, status, tint) = if ready {
+                        (crate::ui::IconName::Check, "已就绪", success_color())
+                    } else {
+                        (
+                            crate::ui::IconName::Info,
+                            "缺失",
+                            crate::ui::warning_color(),
+                        )
+                    };
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(crate::ui::icon(glyph, 14.0, tint))
+                        .child(
+                            text(format!("{name} {status}"))
+                                .text_xs()
+                                .font_family(mono_family)
+                                .text_color(|| theme().foreground),
+                        )
+                }));
             if files.iter().all(|(ready, _)| *ready)
                 && let Some(meta) = geo_meta_hint(&dir)
             {
-                line.push_str(&format!(" · {meta}"));
+                rows = rows.child(crate::ui::meta_text(meta));
             }
-            line
+            rows.into_element()
         }
-        _ => "首次下载将自动设置资产目录".to_owned(),
-    };
-    text(line)
-        .text_xs()
-        .font_family(mono_family)
-        .test_id("geo-files")
-        .text_color(move || theme().muted_foreground)
-        .into_element()
+        _ => text("首次下载将自动设置资产目录")
+            .test_id("geo-files")
+            .ui_hint()
+            .text_color(|| theme().muted_foreground)
+            .into_element(),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -797,7 +802,7 @@ fn token_dialog_body(
         }
     });
     let submit = save.clone();
-    let description = "XUN 可公开下载，无需令牌。填写后将用于向 GitHub 请求内核更新，令牌仅保存在本机，不写入日志。";
+    let description = "可选 · 仅用于 GitHub 内核更新，保存在本机，不写入日志。";
     let body = view()
         .w_full()
         .flex_col()

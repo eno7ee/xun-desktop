@@ -368,6 +368,7 @@ pub fn App() -> impl IntoElement {
     };
     if is_desktop() {
         desktop_window("main", initial_size)
+            .default_position(nsh_core::desktop::WindowPosition::Center)
             .content(content)
             .into_element()
     } else {
@@ -1052,8 +1053,7 @@ fn dispatch_tray(action: TrayAction, deps: &TrayDispatch) {
         }
         TrayAction::ShowLogs => {
             focus_main_window();
-            deps.nav
-                .open_settings_at(crate::nav::SettingsSection::Diagnostics);
+            deps.nav.open_logs();
         }
         TrayAction::CheckKernelUpdate => deps.entry.check(),
         TrayAction::ReturnToNode(ref id)
@@ -1532,6 +1532,12 @@ fn manifest_matches_desktop_window_policy() {
         }
     }
     assert_eq!(window["titleBar"]["style"], "hidden");
+    let launch = nsh_core::desktop::MainWindowOptions::from_json(window).unwrap();
+    assert_eq!(
+        launch.default_position,
+        Some(nsh_core::desktop::WindowPosition::Center)
+    );
+    assert!(!launch.restore_bounds);
     assert_eq!(window["titleBar"]["height"], TITLE_BAR_HEIGHT as u32);
     assert_eq!(window["closeOnPress"], false);
     assert_eq!(window["resizable"], false);

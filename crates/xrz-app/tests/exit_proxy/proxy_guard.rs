@@ -474,7 +474,7 @@ fn network_change_prompts_readonly_check_without_mutating_system_or_marker() {
     wait_text(&mut app, "active=true conflicts=0");
 
     app.press("id:note-change").unwrap();
-    wait_text(&mut app, "网络已变化");
+    wait_text(&mut app, "网络已变化 · 接管待确认");
     wait_text(&mut app, "readonly=none");
     wait_text(&mut app, "active=true conflicts=0 unconfirmed=true");
     assert!(app.screen().matches("role:button[核对并还原]").unwrap());

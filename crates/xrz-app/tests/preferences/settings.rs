@@ -301,6 +301,17 @@ fn sysproxy_bypass_saves_and_resets_to_default() {
         .unwrap();
     app.wait_for_gone(empty_hint, Duration::from_secs(5))
         .unwrap();
+    app.press("label:查看绕过条目：2 项").unwrap();
+    app.press("label:移除绕过条目 10.*").unwrap();
+    assert_eq!(
+        app.screen().input_text("id:sysproxy-bypass").unwrap(),
+        Some("localhost")
+    );
+    assert!(store.load_settings().sysproxy.bypass.is_empty());
+    app.press("label:收起绕过条目").unwrap();
+    app.clear("id:sysproxy-bypass").unwrap();
+    app.type_text("id:sysproxy-bypass", "localhost; 10.* ;localhost")
+        .unwrap();
     app.press("应用绕过列表").unwrap();
     let expected = vec!["localhost".to_owned(), "10.*".to_owned()];
     wait_settings(&dir, "应保存清理后的列表", |s| {
@@ -454,6 +465,31 @@ fn maintenance_is_unique_to_kernel_and_about_keeps_app_updates_and_license() {
         1
     );
     assert!(app.screen().enabled("role:button[检查应用更新]").unwrap());
+    let store = xrz_model::Store::new(xrz_app::data::data_dir());
+    use xrz_model::settings::UpdateChannel;
+    assert_eq!(store.load_settings().update_channel, UpdateChannel::Stable);
+    app.press("label:更新渠道：预览版").unwrap();
+    assert_eq!(store.load_settings().update_channel, UpdateChannel::Preview);
+    assert!(
+        !app.screen()
+            .matches("id:about-client-update-status")
+            .unwrap()
+    );
+    app.press("label:更新渠道：稳定版").unwrap();
+    assert_eq!(store.load_settings().update_channel, UpdateChannel::Stable);
+    app.press("role:button[复制版本信息]").unwrap();
+    app.wait_for_within("text:/已发送复制请求/", Duration::from_secs(5))
+        .unwrap();
+    let version_info = app.screen().clipboard().unwrap().to_owned();
+    assert!(version_info.starts_with("XUN Desktop v"));
+    assert!(version_info.ends_with(&format!(
+        "{} {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )));
+    app.press("role:button[关闭通知]").unwrap();
+    app.wait_for_gone("text:/已发送复制请求/", Duration::from_secs(5))
+        .unwrap();
     app.press("role:button[查看字体许可…]").unwrap();
     app.wait_for_within("text:字体许可", Duration::from_secs(5))
         .unwrap();
@@ -769,6 +805,9 @@ fn diagnostics_section_saves_log_level() {
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
     let mut app = start_section!(xrz_app::settings_window::SectionDiagnosticsHost);
+    app.wait_for_within("label:诊断视图：偏好", Duration::from_secs(10))
+        .unwrap();
+    app.press("label:诊断视图：偏好").unwrap();
     app.wait_for_within("记录级别", Duration::from_secs(10))
         .unwrap();
 
@@ -896,14 +935,14 @@ fn general_switches_save_immediately() {
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        app.wait_for_within("label:启动时最小化", Duration::from_secs(10))
+        app.wait_for_within("label:启动方式：最小化", Duration::from_secs(10))
             .unwrap();
-        app.press("label:启动时最小化").unwrap();
+        app.press("label:启动方式：最小化").unwrap();
         wait_settings(&dir, "开启后应即时落盘", |s| s.start_minimized);
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        app.wait_for_gone("label:启动时最小化", Duration::from_secs(5))
+        app.wait_for_gone("label:启动方式：最小化", Duration::from_secs(5))
             .unwrap();
         assert!(xrz_model::Store::new(&dir).load_settings().start_minimized);
     }
@@ -978,11 +1017,11 @@ fn close_to_tray_switch_preserves_preference_without_tray_binding() {
     );
 
     let mut app = start_section!(xrz_app::settings_window::SectionGeneralHost);
-    let selector = "role:switch[关闭窗口时隐藏到托盘]";
+    let selector = "label:关闭主窗口：隐藏到托盘";
     app.wait_for_within(selector, Duration::from_secs(10))
         .unwrap();
     assert!(!app.screen().enabled(selector).unwrap());
-    app.wait_for_within("text:/当前环境不支持隐藏到托盘/", Duration::from_secs(10))
+    app.wait_for_within("text:/不支持托盘隐藏/", Duration::from_secs(10))
         .unwrap();
     assert!(app.press(selector).is_err(), "不支持隐藏到托盘时开关应禁用");
     assert!(
@@ -1008,7 +1047,8 @@ fn auto_connect_connects_the_last_node_on_startup() {
     let mut app = start_app();
     if let Err(error) = app.wait_for_within("运行中", Duration::from_secs(20)) {
         if app.press("查看诊断…").is_ok() {
-            let _ = app.wait_for_within("id:logs-menu", Duration::from_secs(3));
+            let _ = app.press("label:诊断视图：日志");
+            let _ = app.wait_for_within("role:button[日志操作]", Duration::from_secs(3));
         }
         panic!(
             "自动启动内核失败：{error}；隔离测试诊断：{:?}",

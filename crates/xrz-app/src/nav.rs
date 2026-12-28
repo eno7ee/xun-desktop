@@ -32,6 +32,7 @@ pub struct Nav {
     port_issue: Signal<Option<PortIssue>>,
     rule_node: Signal<Option<String>>,
     pending_section: Signal<Option<SettingsSection>>,
+    logs_requested: Signal<bool>,
     last_section: Signal<SettingsSection>,
 }
 
@@ -50,6 +51,7 @@ impl Nav {
             port_issue: signal(None),
             rule_node: signal(None),
             pending_section: signal(None),
+            logs_requested: signal(false),
             last_section: signal(SettingsSection::General),
         }
     }
@@ -107,8 +109,22 @@ impl Nav {
         if section != SettingsSection::Routing {
             self.rule_node.set(None);
         }
+        self.logs_requested.set(false);
         self.pending_section.set(Some(section));
         self.sync_settings_open(true);
+    }
+
+    pub(crate) fn open_logs(self) {
+        if !self.sharing() {
+            self.logs_requested.set(true);
+            self.rule_node.set(None);
+            self.pending_section.set(Some(SettingsSection::Diagnostics));
+            self.sync_settings_open(true);
+        }
+    }
+
+    pub(crate) fn logs_requested(self) -> bool {
+        self.logs_requested.get_untracked()
     }
 
     pub(crate) fn repair_port(self, issue: PortIssue) {

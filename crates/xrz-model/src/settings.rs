@@ -183,9 +183,18 @@ pub struct FontPrefs {
     pub mono: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Preview,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub update_channel: UpdateChannel,
     pub socks_port: u16,
     #[serde(default = "default_http_port")]
     pub http_port: u16,
@@ -214,6 +223,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            update_channel: UpdateChannel::default(),
             socks_port: 10808,
             http_port: default_http_port(),
             api_port: 0,
@@ -327,6 +337,7 @@ mod tests {
         assert_eq!(s.probe.mode, ProbeMode::Full);
         assert_eq!(s.geo_source, GeoSource::default());
         assert_eq!(s.console_view, ConsoleView::Default);
+        assert_eq!(s.update_channel, super::UpdateChannel::Stable);
     }
 
     #[test]

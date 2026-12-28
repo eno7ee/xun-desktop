@@ -5,7 +5,6 @@ use nsh_core::prelude::*;
 mod client_update;
 
 use super::shared::{group_surface, setting_group, setting_row};
-use crate::data::DataStore;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::session::KernelSession;
 use crate::ui::{Toasts, Typography, meta_text, micro_label_zh, mono_family};
@@ -16,7 +15,6 @@ const ISSUES_URL: &str = "https://github.com/eno7ee/xun-desktop/issues";
 pub fn about_section() -> impl IntoElement {
     #[cfg(not(target_arch = "wasm32"))]
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
-    let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
 
     super::shared::section_scroll(vec![
         group_surface()
@@ -41,7 +39,7 @@ pub fn about_section() -> impl IntoElement {
             "软件信息",
             "",
             vec![
-                software_facts(data).into_element(),
+                software_facts().into_element(),
                 crate::ui::hairline().into_element(),
                 super::fonts::attribution().into_element(),
             ],
@@ -69,14 +67,35 @@ fn brand_face() -> impl IntoElement {
         )
 }
 
+pub(super) fn version_label() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    let version = client_update::current_version().to_string();
+    #[cfg(target_arch = "wasm32")]
+    let version = env!("CARGO_PKG_VERSION").to_owned();
+    version
+}
+
 fn app_version() -> View {
-    view().gap_1().child(micro_label_zh("应用版本")).child(
-        text(concat!("v", env!("CARGO_PKG_VERSION")))
-            .text_sm()
-            .font_family(mono_family)
-            .test_id("about-app-version")
-            .text_color(|| theme().foreground),
-    )
+    let version = format!("v{}", version_label());
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    let info = format!(
+        "XUN Desktop {version} · {} {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    view()
+        .gap_1()
+        .child(micro_label_zh("应用版本"))
+        .child(
+            text(version)
+                .text_sm()
+                .font_family(mono_family)
+                .test_id("about-app-version")
+                .text_color(|| theme().foreground),
+        )
+        .child(crate::ui::quiet_button("复制版本信息", move || {
+            crate::ui::copy_with_toast(&toasts, info.clone(), "已复制版本信息")
+        }))
 }
 
 fn links_row() -> impl IntoElement {
@@ -126,24 +145,15 @@ fn link_chip(
     )
 }
 
-fn software_facts(data: DataStore) -> impl IntoElement {
-    view()
-        .gap_3()
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap_4()
-                .child(fact("完整性校验", "在线安装前校验 SHA-256。"))
-                .child(
-                    fact("连接统计", "连接数不可用：内核不提供活跃连接计数。")
-                        .min_w(px(super::shared::CHOICE_WIDTH)),
-                ),
-        )
-        .child(when(
-            move || data.settings().kernel_token.is_some(),
-            || meta_text("GitHub token 仅保存在本机配置中，不写入日志。"),
-        ))
+fn software_facts() -> impl IntoElement {
+    view().gap_3().child(
+        view()
+            .flex_row()
+            .flex_wrap()
+            .gap_4()
+            .child(fact("在线安装校验", "SHA-256"))
+            .child(fact("活跃连接统计", "内核不支持").min_w(px(super::shared::CHOICE_WIDTH))),
+    )
 }
 
 fn fact(label: &'static str, description: &'static str) -> View {

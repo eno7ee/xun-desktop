@@ -12,6 +12,66 @@ use xrz_core::update::{
 };
 
 pub(crate) const APP_REPO: &str = "eno7ee/xun-desktop";
+use xrz_model::settings::UpdateChannel;
+
+const WINDOWS_PREVIEW: &str = "windows-v0.2.0-preview.1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppRelease {
+    pub(crate) version: Version,
+    pub(crate) legacy_windows: bool,
+}
+
+impl AppRelease {
+    pub(crate) fn tag(&self) -> String {
+        if self.legacy_windows {
+            WINDOWS_PREVIEW.into()
+        } else {
+            format!("v{}", self.version)
+        }
+    }
+
+    fn candidate(
+        release: &Release,
+        prerelease: bool,
+        platform: Platform,
+        channel: UpdateChannel,
+    ) -> Option<Self> {
+        let tag = &release.latest.tag;
+        let legacy_windows = tag == WINDOWS_PREVIEW;
+        let raw = if legacy_windows {
+            if platform.os != Os::Windows || platform.arch != xrz_core::update::Arch::X86_64 {
+                return None;
+            }
+            tag.strip_prefix("windows-")?
+        } else {
+            tag
+        };
+        let version = xrz_core::update::parse_tag(raw).ok()?;
+        if raw != format!("v{version}") || prerelease != version.is_prerelease() {
+            return None;
+        }
+        if let Some(suffix) = &version.pre {
+            let (name, number) = suffix.split_once('.')?;
+            if channel != UpdateChannel::Preview
+                || !matches!(name, "preview" | "rc")
+                || number.is_empty()
+                || number.starts_with('0')
+                || !number.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+        }
+        let mut package = version.clone();
+        if legacy_windows {
+            package.pre = None;
+        }
+        app_asset_present(&package, &release.latest.assets, platform).then_some(Self {
+            version,
+            legacy_windows,
+        })
+    }
+}
 
 pub(crate) const DEFAULT_API_BASE: &str = "https://api.github.com";
 
@@ -65,33 +125,43 @@ impl Client {
     }
 
     pub fn check_app(&self, platform: Platform) -> Result<Version, UpdateError> {
-        let release = self.check_pages(
-            |version, release| {
-                app_asset_present(version, &release.latest.assets, platform)
-                    .then(|| version.clone())
+        self.check_app_channel(platform, UpdateChannel::Stable)
+            .map(|app| app.version)
+    }
+
+    pub(crate) fn check_app_channel(
+        &self,
+        platform: Platform,
+        channel: UpdateChannel,
+    ) -> Result<AppRelease, UpdateError> {
+        self.check_pages(
+            |prerelease, release| {
+                let app = AppRelease::candidate(&release, prerelease, platform, channel)?;
+                Some(((app.version.clone(), !app.legacy_windows), app))
             },
             "发行列表过长，无法确认最新应用版本",
-        )?;
-        xrz_core::update::parse_tag(&release.latest.tag).map_err(|error| UpdateError::BadRelease {
-            detail: error.to_string(),
-        })
+        )
     }
 
     fn check_for(&self, platform: Option<Platform>) -> Result<Release, UpdateError> {
         self.check_pages(
-            |version, release| {
+            |prerelease, release| {
+                let version = xrz_core::update::parse_tag(&release.latest.tag).ok()?;
+                if prerelease || version.is_prerelease() {
+                    return None;
+                }
                 let complete = platform.is_some_and(|p| release.decide(None, p).is_ok());
-                Some((complete, version.clone()))
+                Some(((complete, version), release))
             },
             "发行列表过长，无法确认最新内核",
         )
     }
 
-    fn check_pages<K: Ord>(
+    fn check_pages<K: Ord, T>(
         &self,
-        rank: impl Fn(&Version, &Release) -> Option<K>,
+        rank: impl Fn(bool, Release) -> Option<(K, T)>,
         overflow: &'static str,
-    ) -> Result<Release, UpdateError> {
+    ) -> Result<T, UpdateError> {
         const PAGE_SIZE: usize = 30;
         let mut best = None;
         for page in 1..=20 {
@@ -101,7 +171,7 @@ impl Client {
             );
             let mut response = match self.call(&url, Some("application/vnd.github+json")) {
                 Ok(response) => response,
-                Err(UpdateError::NotFound { .. }) => {
+                Err(UpdateError::NotFound { .. }) if self.repo != APP_REPO => {
                     return Err(UpdateError::NoRelease {
                         repo: self.repo.clone(),
                     });
@@ -115,17 +185,10 @@ impl Client {
                 })?;
             let last = releases.len() < PAGE_SIZE;
             for json in releases {
-                if json.draft || json.prerelease {
+                if json.draft {
                     continue;
                 }
-                let Ok(version) = xrz_core::update::parse_tag(&json.tag_name) else {
-                    continue;
-                };
-                if version.is_prerelease() {
-                    continue;
-                }
-                let release = Release::from(json);
-                let Some(rank) = rank(&version, &release) else {
+                let Some((rank, release)) = rank(json.prerelease, Release::from(json)) else {
                     continue;
                 };
                 if best.as_ref().is_none_or(|(current, _)| rank > *current) {
@@ -1224,6 +1287,61 @@ mod tests {
                 arch: Arch::Aarch64,
             }
         ));
+    }
+
+    #[test]
+    fn app_channel_validates_windows_legacy_tag_platform_and_numeric_order() {
+        let windows = Platform {
+            os: Os::Windows,
+            arch: Arch::X86_64,
+        };
+        let preview = UpdateChannel::Preview;
+        let mut legacy = app_release_row("0.2.0", &["xun-desktop-0.2.0-windows-x86_64.zip"]);
+        legacy["tag_name"] = WINDOWS_PREVIEW.into();
+        legacy["prerelease"] = true.into();
+        let pre = |name: &str| {
+            let mut row =
+                app_release_row(name, &[&format!("xun-desktop-{name}-windows-x86_64.zip")]);
+            row["prerelease"] = true.into();
+            row
+        };
+        let legacy_only = || app_releases(vec![legacy.clone()]);
+        let (base, _) = serve(vec![
+            legacy_only(),
+            legacy_only(),
+            legacy_only(),
+            app_releases(vec![
+                pre("0.2.0-preview.10"),
+                pre("0.2.0-preview.2"),
+                pre("5.0.0-dev.1"),
+                pre("6.0.0-preview.01"),
+                pre("7.0.0-rc.2/path"),
+            ]),
+            app_releases(vec![
+                pre("0.2.0-rc.2"),
+                app_release_row("0.2.0", &["xun-desktop-0.2.0-windows-x86_64.zip"]),
+            ]),
+        ]);
+        let c = client(&base, None);
+        let found = c.check_app_channel(windows, preview).unwrap();
+        assert_eq!(found.version, version("0.2.0-preview.1"));
+        assert_eq!(found.tag(), WINDOWS_PREVIEW);
+        assert!(matches!(
+            c.check_app(windows),
+            Err(UpdateError::NoRelease { .. })
+        ));
+        assert!(matches!(
+            c.check_app_channel(LINUX, preview),
+            Err(UpdateError::NoRelease { .. })
+        ));
+        assert_eq!(
+            c.check_app_channel(windows, preview).unwrap().tag(),
+            "v0.2.0-preview.10"
+        );
+        assert_eq!(
+            c.check_app_channel(windows, preview).unwrap().tag(),
+            "v0.2.0"
+        );
     }
 
     #[test]

@@ -88,12 +88,12 @@ fn strategy_controls_save_full_prefs_preserve_mode_and_restore_history() {
     .unwrap();
     settle(&mut app, "id:routing-strategy");
 
-    let fixed = "text:当前档位固定走代理，不为匹配规则解析域名";
+    let fixed = "text:固定代理 · 不解析域名匹配规则";
     settle(&mut app, fixed);
     app.press("label:域名策略：按需解析").unwrap();
     settle(
         &mut app,
-        "text:/草稿选用「按需解析」，匹配 IP 规则时可能解析域名，依赖 DNS 且不保证命中/",
+        "text:/草稿：按需解析，IP 匹配可能查询 DNS，未必命中/",
     );
     app.press("label:默认出口：直连").unwrap();
     common::wait_enabled(&mut app, "保存", true, "策略改动后应可保存");
@@ -121,8 +121,7 @@ fn strategy_controls_save_full_prefs_preserve_mode_and_restore_history() {
     );
 
     app.press("label:域名策略：未命中时解析").unwrap();
-    let selected =
-        "text:/草稿选用「未命中时解析」，匹配 IP 规则时可能解析域名，依赖 DNS 且不保证命中/";
+    let selected = "text:/草稿：未命中时解析，IP 匹配可能查询 DNS，未必命中/";
     settle(&mut app, selected);
     app.wait_for_within("设置未保存", Duration::from_secs(10))
         .unwrap();
@@ -199,12 +198,13 @@ fn rule_conditions_markers_quality_and_import_preview_stay_complete() {
         .unwrap();
     app.press("编辑规则…").unwrap();
     settle(&mut app, "id:rule-pattern");
-    app.wait_for_within("原有 4 项高级条件", Duration::from_secs(10))
+    app.wait_for_within("4 项高级条件", Duration::from_secs(10))
         .unwrap();
     app.clear("id:rule-pattern").unwrap();
     app.type_text("id:rule-pattern", "full:example.org")
         .unwrap();
-    app.press("id:settings-form-actions >> text:保存").unwrap();
+    app.press("id:settings-form-actions >> text:更新草稿")
+        .unwrap();
     app.wait_for_within("text:full:example.org", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:/来源端口 1000-2000/", Duration::from_secs(10))
@@ -224,11 +224,13 @@ fn rule_conditions_markers_quality_and_import_preview_stay_complete() {
         .unwrap();
     settle(&mut app, "text:新增");
     settle(&mut app, "id:routing-quality-issues");
+    app.press("查看问题").unwrap();
     app.wait_for_within(
         "text:/入站 tag 不存在于当前本地入站：ghost-in/",
         Duration::from_secs(10),
     )
     .unwrap();
+    app.press("id:settings-form-actions >> text:关闭").unwrap();
 
     app.press("label:启用规则 geoip:private").unwrap();
     app.wait_for_within("text:已修改", Duration::from_secs(10))
@@ -377,7 +379,7 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
     app.wait_for_gone("text:drop.test", Duration::from_secs(10))
         .unwrap();
 
-    app.press("禁用 DNS 缓存").unwrap();
+    app.press("label:DNS 缓存：禁用").unwrap();
     common::wait_enabled(&mut app, "保存", true, "DNS 改动后应可保存");
     app.press("保存").unwrap();
 
@@ -422,14 +424,14 @@ fn protocol_sniffing_guides_only_protocol_rule_and_reports_udp_conflict() {
     settle(&mut app, &format!("id:routing-sniffing >> {scope}"));
     let panel_details = "id:routing-sniffing >> text:/UDP 和普通 HTTP 代理请求不走嗅探/";
     assert!(!app.screen().matches(panel_details).unwrap());
-    app.press("id:routing-sniffing >> text:查看适用范围")
+    app.press("id:routing-sniffing >> label:查看适用范围")
         .unwrap();
     settle(&mut app, panel_details);
     settle(
         &mut app,
         "id:routing-sniffing >> text:/不记录载荷，不改写拨号目标（routeOnly: true）/",
     );
-    app.press("id:routing-sniffing >> text:收起适用范围")
+    app.press("id:routing-sniffing >> label:收起适用范围")
         .unwrap();
     app.wait_for_gone(panel_details, Duration::from_secs(10))
         .unwrap();
@@ -442,20 +444,24 @@ fn protocol_sniffing_guides_only_protocol_rule_and_reports_udp_conflict() {
     settle(&mut app, "text:/含上方同类目标，匹配任一值/");
     let comma_hint = "text:/关键词中的逗号会保留/";
     assert!(!app.screen().matches(comma_hint).unwrap());
-    app.press("格式说明").unwrap();
+    app.press("role:button[格式说明]").unwrap();
     settle(&mut app, comma_hint);
-    app.press("收起格式说明").unwrap();
+    app.press("role:button[收起格式说明]").unwrap();
     app.wait_for_gone(comma_hint, Duration::from_secs(10))
         .unwrap();
     app.press("label:协议条件：TLS").unwrap();
     settle(&mut app, "id:rule-sniffing-guide");
-    settle(&mut app, &format!("id:settings-form-card >> {scope}"));
+    settle(
+        &mut app,
+        "id:settings-form-card >> text:整个规则档 · 调试日志可能含域名",
+    );
     let exclusions = "id:settings-form-card >> text:/UDP 和普通 HTTP 代理请求不走嗅探/";
     assert!(!app.screen().matches(exclusions).unwrap());
-    app.press("id:settings-form-card >> text:查看嗅探详情")
+    app.press("id:settings-form-card >> label:查看嗅探详情")
         .unwrap();
+    settle(&mut app, &format!("id:settings-form-card >> {scope}"));
     settle(&mut app, exclusions);
-    app.press("id:settings-form-card >> text:收起嗅探详情")
+    app.press("id:settings-form-card >> label:收起嗅探详情")
         .unwrap();
     app.wait_for_gone(exclusions, Duration::from_secs(10))
         .unwrap();
@@ -580,7 +586,8 @@ fn fixed_outlet_picker_distinguishes_names_and_clears_on_non_proxy() {
     settle(&mut app, "id:rule-fixed-node-search");
     app.press("text:香港").unwrap();
     settle(&mut app, "id:rule-fixed-node >> text:香港");
-    app.press("id:settings-form-actions >> text:保存").unwrap();
+    app.press("id:settings-form-actions >> text:更新草稿")
+        .unwrap();
     app.wait_for_within("text:固定出口：香港", Duration::from_secs(10))
         .unwrap();
 
@@ -591,7 +598,8 @@ fn fixed_outlet_picker_distinguishes_names_and_clears_on_non_proxy() {
     app.press("label:规则动作：直连").unwrap();
     app.wait_for_gone("id:rule-fixed-node-row", Duration::from_secs(10))
         .unwrap();
-    app.press("id:settings-form-actions >> text:保存").unwrap();
+    app.press("id:settings-form-actions >> text:更新草稿")
+        .unwrap();
     app.wait_for_within("text:full:fixed.example", Duration::from_secs(10))
         .unwrap();
     assert_eq!(app.screen().count("id:routing-rule-outlet").unwrap(), 0);
@@ -753,15 +761,15 @@ fn sniffing_can_be_preconfigured_in_global_mode_with_rules_only_note() {
     ))
     .unwrap();
     settle(&mut app, "id:routing-sniffing");
-    let timing = "text:当前为全局代理档，分流规则保存后切回规则档才生效。";
+    let timing = "text:全局代理 · 切回规则档生效";
     let inactive = "id:routing-sniffing >> text:当前档位不启用嗅探";
     settle(&mut app, timing);
     settle(&mut app, inactive);
-    app.press("查看适用范围").unwrap();
+    app.press("role:button[查看适用范围]").unwrap();
     settle(&mut app, "id:routing-sniffing >> text:/routeOnly: true/");
     settle(&mut app, timing);
     settle(&mut app, inactive);
-    app.press("收起适用范围").unwrap();
+    app.press("role:button[收起适用范围]").unwrap();
     app.press("label:协议嗅探").unwrap();
     settle(&mut app, timing);
     settle(&mut app, inactive);
@@ -840,7 +848,8 @@ fn fixed_outlet_survives_temporary_non_proxy_action_before_submit() {
     settle(&mut app, "id:rule-pattern");
     app.press("id:rule-fixed-node-follow").unwrap();
     settle(&mut app, "id:rule-fixed-node >> text:跟随当前节点");
-    app.press("id:settings-form-actions >> text:保存").unwrap();
+    app.press("id:settings-form-actions >> text:更新草稿")
+        .unwrap();
     app.wait_for_gone("text:固定出口：东京", Duration::from_secs(10))
         .unwrap();
     common::wait_enabled(&mut app, "保存", true, "显式跟随改动后应可保存");

@@ -248,9 +248,9 @@ fn expanding_ports_keeps_switch_and_section_anchor() {
 
 const LONG_NODE: &str = "香港 · Hong Kong 01 · REALITY · 长名称节点用于验证中英文混排与截断";
 
-fn ipv4_probe() -> common::BackendGuard {
+fn ipv4_probe(tunnel: bool) -> common::BackendGuard {
     use xrz_core::connectivity as c;
-    xrz_app::probes::set_backend(std::sync::Arc::new(|_, _, _, _, events| {
+    xrz_app::probes::set_backend(std::sync::Arc::new(move |_, _, _, _, events| {
         let _ = events.send(c::LayerEvent::Dns(c::DnsOutcome {
             duration: Duration::from_millis(1),
             ipv4: c::DnsFamily::Resolved(vec!["127.0.0.1".parse().expect("ipv4")]),
@@ -262,7 +262,9 @@ fn ipv4_probe() -> common::BackendGuard {
             tcp: c::TcpOutcome::Connected {
                 rtt: Duration::from_millis(134),
             },
-            tunnel: None,
+            tunnel: tunnel.then_some(c::TunnelOutcome::Connected {
+                rtt: Duration::from_millis(221),
+            }),
             tunnel_probes_exit: false,
         }));
     }));
@@ -302,6 +304,44 @@ fn assert_visible(app: &Headless, ids: &[&str]) {
 }
 
 #[test]
+fn running_ipv4_receipt_keeps_switch_and_ports_visible() {
+    let guard = common::EnvGuard::acquire();
+    let Some(kernel) = common::kernel_bin() else {
+        eprintln!("SKIP: 缺少内核，跳过运行态回执布局");
+        return;
+    };
+    guard.set_kernel(&kernel);
+    let (dir, _) = common::preset_data_dir("stage-running-fit", &[LONG_NODE]);
+    let _backend = ipv4_probe(true);
+    let mut config = EngineConfig::new(Root::of::<xrz_app::App>());
+    config.environment.os = nsh_core::platform::Os::Windows;
+    config.environment.pixel_ratio = 1.5;
+    let mut app = Headless::start(config).unwrap();
+    let wait = Duration::from_secs(15);
+    app.wait_for_within("已停止", wait).unwrap();
+    app.press("role:switch[本地内核]").unwrap();
+    app.wait_for_within("运行中", wait).unwrap();
+    app.press("运行检测").unwrap();
+    app.wait_for_within("全链路可用", wait).unwrap();
+    let _ = app.settle();
+    assert!(scroll_fits(&app));
+    assert_visible(
+        &app,
+        &[
+            "console-bigswitch",
+            "probe-target",
+            "probe-dns",
+            "probe-tcp",
+            "console-section-stats-head",
+        ],
+    );
+    app.press("role:switch[本地内核]").unwrap();
+    app.wait_for_within("已停止", wait).unwrap();
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn stopped_ipv4_probe_and_ports_adapt_to_default_and_compact_windows() {
     let _guard = common::EnvGuard::acquire();
     let wait = Duration::from_secs(10);
@@ -315,7 +355,7 @@ fn stopped_ipv4_probe_and_ports_adapt_to_default_and_compact_windows() {
         settings.socks_port = 10808;
         settings.http_port = 10809;
         store.save_settings(&settings).unwrap();
-        let _backend = ipv4_probe();
+        let _backend = ipv4_probe(false);
         let mut config = EngineConfig::new(Root::of::<xrz_app::App>());
         config.environment.pixel_ratio = ratio;
         let mut app = Headless::start(config).unwrap();

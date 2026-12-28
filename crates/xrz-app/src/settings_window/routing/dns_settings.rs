@@ -10,7 +10,7 @@ use crate::settings_window::shared::{
 };
 use crate::ui::{
     Toasts, Typography, compact_button, default_button, destructive_color, mono_family,
-    preference_switch, primary_button_dynamic,
+    primary_button_dynamic,
 };
 
 pub(super) const DNS_PRESETS: [(&str, &str); 4] = [
@@ -47,49 +47,34 @@ pub(super) fn preset_row(dns: Signal<DnsPrefs>, toasts: Toasts) -> impl IntoElem
         })
         .collect::<Vec<_>>();
     setting_row(
-        "DNS 预设",
+        "追加到草稿",
         view()
             .flex_row()
             .flex_wrap()
             .items_center()
             .gap_2()
             .children(buttons),
-        "添加到草稿末尾，不替换现有服务器，也不会立即发起查询；保存并重启内核后生效。",
+        "不发起查询",
     )
 }
 
 pub(super) fn cache_row(dns: Signal<DnsPrefs>) -> impl IntoElement {
-    let toggle = view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(preference_switch(
-            "禁用 DNS 缓存",
-            move || dns.with(|prefs| prefs.disable_cache),
-            || true,
-            move |enabled| {
-                dns.update(|prefs| prefs.disable_cache = enabled);
-            },
-        ))
-        .child(
-            text(move || {
-                if dns.with(|prefs| prefs.disable_cache) {
-                    "已禁用"
-                } else {
-                    "按内核默认"
-                }
-            })
-            .text_xs()
-            .text_color(move || theme().muted_foreground),
-        );
+    let empty = move || dns.with(|prefs| prefs.servers.is_empty() && prefs.hosts.is_empty());
+    let toggle = crate::ui::segmented_choice(
+        "DNS 缓存",
+        [(false, "内核默认", "内核默认"), (true, "禁用", "禁用")],
+        move || dns.with(|prefs| prefs.disable_cache),
+        || true,
+        move |disabled| dns.update(|prefs| prefs.disable_cache = disabled),
+    );
     setting_row_dynamic_hint(
         "DNS 缓存",
         toggle,
         text(move || {
-            if dns.with(|prefs| prefs.servers.is_empty() && prefs.hosts.is_empty()) {
-                "禁用缓存不是清空运行中缓存；没有服务器和 Hosts 时不写入 dns 块。".to_owned()
+            if empty() {
+                "系统解析 · 缓存设置不生效"
             } else {
-                "禁用缓存不是清空运行中缓存，保存并重启内核后生效。".to_owned()
+                "不清空当前缓存"
             }
         })
         .ui_hint()
@@ -123,9 +108,19 @@ pub(super) fn hosts_section(dns: Signal<DnsPrefs>, open_host: EditHost) -> impl 
                                 .ui_section()
                                 .text_color(|| theme().foreground),
                         )
-                        .child(crate::ui::meta_text(
-                            "仅把列出的域名固定到 IP，其他域名仍按上游 DNS 解析；Hosts 命中不等于访问了上游。",
-                        )),
+                        .child(
+                            text(move || {
+                                dns.with(|prefs| {
+                                    match (prefs.hosts.is_empty(), prefs.servers.is_empty()) {
+                                        (true, _) => "域名映射到 IP",
+                                        (false, true) => "仅静态映射 · 无上游",
+                                        (false, false) => "优先匹配 · 未命中再查上游",
+                                    }
+                                })
+                            })
+                            .ui_hint()
+                            .text_color(|| theme().muted_foreground),
+                        ),
                 )
                 .child(default_button("添加 Hosts", || true, add_host)),
         )
@@ -309,7 +304,7 @@ pub(super) fn host_dialog(dialog: HostDialog, submit: Rc<dyn Fn()>) -> impl Into
             .flex_col()
             .gap_3()
             .child(
-                text("静态 Hosts 只把列出的域名固定到指定 IP，值只接受 IP 地址；多个 IP 可用逗号、分号或换行分隔。不会发起查询，也不代表其他域名能解析。")
+                text("仅本地映射 · 多个 IP 用逗号、分号或换行分隔")
                     .text_xs()
                     .text_color(move || theme().muted_foreground),
             )

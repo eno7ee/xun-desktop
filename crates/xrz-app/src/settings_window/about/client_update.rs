@@ -5,9 +5,11 @@ use nsh_core::prelude::*;
 use tokio::sync::oneshot;
 use xrz_core::update::{Platform, Version};
 
+use crate::data::DataStore;
 use crate::session::{KernelSession, Phase};
 use crate::ui::{Toasts, default_button, default_button_dynamic, destructive_color, success_color};
-use crate::update::{APP_REPO, Client, DEFAULT_API_BASE, UpdateError};
+use crate::update::{APP_REPO, AppRelease, Client, DEFAULT_API_BASE, UpdateError};
+use xrz_model::settings::UpdateChannel;
 
 const RELEASE_TAG_BASE_URL: &str = "https://github.com/eno7ee/xun-desktop/releases/tag";
 
@@ -17,8 +19,9 @@ enum State {
     Idle,
     Checking,
     UpToDate,
+    Empty(UpdateChannel),
     Available {
-        latest: Version,
+        latest: AppRelease,
     },
     Failed {
         message: String,
@@ -30,16 +33,59 @@ pub(super) fn section(session: &KernelSession) -> View {
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
     let check_session = session.clone();
     let action_toasts = toasts.clone();
+    let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
+    let channel = {
+        let store = data.clone();
+        computed(move || store.settings().update_channel)
+    };
     super::super::shared::setting_group(
         "应用更新",
         "",
         vec![
-            panel(
-                state,
-                move || start_check(&check_session, state),
-                move |latest| open_release_page(latest.clone(), action_toasts.clone()),
-            )
-            .into_element(),
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    nsh_base::radio_group().flex_row().gap_2().children(
+                        [
+                            (UpdateChannel::Stable, "稳定版"),
+                            (UpdateChannel::Preview, "预览版"),
+                        ]
+                        .map(|(value, label)| {
+                            let data = data.clone();
+                            let toasts = toasts.clone();
+                            crate::ui::radio_chip(
+                                label,
+                                "更新渠道",
+                                move || action_enabled(&state.get()),
+                                move || channel.get() == value,
+                                move || {
+                                    if channel.get() == value
+                                        || !action_enabled(&state.get_untracked())
+                                    {
+                                        return;
+                                    }
+                                    match data.set_update_channel(value) {
+                                        Ok(()) => state.set(State::Idle),
+                                        Err(message) => toasts.failure("渠道未保存", message),
+                                    }
+                                },
+                            )
+                        }),
+                    ),
+                )
+                .child(
+                    panel(
+                        state,
+                        move || start_check(&check_session, state, channel.get()),
+                        move |latest| open_release_page(latest.clone(), action_toasts.clone()),
+                    )
+                    .flex_1()
+                    .min_w(px(180.0)),
+                )
+                .into_element(),
         ],
     )
 }
@@ -47,13 +93,13 @@ pub(super) fn section(session: &KernelSession) -> View {
 fn panel(
     state: Signal<State>,
     check: impl Fn() + Clone + 'static,
-    open_release: impl Fn(&Version) + 'static,
+    open_release: impl Fn(&AppRelease) + 'static,
 ) -> View {
     let main_check = check.clone();
     let on_press = move || match state.get_untracked() {
         State::Available { latest } => open_release(&latest),
         State::Checking => {}
-        State::Idle | State::UpToDate | State::Failed { .. } => main_check(),
+        State::Idle | State::Empty(_) | State::UpToDate | State::Failed { .. } => main_check(),
     };
     view()
         .flex_row()
@@ -62,7 +108,7 @@ fn panel(
         .justify_between()
         .gap_3()
         .test_id("about-client-update-card")
-        .child(view().flex_1().min_w(px(180.0)).child(status_line(state)))
+        .child(view().flex_1().min_w_0().child(status_line(state)))
         .child(
             view()
                 .flex_row()
@@ -94,8 +140,23 @@ fn status_line(state: Signal<State>) -> AnyElement {
             .test_id("about-client-update-status")
             .text_color(success_color)
             .into_element(),
+        State::Empty(channel) => text(match channel {
+            UpdateChannel::Stable => "当前平台暂无稳定版 · 可切换预览版查看",
+            UpdateChannel::Preview => "当前平台暂无可用版本",
+        })
+        .text_sm()
+        .test_id("about-client-update-status")
+        .text_color(|| theme().muted_foreground)
+        .into_element(),
         State::Available { latest } => {
-            text(format!("发现新版本 v{latest}，请前往发布页手动下载安装"))
+            let notice = if latest.legacy_windows {
+                "未签名预览"
+            } else if latest.version.is_prerelease() {
+                "预览 · 签名未核验"
+            } else {
+                "签名未核验"
+            };
+            text(format!("v{} · {notice}", latest.version))
                 .text_sm()
                 .test_id("about-client-update-status")
                 .text_color(|| theme().foreground)
@@ -113,7 +174,7 @@ fn action_label(state: &State) -> &'static str {
     match state {
         State::Idle => "检查应用更新",
         State::Checking => "检查中…",
-        State::UpToDate => "重新检查",
+        State::UpToDate | State::Empty(_) => "重新检查",
         State::Available { .. } => "打开发布页",
         State::Failed { .. } => "重试",
     }
@@ -130,29 +191,57 @@ fn proxy_endpoint(phase: &Phase, http_port: Option<u16>) -> Option<String> {
         .map(|port| format!("127.0.0.1:{port}"))
 }
 
-fn current_version() -> Version {
-    Version::parse(env!("CARGO_PKG_VERSION")).expect("应用版本号")
+pub(super) fn current_version() -> Version {
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../nsh.json")).expect("应用清单");
+    installed_version(
+        Platform::host(),
+        env!("CARGO_PKG_VERSION"),
+        manifest["build"].as_u64(),
+    )
 }
 
-fn apply_check(current: Version, result: Result<Version, String>) -> State {
+fn installed_version(platform: Option<Platform>, version: &str, build: Option<u64>) -> Version {
+    use xrz_core::update::{Arch, Os};
+    let legacy = matches!(
+        platform,
+        Some(Platform {
+            os: Os::Windows,
+            arch: Arch::X86_64
+        })
+    ) && version == "0.2.0"
+        && build == Some(5);
+    Version::parse(if legacy { "0.2.0-preview.1" } else { version }).expect("应用版本号")
+}
+
+type CheckResult = Result<Option<AppRelease>, String>;
+
+fn apply_check(current: Version, result: CheckResult, channel: UpdateChannel) -> State {
     match result {
-        Ok(latest) if latest > current => State::Available { latest },
-        Ok(_) => State::UpToDate,
+        Ok(Some(latest)) if latest.version > current => State::Available { latest },
+        Ok(Some(_)) => State::UpToDate,
+        Ok(None) => State::Empty(channel),
         Err(message) => State::Failed { message },
     }
 }
 
-fn check_latest(platform: Option<Platform>, endpoint: Option<String>) -> Result<Version, String> {
+fn check_latest(
+    platform: Option<Platform>,
+    endpoint: Option<String>,
+    channel: UpdateChannel,
+) -> CheckResult {
     let platform = platform.ok_or_else(|| "暂不支持检查当前平台的应用更新".to_owned())?;
     let client = Client::with_endpoint(APP_REPO, DEFAULT_API_BASE, None, endpoint.as_deref());
-    client
-        .check_app(platform)
-        .map_err(|error| describe_error(&error))
+    match client.check_app_channel(platform, channel) {
+        Ok(app) => Ok(Some(app)),
+        Err(UpdateError::NoRelease { .. }) => Ok(None),
+        Err(error) => Err(describe_error(&error)),
+    }
 }
 
 fn describe_error(error: &UpdateError) -> String {
     match error {
-        UpdateError::NoRelease { .. } => "未找到适用于当前平台的正式安装包".to_owned(),
+        UpdateError::NoRelease { .. } => "当前平台暂无可用版本".to_owned(),
         UpdateError::Network { .. } => "无法连接发布源，请检查网络后重试".to_owned(),
         UpdateError::Http { .. } => "发布源暂时不可用，请稍后重试".to_owned(),
         UpdateError::Unauthorized { .. } => "发布源暂时拒绝访问，请稍后重试".to_owned(),
@@ -174,19 +263,20 @@ fn describe_error(error: &UpdateError) -> String {
 fn spawn_check(
     platform: Option<Platform>,
     endpoint: Option<String>,
-) -> Result<oneshot::Receiver<Result<Version, String>>, String> {
+    channel: UpdateChannel,
+) -> Result<oneshot::Receiver<CheckResult>, String> {
     let (sender, receiver) = oneshot::channel();
     thread::Builder::new()
         .name("client-update-check".into())
         .spawn(move || {
-            let result = check_latest(platform, endpoint);
+            let result = check_latest(platform, endpoint, channel);
             let _ = sender.send(result);
         })
         .map_err(|error| crate::io_copy::thread_spawn("应用更新检查", &error))?;
     Ok(receiver)
 }
 
-fn start_check(session: &KernelSession, state: Signal<State>) {
+fn start_check(session: &KernelSession, state: Signal<State>, channel: UpdateChannel) {
     if !action_enabled(&state.get_untracked()) {
         return;
     }
@@ -195,6 +285,7 @@ fn start_check(session: &KernelSession, state: Signal<State>) {
     let receiver = match spawn_check(
         Platform::host(),
         proxy_endpoint(&phase, session.http_port()),
+        channel,
     ) {
         Ok(receiver) => receiver,
         Err(message) => {
@@ -206,7 +297,7 @@ fn start_check(session: &KernelSession, state: Signal<State>) {
     Owner::detached().run(|| {
         spawn(async move {
             let next = match receiver.await {
-                Ok(result) => apply_check(current, result),
+                Ok(result) => apply_check(current, result, channel),
                 Err(_) => State::Failed {
                     message: "检查未能完成，请稍后重试".to_owned(),
                 },
@@ -216,11 +307,11 @@ fn start_check(session: &KernelSession, state: Signal<State>) {
     });
 }
 
-fn release_url(version: &Version) -> String {
-    format!("{RELEASE_TAG_BASE_URL}/v{version}")
+fn release_url(release: &AppRelease) -> String {
+    format!("{RELEASE_TAG_BASE_URL}/{}", release.tag())
 }
 
-fn open_release_page(version: Version, toasts: Toasts) {
+fn open_release_page(version: AppRelease, toasts: Toasts) {
     let url = release_url(&version);
     spawn(async move {
         if !open_url(url).await {
@@ -242,26 +333,73 @@ mod tests {
         Version::parse(text).expect("version")
     }
 
+    fn release(text: &str) -> AppRelease {
+        AppRelease {
+            version: version(text),
+            legacy_windows: false,
+        }
+    }
+
+    #[test]
+    fn preview_build_and_stable_with_the_same_version_are_distinct() {
+        use xrz_core::update::{Arch, Os};
+        let windows = Some(Platform {
+            os: Os::Windows,
+            arch: Arch::X86_64,
+        });
+        let current = installed_version(windows, "0.2.0", Some(5));
+        assert_eq!(current, version("0.2.0-preview.1"));
+        assert_eq!(
+            installed_version(windows, "0.2.0", Some(6)),
+            version("0.2.0")
+        );
+        assert_eq!(installed_version(None, "0.2.0", Some(5)), version("0.2.0"));
+        let stable = UpdateChannel::Stable;
+        assert_eq!(
+            apply_check(current.clone(), Ok(None), stable),
+            State::Empty(stable)
+        );
+        assert_eq!(
+            apply_check(current, Ok(Some(release("0.2.0"))), stable),
+            State::Available {
+                latest: release("0.2.0")
+            }
+        );
+    }
+
     #[test]
     fn check_outcomes_compare_versions_without_treating_older_release_as_update() {
         assert_eq!(
-            apply_check(version("0.1.3"), Ok(version("0.2.0"))),
+            apply_check(
+                version("0.1.3"),
+                Ok(Some(release("0.2.0"))),
+                UpdateChannel::Stable
+            ),
             State::Available {
-                latest: version("0.2.0"),
+                latest: release("0.2.0"),
             }
         );
         assert_eq!(
-            apply_check(version("0.1.3"), Ok(version("0.1.3"))),
+            apply_check(
+                version("0.1.3"),
+                Ok(Some(release("0.1.3"))),
+                UpdateChannel::Stable
+            ),
             State::UpToDate
         );
         assert_eq!(
-            apply_check(version("0.2.0"), Ok(version("0.1.3"))),
+            apply_check(
+                version("0.2.0"),
+                Ok(Some(release("0.1.3"))),
+                UpdateChannel::Preview
+            ),
             State::UpToDate
         );
         assert_eq!(
             apply_check(
                 version("0.1.3"),
-                Err("无法连接发布源，请检查网络后重试".to_owned())
+                Err("无法连接发布源，请检查网络后重试".to_owned()),
+                UpdateChannel::Stable
             ),
             State::Failed {
                 message: "无法连接发布源，请检查网络后重试".to_owned(),
@@ -355,7 +493,7 @@ mod tests {
         assert!(action_enabled(&State::Idle));
         assert!(action_enabled(&State::UpToDate));
         assert!(action_enabled(&State::Available {
-            latest: version("0.2.0"),
+            latest: release("0.2.0"),
         }));
         assert!(action_enabled(&State::Failed {
             message: "无法连接发布源，请检查网络后重试".to_owned(),
@@ -366,14 +504,15 @@ mod tests {
     #[test]
     fn release_url_targets_the_validated_tag_in_the_fixed_repository() {
         assert_eq!(
-            release_url(&version("0.2.0")),
+            release_url(&release("0.2.0")),
             "https://github.com/eno7ee/xun-desktop/releases/tag/v0.2.0"
         );
     }
 
     #[test]
     fn platform_mismatch_does_not_promise_a_future_package() {
-        let unsupported = check_latest(None, None).expect_err("unsupported platform");
+        let unsupported =
+            check_latest(None, None, UpdateChannel::Stable).expect_err("unsupported platform");
         assert!(!unsupported.contains("稍后"), "{unsupported}");
         assert!(unsupported.contains("当前平台"), "{unsupported}");
         let missing = describe_error(&UpdateError::NoRelease {
@@ -395,12 +534,12 @@ mod tests {
                 move || {
                     checks.update(|count| *count += 1);
                     state.set(State::Available {
-                        latest: version("0.2.0"),
+                        latest: release("0.2.0"),
                     });
                 },
                 move |latest| {
                     opens.update(|count| *count += 1);
-                    opened_version.set(latest.to_string());
+                    opened_version.set(latest.version.to_string());
                 },
             ))
             .child(text(move || {
@@ -421,10 +560,7 @@ mod tests {
         assert!(!app.screen().matches("text:/未检查/")?);
         assert!(!app.screen().matches("role:button[重新检查]")?);
         app.press("role:button[检查应用更新]")?;
-        app.wait_for_within(
-            "发现新版本 v0.2.0，请前往发布页手动下载安装",
-            Duration::from_secs(10),
-        )?;
+        app.wait_for_within("v0.2.0 · 签名未核验", Duration::from_secs(10))?;
         app.wait_for_within("role:button[打开发布页]", Duration::from_secs(10))?;
         app.wait_for_within("role:button[重新检查]", Duration::from_secs(10))?;
         app.press("role:button[打开发布页]")?;
@@ -453,7 +589,7 @@ mod tests {
     #[component]
     fn AvailableFixture() -> impl IntoElement {
         let state = signal(State::Available {
-            latest: version("0.2.0"),
+            latest: release("0.2.0"),
         });
         let checks = signal(0_u32);
         view()
@@ -522,7 +658,7 @@ mod tests {
             .child(default_button_dynamic(
                 || "打开发布页",
                 || true,
-                move || open_release_page(version("0.2.0"), action_toasts.clone()),
+                move || open_release_page(release("0.2.0"), action_toasts.clone()),
             ))
             .child(toasts.mount())
     }
@@ -546,6 +682,7 @@ mod tests {
     #[component]
     fn SectionFixture() -> impl IntoElement {
         let session = KernelSession::start();
+        provide_context(DataStore::open());
         provide_context(Toasts::new());
         section(&session)
     }

@@ -1,10 +1,11 @@
 mod report;
+mod snapshot;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use nsh_base::{alert_dialog, menu, menu_item, theme};
+use nsh_base::{alert_dialog, theme};
 use nsh_core::prelude::*;
 use xrz_core::logs::STDERR_PREFIX;
 use xrz_model::LogLevel;
@@ -15,12 +16,11 @@ use crate::events::{EventKind, Events, SessionEvent};
 use crate::session::KernelSession;
 use crate::switch::SwitchFlow;
 
-use super::shared::{setting_group, setting_row};
+use super::shared::setting_group;
 use crate::ui::accent::accent_primary;
 use crate::ui::{
-    IconName, Toasts, Typography, copy_with_toast, default_button, destructive_color, empty_state,
-    footer_meta, hairline, menu_item_surface, menu_popup, mono_family, quiet_button, radio_chip,
-    static_button, success_color, warning_color,
+    IconName, Toasts, Typography, copy_with_toast, destructive_color, empty_state, footer_meta,
+    mono_family, quiet_button, radio_chip, static_button, success_color, warning_color,
 };
 
 const LOG_CHOICES: [(LogLevel, &str); 4] = [
@@ -65,8 +65,18 @@ fn probe_mode_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
     row
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Overview,
+    Events,
+    Logs,
+    Preferences,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct DiagnosticsDraft {
+    tab: Signal<Tab>,
+    failures_only: Signal<bool>,
     query: Signal<String>,
     level: Signal<LevelFilter>,
     log_level: Signal<LogLevel>,
@@ -77,6 +87,8 @@ impl DiagnosticsDraft {
     pub(super) fn new() -> Self {
         let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
         Self {
+            tab: signal(Tab::Overview),
+            failures_only: signal(false),
             query: signal(String::new()),
             level: signal(LevelFilter::All),
             log_level: signal(untracked(|| data.settings()).log_level),
@@ -86,6 +98,10 @@ impl DiagnosticsDraft {
 
     pub(super) fn log_level_changed(&self, settings: &xrz_model::Settings) -> bool {
         log_level_draft_changed(self.log_level.get(), settings.log_level)
+    }
+
+    pub(super) fn open(self, logs: bool) {
+        self.tab.set(if logs { Tab::Logs } else { Tab::Overview });
     }
 }
 
@@ -101,6 +117,8 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
     let events = use_context::<Events>().expect("Events context 由 App 提供");
 
     let DiagnosticsDraft {
+        tab,
+        failures_only,
         query,
         level,
         log_level,
@@ -142,7 +160,85 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
         }
     };
 
-    let state = LogsState::from_session(session.clone(), query, level);
+    let logs = LogsState::from_session(session.clone(), query, level);
+    let filtered = logs.filtered;
+    let source = snapshot::Sources::new(computed(move || filtered.with(|lines| lines.retained)));
+    let preview = report::Preview::new();
+    let tabs = nsh_base::radio_group()
+        .flex_row()
+        .flex_wrap()
+        .gap_1()
+        .children(
+            [
+                (Tab::Overview, "概览"),
+                (Tab::Events, "事件"),
+                (Tab::Logs, "日志"),
+                (Tab::Preferences, "偏好"),
+            ]
+            .map(|(value, label)| crate::ui::section_tab("诊断视图", label, tab, value)),
+        );
+    let dirty = computed(level_dirty);
+    view()
+        .flex_1()
+        .min_h_0()
+        .flex_col()
+        .gap_3()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .justify_between()
+                .gap_2()
+                .child(tabs)
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(toasts.record_entry())
+                        .child(report::actions(source.clone(), toasts.clone(), preview)),
+                ),
+        )
+        .child(preview.dialog(toasts.clone()))
+        .child(dynamic(move || match tab.get() {
+            Tab::Overview => report::overview(source.clone(), tab).into_element(),
+            Tab::Events => events_section(events, failures_only).into_element(),
+            Tab::Logs => log_view(
+                session.clone(),
+                toasts.clone(),
+                logs.clone(),
+                source.clone(),
+                preview,
+            )
+            .into_element(),
+            Tab::Preferences => preferences(data.clone(), toasts.clone(), log_level).into_element(),
+        }))
+        .child(when(
+            move || tab.get() == Tab::Preferences || dirty.get() || level_error.get().is_some(),
+            move || {
+                super::shared::save_bar(
+                    || true,
+                    label.clone(),
+                    save.clone(),
+                    super::shared::SaveError::AboveActions(level_error),
+                    move || dirty.get(),
+                    ("记录级别", move |data: &DataStore| {
+                        log_level.set(data.settings().log_level)
+                    }),
+                )
+            },
+        ))
+}
+
+fn log_view(
+    session: KernelSession,
+    toasts: Toasts,
+    state: LogsState,
+    source: snapshot::Sources,
+    preview: report::Preview,
+) -> impl IntoElement {
     let filtered = state.filtered;
 
     let copy = {
@@ -186,14 +282,30 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
         }
     };
 
+    logs_card(state, copy, clear, move || preview.show(&source, &toasts))
+}
+
+fn preferences(data: DataStore, toasts: Toasts, log_level: Signal<LogLevel>) -> impl IntoElement {
     let detail_data = data.clone();
     super::shared::section_scroll(vec![
-        logs_card(state, events, copy, clear).into_element(),
         setting_group(
-            "诊断设置",
-            "记录级别在内核重启后生效",
+            "日志与探测",
+            "记录级别 · 重启内核生效",
             vec![
-                setting_row("记录级别", log_level_choices(log_level), "").into_element(),
+                super::shared::setting_row_dynamic_hint(
+                    "记录级别",
+                    log_level_choices(log_level),
+                    when(
+                        move || log_level.get() == LogLevel::Debug,
+                        || {
+                            text("调试日志可能含域名")
+                                .ui_hint()
+                                .text_color(warning_color)
+                        },
+                    )
+                    .into_element(),
+                )
+                .into_element(),
                 crate::ui::hairline().into_element(),
                 super::shared::setting_row_dynamic_hint(
                     "探测档位",
@@ -204,30 +316,10 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
                         .into_element(),
                 )
                 .into_element(),
-                crate::ui::hairline().into_element(),
-                setting_row(
-                    "错误记录",
-                    default_button("打开错误记录…", || true, {
-                        let toasts = toasts.clone();
-                        move || toasts.open_records()
-                    }),
-                    "本次运行的错误和未显示的通知",
-                )
-                .into_element(),
             ],
         )
         .into_element(),
     ])
-    .child(super::shared::save_bar(
-        || true,
-        label,
-        save,
-        super::shared::SaveError::AboveActions(level_error),
-        level_dirty,
-        ("记录级别", move |data: &DataStore| {
-            log_level.set(data.settings().log_level)
-        }),
-    ))
 }
 
 #[derive(Clone)]
@@ -380,6 +472,11 @@ impl LogIndex {
 
     fn filter(&self, needle: &str, level: LevelFilter) -> FilteredLogs {
         let mut result = FilteredLogs {
+            retained: LogCounts {
+                lines: self.rows.len(),
+                dropped: self.dropped,
+                ..Default::default()
+            },
             lines: self.lines.clone(),
             dropped: self.dropped,
             indices: Vec::new(),
@@ -387,6 +484,11 @@ impl LogIndex {
             warns: 0,
         };
         for (index, row) in self.rows.iter().enumerate() {
+            match row.level {
+                LineLevel::Error => result.retained.errors += 1,
+                LineLevel::Warn => result.retained.warns += 1,
+                LineLevel::Info => {}
+            }
             if row.matches(needle, level) {
                 result.indices.push(index);
                 match row.level {
@@ -400,8 +502,17 @@ impl LogIndex {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct LogCounts {
+    lines: usize,
+    dropped: u64,
+    errors: usize,
+    warns: usize,
+}
+
 #[derive(PartialEq)]
 struct FilteredLogs {
+    retained: LogCounts,
     lines: Rc<Vec<String>>,
     dropped: u64,
     indices: Vec<usize>,
@@ -441,66 +552,88 @@ fn filtered_logs(
 
 fn logs_card(
     state: LogsState,
-    events: Events,
     copy: impl Fn() + 'static,
     clear: impl Fn() + 'static,
+    preview: impl Fn() + 'static,
 ) -> impl IntoElement {
     super::shared::group_surface()
         .flex_col()
-        .child(logs_header(state.clone(), copy, clear))
-        .child(events_section(events))
+        .flex_1()
+        .min_h_0()
+        .child(logs_header(state.clone(), copy, clear, preview))
         .child(dropped_banner(state.clone()))
         .child(
             view()
-                .h(|| px((window().height.0 * 0.30).max(180.0)))
+                .test_id("diagnostics-log-body")
+                .flex_1()
+                .min_h_0()
                 .child(logs_body(state.clone())),
         )
         .child(logs_footer(state))
 }
 
-fn events_section(events: Events) -> impl IntoElement {
-    dynamic(move || {
-        let all = events.list().get();
-        if all.is_empty() {
-            return view().into_element();
-        }
-        view()
-            .flex_col()
-            .flex_shrink_0()
-            .child(hairline())
-            .child(
-                view()
-                    .px(px(crate::ui::CONTENT_INSET))
-                    .pt_2()
+fn events_section(events: Events, failures_only: Signal<bool>) -> impl IntoElement {
+    let list = events.list();
+    let filter = crate::ui::segmented_choice(
+        "事件筛选",
+        [(false, "全部", "全部"), (true, "仅异常", "仅异常")],
+        move || failures_only.get(),
+        || true,
+        move |only| failures_only.set(only),
+    );
+    view()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap_2()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(crate::ui::micro_label_zh("本次会话"))
+                .child(filter),
+        )
+        .child(super::shared::section_scroll(vec![
+            dynamic(move || {
+                let failures = failures_only.get();
+                let rows = list.with(|items| {
+                    items
+                        .iter()
+                        .rev()
+                        .filter(|e| !failures || e.kind == EventKind::Failure)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                });
+                if rows.is_empty() {
+                    return empty_state(
+                        Some(IconName::Logs),
+                        if failures {
+                            "暂无异常事件"
+                        } else {
+                            "暂无会话事件"
+                        },
+                        "",
+                        view().into_element(),
+                    )
+                    .into_element();
+                }
+                super::shared::group_surface()
                     .flex_col()
-                    .gap_1()
-                    .child(
-                        text("本次会话")
-                            .text_xs()
-                            .text_color(move || theme().muted_foreground),
-                    ),
-            )
-            .child(
-                scroll().flex_shrink_0().max_h(px(180.0)).child(
-                    view()
-                        .px(px(crate::ui::CONTENT_INSET))
-                        .pt_1()
-                        .flex_col()
-                        .gap_1()
-                        .children(all.iter().rev().cloned().map(event_row)),
-                ),
-            )
-            .child(view().h(px(8.0)))
-            .child(hairline())
-            .into_element()
-    })
+                    .p(px(crate::ui::CONTENT_INSET))
+                    .gap_2()
+                    .children(rows.into_iter().map(event_row))
+                    .into_element()
+            })
+            .into_element(),
+        ]))
 }
 
 fn event_row(event: SessionEvent) -> impl IntoElement {
-    let tint = match event.kind {
-        EventKind::Info => theme().muted_foreground,
-        EventKind::Success => success_color(),
-        EventKind::Failure => destructive_color(),
+    let (glyph, tint) = match event.kind {
+        EventKind::Info => (IconName::Info, theme().muted_foreground),
+        EventKind::Success => (IconName::Check, success_color()),
+        EventKind::Failure => (IconName::Clear, destructive_color()),
     };
     view()
         .flex_row()
@@ -514,6 +647,7 @@ fn event_row(event: SessionEvent) -> impl IntoElement {
                 .flex_shrink_0()
                 .text_color(move || theme().muted_foreground),
         )
+        .child(crate::ui::icon(glyph, 14.0, tint))
         .child(
             text(event.kind.word())
                 .text_xs()
@@ -532,6 +666,7 @@ fn logs_header(
     state: LogsState,
     copy: impl Fn() + 'static,
     clear: impl Fn() + 'static,
+    preview: impl Fn() + 'static,
 ) -> impl IntoElement {
     view()
         .flex_row()
@@ -543,44 +678,64 @@ fn logs_header(
         .flex_shrink_0()
         .child(search_input(state.query))
         .child(level_chips(state.level))
-        .child(logs_actions_menu(copy, clear, move || {
+        .child(logs_actions(copy, clear, preview, move || {
             !state.query.get().trim().is_empty() || state.level.get() != LevelFilter::All
         }))
 }
 
-fn logs_actions_menu(
+fn logs_actions(
     copy: impl Fn() + 'static,
     clear: impl Fn() + 'static,
+    preview: impl Fn() + 'static,
     filtered: impl Fn() -> bool + 'static,
 ) -> impl IntoElement {
-    let item = |label: &'static str| {
-        menu_item_surface(menu_item())
-            .child(text(label).text_sm().text_color(move || theme().foreground))
+    let open = signal(false);
+    let owner = nsh_core::element::reactive::Owner::current();
+    let action = move |run: Rc<dyn Fn()>| {
+        move || {
+            open.set(false);
+            owner.run(|| run());
+        }
     };
-    let m = menu_popup(menu().offset(px(4.0)), None);
-    m.trigger(
-        crate::ui::icon_button(IconName::Ellipsis)
-            .label("日志操作")
-            .test_id("logs-menu"),
-    )
-    .child(
-        menu_item_surface(menu_item())
-            .child(
-                text(move || {
-                    if filtered() {
-                        "复制保留日志中的筛选结果（可能含敏感信息）"
-                    } else {
-                        "复制已保留的日志（可能含敏感信息）"
-                    }
-                })
-                .text_sm()
-                .text_color(move || theme().foreground),
-            )
-            .on_select(copy),
-    )
-    .child(crate::ui::menu_separator())
-    .child(item("脱敏诊断报告…").on_select(report::preview))
-    .child(item("清空日志").on_select(clear))
+    let copy = Rc::new(copy);
+    let clear = Rc::new(clear);
+    let preview = Rc::new(preview);
+    view()
+        .child(
+            crate::ui::small_action(move || open.set(true))
+                .accessibility_label("日志操作")
+                .min_h(px(28.0))
+                .child(crate::ui::icon_dynamic(IconName::Ellipsis, 16.0, || {
+                    theme().foreground
+                })),
+        )
+        .child(super::shared::form_dialog(
+            open,
+            || "日志操作",
+            400.0,
+            move || {
+                let scope = if filtered() {
+                    "复制保留日志中的筛选结果（可能含敏感信息）"
+                } else {
+                    "复制已保留的日志（可能含敏感信息）"
+                };
+                let body = view()
+                    .flex_col()
+                    .gap_2()
+                    .child(static_button("脱敏诊断报告…", action(preview.clone())))
+                    .child(static_button(scope, action(copy.clone())));
+                let footer = view()
+                    .flex_row()
+                    .justify_between()
+                    .child(crate::ui::destructive_button(
+                        "清空日志",
+                        || true,
+                        action(clear.clone()),
+                    ))
+                    .child(static_button("取消", move || open.set(false)));
+                (body.into_element(), footer.into_element())
+            },
+        ))
 }
 
 fn level_chips(level: Signal<LevelFilter>) -> impl IntoElement {
@@ -1033,7 +1188,7 @@ mod tests {
     }
 
     fn card_fixture(lines: Vec<String>, dropped: u64) -> impl IntoElement {
-        logs_card(card_state(lines, dropped), Events::new(), || {}, || {})
+        logs_card(card_state(lines, dropped), || {}, || {}, || {})
     }
 
     #[test]
@@ -1138,18 +1293,21 @@ mod tests {
     }
 
     #[component]
-    fn LogsMenuFixture() -> impl IntoElement {
-        let copied = signal(0_u32);
-        let cleared = signal(0_u32);
-        view()
-            .flex_col()
-            .child(text(move || format!("复制次数 {}", copied.get())))
-            .child(text(move || format!("清空次数 {}", cleared.get())))
-            .child(logs_actions_menu(
-                move || copied.update(|count| *count += 1),
-                move || cleared.update(|count| *count += 1),
-                || false,
-            ))
+    fn LogsActionsFixture() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").content(|| {
+            let copied = signal(0_u32);
+            let cleared = signal(0_u32);
+            view()
+                .flex_col()
+                .child(text(move || format!("复制次数 {}", copied.get())))
+                .child(text(move || format!("清空次数 {}", cleared.get())))
+                .child(logs_actions(
+                    move || copied.update(|count| *count += 1),
+                    move || cleared.update(|count| *count += 1),
+                    || {},
+                    || false,
+                ))
+        })
     }
 
     #[component]
@@ -1186,11 +1344,12 @@ mod tests {
     }
 
     #[test]
-    fn log_menu_escape_closes_without_action_and_reopens() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<LogsMenuFixture>()))
-            .map_err(|error| error.to_string())?;
-        app.wait_for_within("id:logs-menu", Duration::from_secs(10))?;
-        app.press("id:logs-menu")?;
+    fn log_actions_escape_closes_without_action_and_reopens() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<LogsActionsFixture>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for_within("role:button[日志操作]", Duration::from_secs(10))?;
+        app.press("role:button[日志操作]")?;
         app.wait_for_within(
             "复制已保留的日志（可能含敏感信息）",
             Duration::from_secs(10),
@@ -1202,12 +1361,12 @@ mod tests {
         )?;
         assert!(app.screen().matches("复制次数 0")?);
         assert!(app.screen().matches("清空次数 0")?);
-        app.press("id:logs-menu")?;
+        app.press("role:button[日志操作]")?;
         app.wait_for_within(
             "复制已保留的日志（可能含敏感信息）",
             Duration::from_secs(10),
         )?;
-        app.press_key("down")?;
+        app.press_key("tab")?;
         app.press_key("enter")?;
         app.wait_for_within("复制次数 1", Duration::from_secs(10))?;
         assert!(app.screen().matches("清空次数 0")?);
@@ -1336,6 +1495,7 @@ mod tests {
             signal(LevelFilter::All),
         );
         view()
+            .size_full()
             .flex_col()
             .child(quiet_button("追加重复行", move || {
                 session.apply(KernelEvent::Logs {
@@ -1343,7 +1503,7 @@ mod tests {
                     dropped_total: 0,
                 });
             }))
-            .child(logs_card(state, Events::new(), || {}, || {}))
+            .child(logs_card(state, || {}, || {}, || {}))
     }
 
     #[test]
@@ -1359,6 +1519,7 @@ mod tests {
         assert!(Rc::ptr_eq(&matches.lines, &lines));
         assert_eq!(matches.get(0).map(String::as_str), Some(warn));
         assert_eq!((matches.warns, matches.errors), (1, 0));
+        assert_eq!((matches.retained.warns, matches.retained.errors), (1, 1));
         let all = index.filter("", LevelFilter::All);
         assert_eq!((all.warns, all.errors), (1, 1));
         index.update(0, 2, Rc::new(vec![warn.into(), "INFO next".into()]));
@@ -1455,6 +1616,7 @@ mod event_section_tests {
         let one = events;
         let six = events;
         view()
+            .size_full()
             .flex_col()
             .gap_4()
             .child(
@@ -1471,21 +1633,33 @@ mod event_section_tests {
                     })
                     .child(text("记录六条")),
             )
-            .child(events_section(events))
+            .child(
+                button()
+                    .on_press(move || events.record(EventKind::Failure, "连接失败"))
+                    .child(text("记录异常")),
+            )
+            .child(events_section(events, signal(false)))
     }
 
     #[test]
-    fn empty_section_is_absent_and_all_events_are_rendered() -> Result<(), String> {
+    fn events_show_empty_state_and_filter_failures_without_losing_history() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<EventsFixture>()))
             .map_err(|error| error.to_string())?;
         app.wait_for_within("记录一条", Duration::from_secs(10))?;
-        assert_eq!(app.screen().count("本次会话"), Ok(0), "空事件段不应占位");
+        assert_eq!(app.screen().count("暂无会话事件"), Ok(1));
         app.press("记录一条")?;
         app.wait_for_within("已连接 · 测试节点", Duration::from_secs(10))?;
         app.wait_for_within("本次会话", Duration::from_secs(10))?;
         app.press("记录六条")?;
         app.wait_for_within("事件 6", Duration::from_secs(10))?;
         assert_eq!(app.screen().count("事件 1"), Ok(1), "事件段应全量渲染");
+        app.press("label:事件筛选：仅异常")?;
+        app.wait_for_within("暂无异常事件", Duration::from_secs(5))?;
+        app.press("记录异常")?;
+        app.wait_for_within("连接失败", Duration::from_secs(5))?;
+        assert_eq!(app.screen().count("事件 1"), Ok(0));
+        app.press("label:事件筛选：全部")?;
+        app.wait_for_within("事件 1", Duration::from_secs(5))?;
         Ok(())
     }
 }

@@ -106,6 +106,141 @@ fn preset(tag: &str, settings: Settings) -> TempDir {
     TempDir(dir)
 }
 
+fn add_lan(app: &mut Headless) {
+    app.press("局域网直连").unwrap();
+    app.wait_for_within("加入草稿", Duration::from_secs(5))
+        .unwrap();
+    app.press("加入草稿").unwrap();
+}
+
+#[test]
+fn preset_conflict_preview_cancel_and_confirm_keep_existing_rule() {
+    let _guard = EnvGuard::acquire();
+    let mut settings = Settings::default();
+    settings.routing.rules[0].action = RuleAction::Block;
+    let dir = preset("preset-conflict", settings.clone());
+    let mut app = start_app();
+    let wait = Duration::from_secs(6);
+    app.wait_for_within("局域网直连", wait).unwrap();
+    app.press("局域网直连").unwrap();
+    app.wait_for_within("text:/冲突 · 保留原 #1  geoip:private → 拦截/", wait)
+        .unwrap();
+    app.wait_for_within("text:/#1  geosite:private → 直连/", wait)
+        .unwrap();
+    app.press("id:settings-form-actions >> text:取消").unwrap();
+    app.wait_for_gone("预设预览", wait).unwrap();
+    assert!(!app.screen().matches("设置未保存").unwrap());
+    add_lan(&mut app);
+    app.wait_for_within("text:新增 1", wait).unwrap();
+    app.wait_for_within("id:routing-rule-row >> nth=1 >> text:拦截", wait)
+        .unwrap();
+    assert_eq!(
+        Store::new(dir.0.clone()).load_settings().routing,
+        settings.routing
+    );
+}
+
+#[test]
+fn warnings_leave_rules_visible_and_support_jump_and_filter() {
+    let _guard = EnvGuard::acquire();
+    for n in [0, 8, 24] {
+        let mut settings = Settings::default();
+        settings.routing.rules[0].pattern = "192.0.2.0/24".into();
+        for i in 1..=n {
+            let mut rule = settings.routing.rules[0].clone();
+            rule.id = format!("sample-{i}");
+            rule.pattern = format!("192.0.2.{i}");
+            settings.routing.rules.push(rule);
+        }
+        assert_eq!(settings.routing.quality_issues().len(), n);
+        let _dir = preset("rules-quality", settings);
+        let mut config = EngineConfig::new(Root::of::<xrz_app::App>());
+        config.environment.os = nsh_core::platform::Os::Windows;
+        config.environment.pixel_ratio = 1.5;
+        let mut app = Headless::start(config).unwrap();
+        let wait = Duration::from_secs(6);
+        app.wait_for_within("编辑规则…", wait).unwrap();
+        app.press("编辑规则…").unwrap();
+        app.wait_for_within("id:routing-rule-row", wait).unwrap();
+        let _ = app.settle();
+        let layout = app.screen().layout_nodes();
+        let list = layout
+            .iter()
+            .find(|e| e.test_id.as_deref() == Some("routing-rule-list"))
+            .unwrap()
+            .bounds;
+        assert!(list.size.height.0 >= 96.0, "{n} warnings: {list:?}");
+        if n == 0 {
+            continue;
+        }
+        app.press("查看问题").unwrap();
+        let locate = format!("定位 #{}", n + 1);
+        app.wait_for_within(&locate, wait).unwrap();
+        app.press(&locate).unwrap();
+        app.wait_for_within(&format!("text:192.0.2.{n}"), wait)
+            .unwrap();
+        let _ = app.settle();
+        let target = format!("label:启用规则 192.0.2.{n}");
+        app.press_key("space").unwrap();
+        app.wait_for_within(&format!("已启用 {n}/{}", n + 1), wait)
+            .unwrap();
+        assert_eq!(
+            app.screen().accessibility_state(&target).unwrap().checked,
+            Some(nsh_core::Checked::False)
+        );
+        app.press_key("space").unwrap();
+        app.wait_for_within(&format!("已启用 {0}/{0}", n + 1), wait)
+            .unwrap();
+        app.press("筛选").unwrap();
+        app.type_text("id:routing-search", "192.0.2.3").unwrap();
+        app.wait_for_within("text:#4", wait).unwrap();
+        assert!(!app.screen().matches("label:上移规则").unwrap());
+        app.press("label:启用规则 192.0.2.3").unwrap();
+        app.press("label:筛选规则：停用").unwrap();
+        app.wait_for_within("text:#4", wait).unwrap();
+        app.press("退出筛选").unwrap();
+        app.wait_for_within("label:上移规则", wait).unwrap();
+    }
+}
+
+#[test]
+fn simulated_rules_use_draft_numbers_without_changing_mode() {
+    let guard = EnvGuard::acquire();
+    let Some(kernel) = common::kernel_bin() else {
+        eprintln!("SKIP: 缺少内核");
+        return;
+    };
+    guard.set_kernel(&kernel);
+    let (dir, _) = common::preset_data_dir("explain-index", &["测试节点"]);
+    let _dir = TempDir(dir.clone());
+    let store = Store::new(&dir);
+    let mut settings = store.load_settings();
+    settings.routing.mode = xrz_model::RoutingMode::Global;
+    let mut second = settings.routing.rules[0].clone();
+    second.id = "second".into();
+    second.pattern = "192.0.2.5".into();
+    settings.routing.rules[0].pattern = "198.51.100.5".into();
+    settings.routing.rules[0].enabled = false;
+    settings.routing.rules.push(second);
+    store.save_settings(&settings).unwrap();
+    let mut app = start_app();
+    let wait = Duration::from_secs(10);
+    app.wait_for_within("解释器", wait).unwrap();
+    app.press("解释器").unwrap();
+    app.press("label:试算档位：规则档试算").unwrap();
+    app.type_text("id:explain-target", "192.0.2.5:443").unwrap();
+    app.press("解释这条").unwrap();
+    app.wait_for_within("text:命中规则 #2 → 直连", wait)
+        .unwrap();
+    app.wait_for_within("text:#2", wait).unwrap();
+    app.press("定位规则 #2").unwrap();
+    app.wait_for_within("text:192.0.2.5", wait).unwrap();
+    app.press("解释器").unwrap();
+    app.press("label:试算档位：当前档").unwrap();
+    app.wait_for_gone("text:命中规则 #2 → 直连", wait).unwrap();
+    assert_eq!(store.load_settings().routing, settings.routing);
+}
+
 #[test]
 fn presets_follow_the_rule_instead_of_the_window_bottom() {
     let _guard = EnvGuard::acquire();
@@ -164,7 +299,7 @@ fn preset_notification_aligns_with_header_and_clears_save_in_settings() {
         .unwrap();
     app.set_environment("放大设置文字", |env| env.font_scale = 1.5)
         .unwrap();
-    app.press("局域网直连").unwrap();
+    add_lan(&mut app);
     app.wait_for_within("id:notification-toast", Duration::from_secs(10))
         .unwrap();
     let nodes = app.screen().layout_nodes();
@@ -204,7 +339,7 @@ fn empty_rules_and_long_lists_keep_presets_reachable() {
     let mut app = start_app();
     app.wait_for_within("快速添加预设", Duration::from_secs(5))
         .unwrap();
-    app.press("局域网直连").unwrap();
+    add_lan(&mut app);
     app.wait_for_within("text:geoip:private", Duration::from_secs(5))
         .unwrap();
     drop(app);
@@ -221,7 +356,7 @@ fn empty_rules_and_long_lists_keep_presets_reachable() {
     app.press("跳到预设").unwrap();
     app.wait_for_within("局域网直连", Duration::from_secs(5))
         .unwrap();
-    app.press("局域网直连").unwrap();
+    add_lan(&mut app);
     app.wait_for_within("text:geoip:private", Duration::from_secs(5))
         .unwrap();
 }
@@ -237,12 +372,11 @@ fn nav_opens_rules_and_dns_sections() {
         .unwrap();
 
     app.press("DNS").unwrap();
-    app.wait_for_within(
-        "text:/这里的 DNS 用于路由匹配，不改变系统 DNS/",
-        Duration::from_secs(10),
-    )
-    .unwrap();
-    app.wait_for_within("text:/直连拨号仍由系统解析/", Duration::from_secs(10))
+    app.wait_for_within("text:路由匹配", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:直连拨号", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("text:系统 DNS · 不改变系统设置", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:/先在本机解析域名/", Duration::from_secs(10))
         .unwrap();
@@ -365,10 +499,23 @@ fn rule_conditions_and_sniffing_consent_stay_in_draft_until_settings_save() {
     app.press("编辑规则…").unwrap();
     app.wait_for_within("id:rule-advanced-toggle", timeout)
         .unwrap();
+    let footer = bounds_of(&mut app, "settings-form-actions");
     app.press("id:rule-advanced-toggle").unwrap();
+    app.wait_for_within("id:rule-domains", timeout).unwrap();
+    pump(&mut app);
+    let body = bounds_of(&mut app, "settings-form-scroll");
+    let header = bounds_of(&mut app, "rule-advanced-toggle");
+    let input = bounds_of(&mut app, "rule-domains");
+    assert!((body.1 - header.1).abs() <= 1.0, "{body:?} {header:?}");
+    assert!(input.1 >= body.1 && input.1 + input.3 <= body.1 + body.3);
+    assert_frame_stable(
+        footer,
+        bounds_of(&mut app, "settings-form-actions"),
+        "展开高级条件",
+    );
     for label in [
-        "text:/已填条件须全部满足/",
-        "text:/同一字段匹配任一值即可/",
+        "text:/条件之间「且」/",
+        "text:/同一字段内「或」/",
         "text:目标域名",
         "text:目标 IP",
         "text:目标端口",
@@ -379,25 +526,46 @@ fn rule_conditions_and_sniffing_consent_stay_in_draft_until_settings_save() {
     }
     let format_hint = "text:/关键词中的逗号会保留/";
     assert_eq!(app.screen().count(format_hint), Ok(0));
-    app.press("格式说明").unwrap();
+    app.press("role:button[格式说明]").unwrap();
     app.wait_for_within(format_hint, timeout).unwrap();
-    app.press("收起格式说明").unwrap();
+    app.press("role:button[收起格式说明]").unwrap();
     app.wait_for_gone(format_hint, timeout).unwrap();
     app.type_text("id:rule-ips", "192.0.2.0/24").unwrap();
-    app.type_text("id:rule-ports", "80,443").unwrap();
+    app.type_text("id:rule-ports", "80,8080,443").unwrap();
+    app.press("label:移除目标端口第 2 项：8080").unwrap();
+    assert_eq!(
+        app.screen().input_text("id:rule-ports").unwrap(),
+        Some("80; 443")
+    );
+    app.type_text("id:rule-domains", "keyword:x,y;full:test.example")
+        .unwrap();
+    app.press("label:移除目标域名第 2 项：full:test.example")
+        .unwrap();
+    assert_eq!(
+        app.screen().input_text("id:rule-domains").unwrap(),
+        Some("keyword:x,y")
+    );
+    app.clear("id:rule-domains").unwrap();
     app.press("label:协议条件：TLS").unwrap();
+    app.wait_for_within("id:rule-condition-preview >> text:TLS", timeout)
+        .unwrap();
+    assert_eq!(
+        app.screen().count("id:rule-condition-preview >> text:2 项"),
+        Ok(2)
+    );
     app.wait_for_within("text:/保存分流设置并切回规则档后生效/", timeout)
         .unwrap();
-    app.press("查看嗅探详情").unwrap();
+    app.press("role:button[查看嗅探详情]").unwrap();
     let detail = "text:/内核只读取连接开始时的 HTTP 或 TLS 元数据/";
     app.wait_for_within(detail, timeout).unwrap();
-    app.press("收起嗅探详情").unwrap();
+    app.press("role:button[收起嗅探详情]").unwrap();
     app.wait_for_gone(detail, timeout).unwrap();
     app.press("保存规则时一并开启嗅探").unwrap();
     app.wait_for_within("id:rule-sniffing-consent", timeout)
         .unwrap();
     app.wait_for_within("text:/仅写入草稿/", timeout).unwrap();
-    app.press("id:settings-form-actions >> text:保存").unwrap();
+    app.press("id:settings-form-actions >> text:更新草稿")
+        .unwrap();
     app.wait_for_gone("id:settings-form-card", timeout).unwrap();
     common::wait_enabled(&mut app, "保存", true, "组合规则应可保存");
     assert_eq!(Store::new(&dir.0).load_settings().routing, original.routing);
@@ -558,7 +726,7 @@ fn preset_buttons_follow_geo_asset_sections() {
     assert_eq!(app.screen().enabled("AIGC"), Ok(false));
     assert_eq!(app.screen().enabled("国内直连"), Ok(true));
 
-    app.press("局域网直连").unwrap();
+    add_lan(&mut app);
     app.wait_for_within("text:geosite:private", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:/已添加 局域网直连 1 条规则/", Duration::from_secs(10))
@@ -912,6 +1080,19 @@ fn editing_during_explain_invalidates_the_old_request_across_tabs() {
     assert!(!app.screen().matches("text:/命中规则 #2/").unwrap());
 }
 
+#[cfg(unix)]
+fn fake_report_rules() -> xrz_model::RoutingPrefs {
+    let mut prefs = xrz_model::RoutingPrefs::default();
+    prefs
+        .add_rule(
+            xrz_model::RuleKind::Domain,
+            "domain:example.com",
+            RuleAction::Proxy,
+        )
+        .unwrap();
+    prefs
+}
+
 #[test]
 #[cfg(unix)]
 fn explain_renders_assumption_and_passes_resolve_flag() {
@@ -924,6 +1105,7 @@ fn explain_renders_assumption_and_passes_resolve_flag() {
         .expect("保存节点");
     let settings = Settings {
         current_node: Some(node.id.clone()),
+        routing: fake_report_rules(),
         ..Settings::default()
     };
     store.save_settings(&settings).expect("保存设置");
@@ -955,7 +1137,7 @@ fn explain_renders_assumption_and_passes_resolve_flag() {
     app.wait_for_within("id:explain-evidence", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within(
-        "text:/不是运行中连接或实际流量的证据/",
+        "text:草稿重放 · 预计路径 · 非实际流量",
         Duration::from_secs(10),
     )
     .unwrap();
@@ -1142,7 +1324,7 @@ fn explain_cancel_reports_cancelled_and_keeps_retry_paths() {
         .unwrap();
     app.wait_for_gone("取消解释", Duration::from_millis(500))
         .unwrap();
-    app.wait_for_within("text:/可点重试重新执行/", Duration::from_secs(5))
+    app.wait_for_within("text:/已发出的 DNS 查询无法撤回/", Duration::from_secs(5))
         .unwrap();
     assert_eq!(app.screen().count("重试"), Ok(1));
     assert_eq!(app.screen().count("查看日志"), Ok(1));
@@ -1159,6 +1341,7 @@ fn explain_failure_retries_and_keeps_logs_entry() {
     store
         .save_settings(&Settings {
             current_node: Some(node.id),
+            routing: fake_report_rules(),
             ..Default::default()
         })
         .unwrap();
@@ -1453,7 +1636,7 @@ fn explain_failure_view_logs_opens_diagnostics_section() {
     app.wait_for_within("text:/simulated failure/", Duration::from_secs(10))
         .unwrap();
     app.press("查看日志").unwrap();
-    app.wait_for_within("text:/记录级别/", Duration::from_secs(10))
+    app.wait_for_within("id:log-search", Duration::from_secs(10))
         .unwrap();
 }
 
@@ -1543,6 +1726,7 @@ fn explain_protocol_replay_only_under_rules_sniffing_tcp_and_passes_protocol() {
         current_node: Some(node.id.clone()),
         ..Settings::default()
     };
+    settings.routing = fake_report_rules();
     settings.routing.sniffing = true;
     store.save_settings(&settings).expect("保存设置");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
@@ -1559,11 +1743,8 @@ fn explain_protocol_replay_only_under_rules_sniffing_tcp_and_passes_protocol() {
         .unwrap();
     app.wait_for_within("label:嗅探协议：不假设", Duration::from_secs(10))
         .unwrap();
-    app.wait_for_within(
-        "text:/通过 --protocol 重放假设的嗅探协议/",
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    app.wait_for_within("text:/协议假设 · 不是实测/", Duration::from_secs(10))
+        .unwrap();
     app.wait_for_within("text:/不记录载荷、不改写拨号目标/", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:/不是实测/", Duration::from_secs(10))
@@ -1647,11 +1828,7 @@ fn explain_hides_protocol_replay_when_sniffing_is_off() {
         0,
         "嗅探关闭时不应显示嗅探协议假设"
     );
-    assert!(
-        !app.screen()
-            .matches("text:/通过 --protocol 重放假设的嗅探协议/")
-            .unwrap()
-    );
+    assert!(!app.screen().matches("text:/协议假设 · 不是实测/").unwrap());
 }
 
 #[test]
@@ -1668,6 +1845,7 @@ fn explain_renders_sniffing_assumption_boundary_not_measured() {
         current_node: Some(node.id.clone()),
         ..Settings::default()
     };
+    settings.routing = fake_report_rules();
     settings.routing.sniffing = true;
     store.save_settings(&settings).expect("保存设置");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
@@ -1795,6 +1973,7 @@ fn explain_result_invalidates_when_node_library_changes() {
         .save_settings(&Settings {
             current_node: Some(node.id.clone()),
             console_view: xrz_model::ConsoleView::Advanced,
+            routing: fake_report_rules(),
             ..Settings::default()
         })
         .expect("保存设置");
@@ -1858,7 +2037,7 @@ fn explain_result_invalidates_when_node_library_changes() {
     app.press("解释器").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
         .unwrap();
-    app.wait_for_within("text:/输入目标后选择/", Duration::from_secs(5))
+    app.wait_for_within("role:button[解释这条]", Duration::from_secs(5))
         .unwrap();
     assert_eq!(
         app.screen().input_text("id:explain-target").unwrap(),
@@ -2001,6 +2180,7 @@ fn running_snapshot_facts_show_hosts_cache_default_outbound_and_domain_strategy(
         Duration::from_secs(10),
     )
     .unwrap();
+    app.press("解析诊断").unwrap();
     assert_eq!(app.screen().count("暂无运行快照"), Ok(0));
     assert_eq!(app.screen().count("id:dns-diag-running-fact"), Ok(0));
     app.press("role:button[查看配置对照]").unwrap();
@@ -2167,7 +2347,7 @@ fn dns_diagnostic_plans_draft_and_queries_only_when_explicit() {
     let mut app = start_app();
     app.wait_for_within("快速添加预设", Duration::from_secs(10))
         .unwrap();
-    app.press("DNS").unwrap();
+    app.press("解析诊断").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("id:dns-diag-server", Duration::from_secs(10))
@@ -2177,7 +2357,7 @@ fn dns_diagnostic_plans_draft_and_queries_only_when_explicit() {
     app.wait_for_within("不含协议、端口或路径", timeout)
         .unwrap();
     app.wait_for_within(
-        "text:/诊断解析、在域名框按回车或重试可能发起真实 DNS 查询。仅用 DNS 草稿，不改运行配置。/",
+        "text:仅用 DNS 草稿 · 诊断解析、回车或重试可能发起真实 DNS 查询",
         timeout,
     )
     .unwrap();
@@ -2191,7 +2371,7 @@ fn dns_diagnostic_plans_draft_and_queries_only_when_explicit() {
     app.type_text("id:dns-diag-target", "example.com").unwrap();
     app.wait_for_within("完整草稿预计解析顺序 · example.com", timeout)
         .unwrap();
-    app.wait_for_within("本地预览不发起查询，不随诊断范围改变。", timeout)
+    app.wait_for_within("本地预览 · 不查询 · 与所选范围无关", timeout)
         .unwrap();
     app.wait_for_within("Hosts 优先，命中不代表访问了上游服务器。", timeout)
         .unwrap();
@@ -2441,7 +2621,7 @@ fn dns_diagnostic_does_not_run_kernel_for_system_resolution() {
     let mut app = start_app();
     app.wait_for_within("快速添加预设", Duration::from_secs(10))
         .unwrap();
-    app.press("DNS").unwrap();
+    app.press("解析诊断").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
         .unwrap();
     app.type_text("id:dns-diag-target", "example.com").unwrap();
@@ -2450,14 +2630,18 @@ fn dns_diagnostic_does_not_run_kernel_for_system_resolution() {
         Duration::from_secs(10),
     )
     .unwrap();
-    app.press("诊断解析").unwrap();
     app.wait_for_within("text:/不代查系统解析器/", Duration::from_secs(10))
         .unwrap();
-    app.wait_for_within(
-        "text:/添加服务器或 Hosts 后再诊断/",
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    app.press_key("enter").unwrap();
+    assert_eq!(app.screen().count("role:button[诊断解析]"), Ok(0));
+    app.press("role:button[配置 DNS]").unwrap();
+    app.wait_for_within("添加服务器", Duration::from_secs(5))
+        .unwrap();
+    app.press("解析诊断").unwrap();
+    assert_eq!(
+        app.screen().input_text("id:dns-diag-target").unwrap(),
+        Some("example.com")
+    );
     pump(&mut app);
     pump(&mut app);
     assert_eq!(app.screen().count("id:dns-diag-evidence"), Ok(0));
@@ -2495,6 +2679,13 @@ fn dns_diagnostic_hosts_only_does_not_claim_upstream_query() {
     app.wait_for_within("快速添加预设", Duration::from_secs(10))
         .unwrap();
     app.press("DNS").unwrap();
+    app.wait_for_within(
+        "id:dns-hosts >> text:仅静态映射 · 无上游",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(!app.screen().matches("text:/其他域名仍按上游/").unwrap());
+    app.press("解析诊断").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
         .unwrap();
     app.type_text("id:dns-diag-target", "local.test").unwrap();
@@ -2563,7 +2754,7 @@ fn dns_diagnostic_failure_retries_and_keeps_logs_entry() {
     let mut app = start_app();
     app.wait_for_within("快速添加预设", Duration::from_secs(10))
         .unwrap();
-    app.press("DNS").unwrap();
+    app.press("解析诊断").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
         .unwrap();
     app.type_text("id:dns-diag-target", "example.com").unwrap();
@@ -2609,7 +2800,7 @@ fn dns_diagnostic_cancel_reports_cancelled_and_keeps_retry_paths() {
     let mut app = start_app();
     app.wait_for_within("快速添加预设", Duration::from_secs(10))
         .unwrap();
-    app.press("DNS").unwrap();
+    app.press("解析诊断").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
         .unwrap();
     app.type_text("id:dns-diag-target", "example.com").unwrap();
@@ -2708,10 +2899,30 @@ fn dns_diagnostic_receipts_clear_when_dns_draft_changes() {
     let mut app = start_app();
     app.wait_for_within("快速添加预设", Duration::from_secs(10))
         .unwrap();
-    app.press("DNS").unwrap();
+    app.press("解析诊断").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
         .unwrap();
     app.type_text("id:dns-diag-target", "example.com").unwrap();
+    app.press("诊断解析").unwrap();
+    app.wait_for_within("id:dns-diag-evidence", Duration::from_secs(10))
+        .unwrap();
+    let last_run = std::fs::read(&args_log).unwrap();
+    app.press("DNS").unwrap();
+    app.press("解析诊断").unwrap();
+    app.wait_for_within("id:dns-diag-evidence", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        app.screen().input_text("id:dns-diag-target").unwrap(),
+        Some("example.com")
+    );
+    app.press("DNS").unwrap();
+    app.press("label:DNS 缓存：禁用").unwrap();
+    app.press("解析诊断").unwrap();
+    app.wait_for_within("text:/缓存已禁用/", Duration::from_secs(5))
+        .unwrap();
+    assert!(!app.screen().matches("id:dns-diag-evidence").unwrap());
+    assert_eq!(std::fs::read(&args_log).unwrap(), last_run);
+    assert_eq!(Store::new(&dir.0).load_settings(), settings);
     app.press("诊断解析").unwrap();
     app.wait_for_within("id:dns-diag-evidence", Duration::from_secs(10))
         .unwrap();
@@ -2909,7 +3120,8 @@ fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_previ
     app.press("端口").unwrap();
     app.clear("id:rule-pattern").unwrap();
     app.type_text("id:rule-pattern", "9000-8000").unwrap();
-    app.press("保存").unwrap();
+    app.press("id:settings-form-actions >> text:更新草稿")
+        .unwrap();
     app.wait_for_within("text:/起点大于终点/", Duration::from_secs(5))
         .unwrap();
     pump(&mut app);
@@ -3099,6 +3311,16 @@ fn diagnostics_save_bar_keeps_primary_action_stable_across_draft_states() {
         nsh_core::Points(760.0),
     ))
     .unwrap();
+    app.wait_for_within("id:diagnostic-probe", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(app.screen().count("id:settings-save"), Ok(0));
+    app.press("label:诊断视图：日志").unwrap();
+    app.wait_for_within("id:diagnostics-log-body", Duration::from_secs(5))
+        .unwrap();
+    pump(&mut app);
+    let log_height = bounds_of(&mut app, "diagnostics-log-body").3;
+    assert!(log_height > 380.0, "日志应充分利用视口：{log_height}");
+    app.press("label:诊断视图：偏好").unwrap();
     app.wait_for_within("记录级别", Duration::from_secs(10))
         .unwrap();
     pump(&mut app);
@@ -3107,7 +3329,12 @@ fn diagnostics_save_bar_keeps_primary_action_stable_across_draft_states() {
     assert_eq!(app.screen().count("放弃更改").unwrap(), 0);
     assert!(!app.screen().matches("text:记录级别已保存").unwrap());
 
+    app.press("label:记录级别：调试").unwrap();
+    app.wait_for_within("调试日志可能含域名", Duration::from_secs(5))
+        .unwrap();
     app.press("label:记录级别：警告").unwrap();
+    app.wait_for_gone("调试日志可能含域名", Duration::from_secs(5))
+        .unwrap();
     app.wait_for_within("text:记录级别未保存", Duration::from_secs(10))
         .unwrap();
     pump(&mut app);
@@ -3123,6 +3350,10 @@ fn diagnostics_save_bar_keeps_primary_action_stable_across_draft_states() {
     );
     assert_eq!(app.screen().count("放弃更改").unwrap(), 1);
 
+    app.press("label:诊断视图：概览").unwrap();
+    app.wait_for_within("text:记录级别未保存", Duration::from_secs(5))
+        .unwrap();
+    app.press("label:诊断视图：偏好").unwrap();
     app.press("放弃更改").unwrap();
     app.wait_for_gone("text:记录级别未保存", Duration::from_secs(10))
         .unwrap();

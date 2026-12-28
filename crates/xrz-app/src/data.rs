@@ -748,6 +748,14 @@ impl DataStore {
         self.mutate_settings(|settings| settings.close_to_tray = enabled)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_update_channel(
+        &self,
+        channel: xrz_model::settings::UpdateChannel,
+    ) -> Result<(), String> {
+        self.mutate_settings(|settings| settings.update_channel = channel)
+    }
+
     pub fn set_probe_mode(&self, mode: ProbeMode) -> Result<(), String> {
         self.mutate_settings(|settings| settings.probe.mode = mode)
     }
@@ -1905,6 +1913,11 @@ mod update_tests {
             app.press("text:高级视图").expect("选择高级视图");
             wait_for_path(&mut app, &dir.join("prepare-entered"));
             app.press("text:开启自动连接").expect("并发修改其他设置");
+            app.wait_for_within(
+                "text:/view=Advanced saved=Default pending=true auto=true/",
+                Duration::from_secs(5),
+            )
+            .expect("视图写入仍在等待，自动连接已保存");
             assert!(Store::new(&dir).load_settings().auto_connect);
             release(&dir);
             app.wait_for_within(

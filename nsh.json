@@ -17,6 +17,8 @@
   },
   "window": {
     "titleBar": { "style": "hidden", "height": 32 },
+    "defaultPosition": "center",
+    "restoreBounds": false,
     "defaultSize": { "width": 560, "height": 720 },
     "minSize": { "width": 560, "height": 720 },
     "maxSize": { "width": 960, "height": 720 },

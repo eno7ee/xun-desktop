@@ -67,9 +67,13 @@ impl SettingsDrafts {
 pub fn hub() -> impl IntoElement {
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
     let section = signal(nav.last_settings_section());
+    let drafts = use_context::<SettingsDrafts>().expect("SettingsDrafts");
 
     effect(move || {
         if let Some(target) = nav.take_pending_section() {
+            if target == SettingsSection::Diagnostics {
+                drafts.diagnostics.open(nav.logs_requested());
+            }
             section.set(target);
             nav.visit_settings_section(target);
         }

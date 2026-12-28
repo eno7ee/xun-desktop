@@ -110,8 +110,17 @@ impl Ord for Version {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(b),
+                (Some(a), Some(b)) => a.split('.').map(pre_key).cmp(b.split('.').map(pre_key)),
             })
+    }
+}
+
+fn pre_key(part: &str) -> (bool, usize, &str, &str) {
+    if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) {
+        let digits = part.trim_start_matches('0');
+        (false, digits.len(), digits, part)
+    } else {
+        (true, 0, part, part)
     }
 }
 
@@ -545,7 +554,10 @@ mod tests {
         assert!(version("0.9.9") < version("1.0.0"));
         assert!(version("0.1.0-rc.1") < version("0.1.0"));
         assert!(version("0.1.0-alpha") < version("0.1.0-beta"));
-        assert!(version("0.1.0-10") < version("0.1.0-2"));
+        assert!(version("0.1.0-10") > version("0.1.0-2"));
+        assert!(version("0.2.0-preview.10") > version("0.2.0-preview.2"));
+        assert!(version("0.2.0-rc.2") > version("0.2.0-preview.10"));
+        assert!(version("0.2.0") > version("0.2.0-rc.100"));
     }
 
     #[test]
