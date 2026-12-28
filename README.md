@@ -10,6 +10,8 @@ Choose the Windows x86-64 ZIP, the Apple silicon macOS archive, or a Linux x86-6
 
 Open Settings → Kernel to check the installed core. Import a trusted link, select a node and start the connection. System proxy and login settings are optional. Treat links, QR codes and exported configurations as private.
 
+Fresh installs include a small offline [GeoSite list](resources/geo/domains.txt) covering the 16 categories used by the routing presets. Choose presets in Settings → Routing. The starter list has limited regional and ad coverage. Download a community list or the optional GeoIP database in Settings → Kernel. Updates run on request and take effect on the next connection. Upgrades preserve existing settings and files.
+
 ## Development
 
 Use Rust 1.101.0, cargo-nextest 0.9.154 and NSH 0.11.1. Linux development needs GIO and pkg-config. Native windows also require GTK 4.14+, WebKitGTK 6.0 and Clang development packages.

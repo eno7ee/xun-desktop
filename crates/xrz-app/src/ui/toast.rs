@@ -610,9 +610,6 @@ impl Toasts {
                     .test_id("error-record-card")
                     .w_full()
                     .max_w(px(560.0))
-                    .min_h_0()
-                    .p_4()
-                    .gap_3()
                     .child(
                         view()
                             .flex_row()
@@ -655,7 +652,7 @@ impl Toasts {
                         move || summaries.with(|entries| entries.iter().any(|e| e.viewed)),
                         move || {
                             let h = clear.clone();
-                            view().flex_row().justify_end().child(super::compact_button(
+                            super::dialog_actions().child(super::compact_button(
                                 "清除已查看记录",
                                 || true,
                                 move || {

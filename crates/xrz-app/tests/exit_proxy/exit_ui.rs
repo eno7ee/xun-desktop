@@ -312,6 +312,7 @@ fn failure_stays_with_reason_and_actions() {
     assert!(app.shows("重试"));
     assert!(app.shows("返回应用"));
     assert!(app.shows("仍然退出"));
+    common::assert_dialog_actions(&app, "id:exit-card", &["返回应用", "重试"]);
 
     let _ = std::fs::remove_dir_all(data_dir);
 }
@@ -330,6 +331,10 @@ fn force_confirmation_lists_only_applicable_risks() {
     app.wait_for_within("text:仍然退出？", Duration::from_secs(10))
         .expect("确认页");
     assert!(app.shows("取消"), "危险确认必须有取消路径");
+    app.set_viewport(size(px(400.), px(360.))).unwrap();
+    app.set_environment("退出确认字号", |env| env.font_scale = 1.5)
+        .unwrap();
+    common::assert_dialog_actions(&app, "id:exit-card", &["取消", "仍然退出"]);
 
     app.press("text:取消").expect("取消确认");
     let _ = app.settle();

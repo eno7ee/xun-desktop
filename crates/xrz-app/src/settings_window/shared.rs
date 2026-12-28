@@ -111,6 +111,18 @@ pub(super) fn setting_group(
     note: &'static str,
     rows: Vec<AnyElement>,
 ) -> View {
+    setting_group_with_header(
+        title,
+        (!note.is_empty()).then(|| meta_text(note).into_element()),
+        rows,
+    )
+}
+
+pub(super) fn setting_group_with_header(
+    title: &'static str,
+    accessory: Option<AnyElement>,
+    rows: Vec<AnyElement>,
+) -> View {
     view()
         .flex_col()
         .gap_2()
@@ -122,7 +134,7 @@ pub(super) fn setting_group(
                 .justify_between()
                 .gap_2()
                 .child(text(title).ui_heading().text_color(|| theme().foreground))
-                .when(!note.is_empty(), |v| v.child(meta_text(note))),
+                .children(accessory),
         )
         .child(
             group_surface()
@@ -237,11 +249,37 @@ pub(super) fn save_parsed<T>(
     }
 }
 
+pub(super) fn geo_batch_button(
+    geo: &GeoManager,
+    download: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let cancel = geo.clone();
+    let status = geo.clone();
+    crate::ui::compact_button(
+        move || {
+            if status.downloading() {
+                "取消下载"
+            } else {
+                "全部更新"
+            }
+        },
+        || true,
+        move || {
+            if cancel.downloading() {
+                cancel.cancel()
+            } else {
+                download()
+            }
+        },
+    )
+}
+
 pub(crate) fn request_geo_download(
     geo: &GeoManager,
     data: &DataStore,
     toasts: &Toasts,
     draft: super::kernel::KernelDraft,
+    request: crate::geo_manager::GeoRequest,
 ) -> impl Fn() + 'static {
     let geo = geo.clone();
     let data = data.clone();
@@ -256,11 +294,13 @@ pub(crate) fn request_geo_download(
             toasts.info("先保存 geo 资产目录，再下载；否则文件会落到旧目录");
             return;
         }
-        if let Some(error) = draft.url_error() {
+        if request != crate::geo_manager::GeoRequest::Bundled
+            && let Some(error) = draft.url_error()
+        {
             toasts.info(format!("先补全并保存自定义 geo 链接，再下载：{error}"));
             return;
         }
-        geo.request(&data, &toasts);
+        geo.request_assets(&data, &toasts, request);
     }
 }
 
@@ -268,7 +308,7 @@ pub(crate) fn form_dialog(
     open: Signal<bool>,
     title: impl Fn() -> &'static str + Copy + 'static,
     width: f32,
-    content: impl Fn() -> (AnyElement, AnyElement) + 'static,
+    content: impl Fn() -> (AnyElement, View) + 'static,
 ) -> impl IntoElement {
     crate::ui::app_dialog_named(
         open,
@@ -286,10 +326,6 @@ pub(crate) fn form_dialog(
                         .test_id("settings-form-card")
                         .w_full()
                         .max_w(px(width))
-                        .min_h_0()
-                        .flex_col()
-                        .p_5()
-                        .gap_3()
                         .child(dialog_title(title))
                         .child(
                             scroll()
@@ -319,12 +355,7 @@ pub(crate) fn form_dialog(
                                         .child(body),
                                 ),
                         )
-                        .child(
-                            view()
-                                .test_id("settings-form-actions")
-                                .flex_shrink_0()
-                                .child(actions),
-                        ),
+                        .child(actions.test_id("settings-form-actions")),
                 )
                 .into_element()
         },
@@ -337,17 +368,14 @@ pub(crate) fn dialog_title(label: impl Fn() -> &'static str + 'static) -> impl I
         .text_color(move || theme().foreground)
 }
 
-pub(crate) fn dialog_footer(
-    on_cancel: impl Fn() + 'static,
-    confirm: AnyElement,
-) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .gap_2()
+pub(crate) fn dialog_footer(on_cancel: impl Fn() + 'static, confirm: AnyElement) -> View {
+    crate::ui::dialog_actions()
         .child(default_button("取消", || true, on_cancel))
         .child(confirm)
+}
+
+pub(super) fn close_footer(on_close: impl Fn() + 'static) -> View {
+    crate::ui::dialog_actions().child(default_button("关闭", || true, on_close))
 }
 
 pub(crate) fn section_scroll(cards: Vec<AnyElement>) -> View {

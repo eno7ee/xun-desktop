@@ -4,7 +4,7 @@ use crate::probes::ProbeService;
 use crate::session::{KernelSession, Phase};
 use crate::switch::{self, RUNTIME_SWITCH_COST, SwitchFlow};
 use crate::ui::{
-    IconName, Toasts, Typography, app_dialog_named, clear_search, compact_button, dialog_card,
+    IconName, Toasts, Typography, app_dialog_named, clear_search, compact_button, dialog_surface,
     hover_tooltip, icon_dynamic, icons::favorite_star, keycap, micro_label_zh, motion,
     no_matching_nodes, status_label, warning_color,
 };
@@ -162,7 +162,7 @@ fn picker(open: Signal<bool>, query: Signal<String>, width: f32) -> impl IntoEle
             switch_row(entry, node, &data, &probes, &session, &flow)
         }) as Rc<dyn Fn(&CommandEntry) -> AnyElement>
     };
-    let card = crate::window_chrome::overlay_glass(dialog_card())
+    let card = crate::window_chrome::overlay_glass(dialog_surface())
         .flex_col()
         .w(px(width))
         .min_h(move || {

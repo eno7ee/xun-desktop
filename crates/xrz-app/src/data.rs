@@ -17,6 +17,8 @@ use xrz_model::{Flow, Network, RealitySettings, Security};
 #[cfg(not(target_arch = "wasm32"))]
 mod bundled_geo;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use bundled_geo::{STARTER, is_starter, stage_bundled_site};
+#[cfg(not(target_arch = "wasm32"))]
 mod console_view;
 
 pub(crate) const CONSOLE_VIEW_SAVE_FAILED_TITLE: &str = "保存视图偏好失败";

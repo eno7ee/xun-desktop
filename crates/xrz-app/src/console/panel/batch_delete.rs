@@ -153,9 +153,6 @@ pub(super) fn dialog(
             );
             let card = dialog_card()
                 .test_id("batch-delete-card")
-                .flex_col()
-                .gap_3()
-                .p_6()
                 .w(|| px((window().width.0 - 32.0).clamp(0.0, 520.0)))
                 .h(move || px(dialog_max_height().min(216.0 + total as f32 * 72.0)))
                 .child(
@@ -177,10 +174,7 @@ pub(super) fn dialog(
                         .child(rows),
                 )
                 .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .gap_2()
+                    crate::ui::dialog_actions()
                         .child(default_button("取消", || true, move || open.set(false)))
                         .child(confirm),
                 );

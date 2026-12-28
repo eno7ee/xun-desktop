@@ -84,13 +84,14 @@ def geo_source():
 
 
 def verify_geo_archive(path, prefix, source):
-    expected = {prefix + name for name in geo_assets.WHITELIST}
     with zipfile.ZipFile(path) as archive:
         names = {info.filename for info in archive.infolist()}
     if source is None:
         if any(name.startswith(prefix) for name in names):
             raise ValueError(f"unexpected bundled geo asset: {path}")
         return {}
+    files = geo_assets.bundled_files(source)
+    expected = {prefix + name for name in files}
     present = {name for name in names if name.startswith(prefix) and name != prefix}
     missing = sorted(expected - present)
     if missing:
@@ -98,7 +99,7 @@ def verify_geo_archive(path, prefix, source):
     extra = sorted(present - expected)
     if extra:
         raise ValueError(f"unexpected archive member: {extra[0]}")
-    return {prefix + name: source / name for name in geo_assets.WHITELIST}
+    return {prefix + name: source / name for name in files}
 
 
 def verify_windows(directory, version, source_geo):

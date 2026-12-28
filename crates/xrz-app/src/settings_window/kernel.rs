@@ -4,11 +4,12 @@ use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 use crate::data::DataStore;
+use crate::geo_manager::GeoRequest;
 use crate::session::KernelSession;
 use crate::switch::SwitchFlow;
 use crate::ui::{
-    Toasts, Typography, default_button, destructive_color, keyboard_focus, meta_text, mono_family,
-    motion, primary_button, radius_tile, success_color,
+    Toasts, Typography, compact_button, default_button, destructive_color, keyboard_focus,
+    meta_text, mono_family, motion, primary_button, radius_tile, success_color,
 };
 use xrz_model::geo::{GeoFile, GeoSource};
 use xrz_model::{KernelToken, validate_geo_asset_dir};
@@ -157,6 +158,12 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
     } = draft;
     let token_open = signal(false);
     let credentials = signal(false);
+    let locations = signal(untracked(|| {
+        data.geo_asset_dir().as_ref() != Some(&data.dir().join("geo"))
+            || draft.geo_dir_changed(&data.geo_asset_dir())
+            || draft.geo_source_changed(&data.settings())
+    }));
+    let path_toasts = toasts.clone();
     let token_draft = signal(String::new());
     let label = super::shared::save_label(
         move || parse_geo(&geo_text.get()).is_ok(),
@@ -183,24 +190,48 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
     };
 
     super::shared::section_scroll(vec![
-        setting_group(
+        super::shared::setting_group_with_header(
             "内核版本",
-            "",
+            Some(
+                crate::ui::disclosure_button("内核更新凭据", credentials)
+                    .px_0()
+                    .into_element(),
+            ),
             vec![
                 #[cfg(not(target_arch = "wasm32"))]
                 maintenance::update_card(&session, data.clone(), toasts.clone()).into_element(),
                 #[cfg(target_arch = "wasm32")]
                 installed_version_line(session.clone()).into_element(),
+                when(credentials, {
+                    let data = data.clone();
+                    move || {
+                        setting_row(
+                            "GitHub token",
+                            token_entry(data.clone(), token_open, token_draft),
+                            "仅保存在本机 · GitHub 限额时使用",
+                        )
+                    }
+                })
+                .into_element(),
+                token_dialog(token_open, token_draft, data.clone(), toasts.clone()).into_element(),
             ],
         )
         .into_element(),
         #[cfg(not(target_arch = "wasm32"))]
         inspection::section(&session, data.clone()).into_element(),
         setting_group(
-            "geo 资产",
+            "规则库",
             "",
             vec![
-                setting_row("资产目录", geo_controls(draft, toasts.clone()), "").into_element(),
+                geo_update_controls(data.clone(), toasts.clone(), draft, locations).into_element(),
+                when(locations, move || {
+                    setting_row(
+                        "资产目录",
+                        geo_controls(draft, path_toasts.clone()),
+                        "未设置时，首次下载自动配置",
+                    )
+                })
+                .into_element(),
                 when(
                     move || conflict.get(),
                     move || {
@@ -227,40 +258,15 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
                     },
                 )
                 .into_element(),
-                crate::ui::hairline().into_element(),
-                super::shared::setting_row_dynamic_hint(
-                    "geo 资产更新",
-                    geo_update_controls(data.clone(), toasts.clone(), draft),
-                    geo_status(data.clone(), draft).into_element(),
-                )
+                when(locations, {
+                    let data = data.clone();
+                    let toasts = toasts.clone();
+                    move || restore_site(data.clone(), toasts.clone(), draft)
+                })
                 .into_element(),
             ],
         )
         .into_element(),
-        view()
-            .items_start()
-            .gap_2()
-            .child(crate::ui::disclosure_button("内核更新凭据", credentials))
-            .child(when(credentials, {
-                let data = data.clone();
-                move || {
-                    super::shared::group_surface()
-                        .w_full()
-                        .p(px(crate::ui::CONTENT_INSET))
-                        .child(setting_row(
-                            "GitHub token",
-                            token_entry(data.clone(), token_open, token_draft),
-                            "仅保存在本机 · GitHub 限额时使用",
-                        ))
-                }
-            }))
-            .child(token_dialog(
-                token_open,
-                token_draft,
-                data.clone(),
-                toasts.clone(),
-            ))
-            .into_element(),
     ])
     .child(save_bar(
         move || !conflict.get(),
@@ -315,6 +321,7 @@ fn geo_update_controls(
     data: DataStore,
     toasts: Toasts,
     download_draft: KernelDraft,
+    locations: Signal<bool>,
 ) -> impl IntoElement {
     let KernelDraft {
         custom_url: custom_draft,
@@ -324,16 +331,58 @@ fn geo_update_controls(
     } = download_draft;
     let geo =
         use_context::<crate::geo_manager::GeoManager>().expect("GeoManager context 由 App 提供");
+    let revision = geo.revision();
+    let files = crate::geo_manager::GeoManager::index(data.clone(), revision);
+    let details = {
+        let data = data.clone();
+        let dir = computed(move || data.geo_asset_dir());
+        computed(move || {
+            revision.get();
+            geo_details(dir.get().as_deref())
+        })
+    };
+    let update =
+        super::shared::request_geo_download(&geo, &data, &toasts, download_draft, GeoRequest::Both);
+    let busy = {
+        let geo = geo.clone();
+        computed(move || geo.downloading())
+    };
+    let rows = GEO_FILES.map(|file| {
+        let request = super::shared::request_geo_download(
+            &geo,
+            &data,
+            &toasts,
+            download_draft,
+            GeoRequest::One(file),
+        );
+        geo_file_row(file, files, details, busy, request)
+    });
     view()
         .flex_col()
         .gap_2()
-        .child(source_choices(
-            data.clone(),
-            custom_draft,
-            url_error,
-            custom_selected,
-            toasts.clone(),
-        ))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(geo_name("更新来源"))
+                .child(view().max_w(relative(1.0)).child(source_choices(
+                    data.clone(),
+                    custom_draft,
+                    url_error,
+                    custom_selected,
+                    toasts.clone(),
+                )))
+                .child(
+                    super::shared::geo_batch_button(&geo, update)
+                        .test_id("geo-all")
+                        .ml(auto())
+                        .w(geo_action_width)
+                        .h(auto())
+                        .min_h(px(36.0)),
+                ),
+        )
         .child(when(move || custom_selected.get(), {
             let data = data.clone();
             let toasts = toasts.clone();
@@ -389,7 +438,12 @@ fn geo_update_controls(
                                 .flex_1()
                                 .min_w(px(160.0)),
                             )
-                            .child(default_button("保存来源", save_enabled, save)),
+                            .child(
+                                compact_button("保存来源", save_enabled, save)
+                                    .w(geo_action_width)
+                                    .h(auto())
+                                    .min_h(px(36.0)),
+                            ),
                     )
                     .child(view().min_h(px(18.0)).child(when(
                         move || url_error.get().is_some(),
@@ -403,12 +457,31 @@ fn geo_update_controls(
                     .into_element()
             }
         }))
-        .child(view().flex_row().justify_end().child(download_action(
-            &geo,
-            data,
-            toasts,
-            download_draft,
-        )))
+        .child(crate::ui::hairline())
+        .child(view().test_id("geo-files").gap_2().children(rows))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(crate::ui::disclosure_button("存储位置与恢复", locations).px_0())
+                .child(geo_status(data, download_draft)),
+        )
+}
+
+const GEO_FILES: [GeoFile; 2] = [GeoFile::GeoSite, GeoFile::GeoIp];
+
+fn geo_action_width() -> Points {
+    px(24.0 + 56.0 * font_scale().max(1.0))
+}
+
+fn geo_name(label: &'static str) -> impl IntoElement {
+    text(label)
+        .ui_label()
+        .w(|| px(72.0 * font_scale().max(1.0)))
+        .text_color(|| theme().foreground)
 }
 
 fn geo_progress(label: &str, received: u64, total: Option<u64>) -> String {
@@ -425,45 +498,40 @@ fn geo_progress(label: &str, received: u64, total: Option<u64>) -> String {
 fn geo_status(data: DataStore, draft: KernelDraft) -> impl IntoElement {
     let geo =
         use_context::<crate::geo_manager::GeoManager>().expect("GeoManager context 由 App 提供");
-    let tick = use_context::<crate::probes::RelativeTimeTick>()
-        .expect("RelativeTimeTick context 由 App 提供");
     dynamic(move || {
-        let _beat = tick.nonce();
-        let col = view().flex_col().gap_1();
-        let status = match geo.phase() {
+        let col = view().max_w(relative(1.0)).min_w_0();
+        match geo.phase() {
             _ if draft.geo_dir_changed(&data.geo_asset_dir()) => {
-                col.child(crate::ui::meta_text("先保存目录，再下载资产"))
+                col.child(meta_text("请先保存目录"))
             }
-            crate::geo_manager::GeoPhase::Idle => col.child(file_status_line(&data)),
+            crate::geo_manager::GeoPhase::Idle => col.hidden(),
+            crate::geo_manager::GeoPhase::Current(message) => col.child(meta_text(message)),
             crate::geo_manager::GeoPhase::Downloading {
                 label,
                 received,
                 total,
             } => col.child(
-                text(geo_progress(label, received, total))
-                    .text_xs()
-                    .font_family(mono_family)
-                    .test_id("geo-progress")
-                    .text_color(move || theme().muted_foreground),
+                text(if received == 0 && total.is_none() {
+                    format!("正在核对 · {label}")
+                } else {
+                    geo_progress(label, received, total)
+                })
+                .text_xs()
+                .font_family(mono_family)
+                .test_id("geo-progress")
+                .text_color(move || theme().muted_foreground),
             ),
-            crate::geo_manager::GeoPhase::Done { saved_at: Some(at) } => col
-                .child(
-                    text(format!(
-                        "已更新 · {} · 下次连接生效",
-                        crate::probes::relative_label(at)
-                    ))
+            crate::geo_manager::GeoPhase::Done { saved_at: Some(_) } => col.child(
+                text("已更新 · 下次连接生效")
                     .text_xs()
                     .text_color(success_color()),
-                )
-                .child(file_status_line(&data)),
-            crate::geo_manager::GeoPhase::Done { saved_at: None } => col
-                .child(
-                    text("资产已更新，下次连接生效。来源和时间未保存，可重新下载")
-                        .text_xs()
-                        .test_id("geo-meta-warning")
-                        .text_color(crate::ui::warning_color),
-                )
-                .child(file_status_line(&data)),
+            ),
+            crate::geo_manager::GeoPhase::Done { saved_at: None } => col.child(
+                text("已更新 · 下次连接生效，来源和时间未保存")
+                    .text_xs()
+                    .test_id("geo-meta-warning")
+                    .text_color(crate::ui::warning_color),
+            ),
             crate::geo_manager::GeoPhase::Partial {
                 promoted,
                 label,
@@ -474,18 +542,13 @@ fn geo_status(data: DataStore, draft: KernelDraft) -> impl IntoElement {
                     .test_id("geo-error")
                     .text_color(destructive_color()),
             ),
-            crate::geo_manager::GeoPhase::Failed { message, .. } => col.child(
-                text(format!("下载失败：{message} · 请检查来源与目录"))
+            crate::geo_manager::GeoPhase::Failed { label, message } => col.child(
+                text(format!("{label} 下载失败：{message}"))
                     .text_xs()
                     .test_id("geo-error")
                     .text_color(destructive_color()),
             ),
-        };
-        view()
-            .min_h(px(40.0))
-            .flex_col()
-            .child(status)
-            .into_element()
+        }
     })
 }
 
@@ -539,96 +602,161 @@ fn source_choices(
     )
 }
 
-fn file_status_line(data: &DataStore) -> AnyElement {
-    let dir = data.geo_asset_dir();
-    match dir {
-        Some(dir) if !dir.as_os_str().is_empty() => {
-            let files = [GeoFile::GeoSite, GeoFile::GeoIp].map(|file| {
-                let name = file.file_name();
-                (dir.join(name).is_file(), name)
-            });
-            let mut rows = view()
-                .test_id("geo-files")
-                .flex_col()
-                .gap_1()
-                .children(files.map(|(ready, name)| {
-                    let (glyph, status, tint) = if ready {
-                        (crate::ui::IconName::Check, "已就绪", success_color())
+#[derive(Default, Clone, PartialEq)]
+struct GeoDetails {
+    starter: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    history: std::collections::BTreeMap<String, crate::geo_manager::GeoMeta>,
+}
+
+fn geo_details(dir: Option<&Path>) -> GeoDetails {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(dir) = dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        return GeoDetails {
+            starter: crate::data::is_starter(&dir.join(GeoFile::GeoSite.file_name())),
+            history: crate::geo_manager::read_history(dir),
+        };
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = dir;
+    GeoDetails::default()
+}
+
+fn geo_file_row(
+    file: GeoFile,
+    files: Memo<std::rc::Rc<xrz_model::GeoAssets>>,
+    details: Memo<GeoDetails>,
+    busy: Memo<bool>,
+    request: impl Fn() + 'static,
+) -> impl IntoElement {
+    let (id, name, target) = match file {
+        GeoFile::GeoSite => ("geosite", "域名库", "域名库"),
+        GeoFile::GeoIp => ("geoip", "IP 库", " IP 库"),
+    };
+    let action = move || {
+        if files.with(|assets| assets.missing(file)) {
+            "下载"
+        } else {
+            "更新"
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let tick = use_context::<crate::probes::RelativeTimeTick>().expect("RelativeTimeTick");
+    view()
+        .test_id(&format!("geo-row-{id}"))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(geo_name(name))
+        .child(
+            view()
+                .test_id(&format!("geo-state-{id}"))
+                .flex_1()
+                .min_w_0()
+                .child(dynamic(move || {
+                    let assets = files.get();
+                    let details = details.get();
+                    let starter = file == GeoFile::GeoSite && details.starter;
+                    let (status, color) = if assets.readable(file) {
+                        if starter {
+                            ("内置基础库 · 16 类，覆盖有限", theme().muted_foreground)
+                        } else {
+                            ("已就绪", success_color())
+                        }
+                    } else if !assets.missing(file) {
+                        (assets.status(file), crate::ui::warning_color())
+                    } else if file == GeoFile::GeoIp {
+                        ("未安装 · 可选", theme().muted_foreground)
                     } else {
-                        (
-                            crate::ui::IconName::Info,
-                            "缺失",
-                            crate::ui::warning_color(),
-                        )
+                        ("缺失", crate::ui::warning_color())
                     };
-                    view()
+                    let state = view()
                         .flex_row()
                         .items_center()
+                        .flex_wrap()
                         .gap_2()
-                        .child(crate::ui::icon(glyph, 14.0, tint))
-                        .child(
-                            text(format!("{name} {status}"))
-                                .text_xs()
-                                .font_family(mono_family)
-                                .text_color(|| theme().foreground),
-                        )
-                }));
-            if files.iter().all(|(ready, _)| *ready)
-                && let Some(meta) = geo_meta_hint(&dir)
-            {
-                rows = rows.child(crate::ui::meta_text(meta));
-            }
-            rows.into_element()
-        }
-        _ => text("首次下载将自动设置资产目录")
-            .test_id("geo-files")
-            .ui_hint()
-            .text_color(|| theme().muted_foreground)
-            .into_element(),
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn geo_meta_hint(dir: &std::path::Path) -> Option<String> {
-    crate::geo_manager::read_meta(dir).map(|meta| {
-        format!(
-            "{} · {}",
-            crate::probes::relative_label(meta.updated_at),
-            meta.source
+                        .child(text(status).ui_hint().text_color(color));
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if assets.readable(file)
+                        && !starter
+                        && let Some(meta) = details.history.get(file.file_name())
+                    {
+                        let _beat = tick.nonce();
+                        return state.child(meta_text(format!(
+                            "{} · {}",
+                            crate::probes::relative_label(meta.updated_at),
+                            meta.source
+                        )));
+                    }
+                    state
+                })),
         )
-    })
+        .child(
+            compact_button(action, move || !busy.get(), request)
+                .accessibility_label(move || {
+                    Some(SharedString::from(format!("{}{target}", action())))
+                })
+                .test_id(&format!("geo-action-{id}"))
+                .w(geo_action_width)
+                .h(auto())
+                .min_h(px(36.0)),
+        )
 }
 
-#[cfg(target_arch = "wasm32")]
-fn geo_meta_hint(_dir: &std::path::Path) -> Option<String> {
-    None
-}
-
-fn download_action(
-    geo: &crate::geo_manager::GeoManager,
-    data: DataStore,
-    toasts: Toasts,
-    draft: KernelDraft,
-) -> impl IntoElement {
-    let geo = geo.clone();
-    let request: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(super::shared::request_geo_download(
-        &geo, &data, &toasts, draft,
-    ));
-    dynamic(move || {
-        if geo.downloading() {
-            default_button("取消下载", || true, {
-                let geo = geo.clone();
-                move || geo.cancel()
-            })
-            .into_element()
-        } else {
-            default_button("下载 geo 资产", || true, {
+fn restore_site(data: DataStore, toasts: Toasts, draft: KernelDraft) -> impl IntoElement {
+    let geo = use_context::<crate::geo_manager::GeoManager>().expect("GeoManager");
+    let request =
+        super::shared::request_geo_download(&geo, &data, &toasts, draft, GeoRequest::Bundled);
+    let confirm = signal(false);
+    let default_dir = data.dir().join("geo");
+    let existing = default_dir.join("geosite.dat");
+    let managed = move || data.geo_asset_dir().is_none_or(|dir| dir == default_dir);
+    let idle = geo.clone();
+    let show = managed.clone();
+    view()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap_2()
+        .child(default_button(
+            "使用内置域名库",
+            move || show() && !idle.downloading() && !confirm.get(),
+            move || confirm.set(true),
+        ))
+        .child(when(
+            {
+                let managed = managed.clone();
+                move || !managed()
+            },
+            || crate::ui::meta_text("清除自定义目录并保存后可使用内置库"),
+        ))
+        .child(when(confirm, {
+            let request = std::rc::Rc::new(request);
+            move || {
                 let request = request.clone();
-                move || request()
-            })
-            .into_element()
-        }
-    })
+                let managed = managed.clone();
+                let idle = geo.clone();
+                view()
+                    .flex_row()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(crate::ui::meta_text(if existing.exists() {
+                        "将替换当前域名库，保留 IP 库"
+                    } else {
+                        "离线安装基础域名库"
+                    }))
+                    .child(default_button("取消", || true, move || confirm.set(false)))
+                    .child(default_button(
+                        "确认使用",
+                        move || managed() && !idle.downloading(),
+                        move || {
+                            confirm.set(false);
+                            request();
+                        },
+                    ))
+            }
+        }))
 }
 
 fn pick_geo_dir(draft: KernelDraft, toasts: Toasts) -> impl Fn() + 'static {
@@ -755,7 +883,7 @@ fn token_dialog_body(
     draft: Signal<String>,
     data: DataStore,
     toasts: Toasts,
-) -> (AnyElement, AnyElement) {
+) -> (AnyElement, View) {
     let saved = data.settings().kernel_token;
     let hint = saved
         .as_ref()
@@ -828,23 +956,22 @@ fn token_dialog_body(
         Some(hint) => body.child(meta_text(hint)),
         None => body,
     };
-    let actions = view()
-        .flex_wrap()
-        .flex_row()
-        .justify_end()
-        .items_center()
-        .gap_2()
-        .child(default_button("清除 token", move || has_saved, {
-            let clear = clear.clone();
-            move || clear()
-        }))
+    let actions = crate::ui::dialog_actions()
+        .child(
+            view()
+                .mr(auto())
+                .child(default_button("清除 token", move || has_saved, {
+                    let clear = clear.clone();
+                    move || clear()
+                })),
+        )
         .child(default_button("取消", || true, move || open.set(false)))
         .child(primary_button(
             "保存 token",
             move || !draft.get().trim().is_empty(),
             move || save(),
         ));
-    (body.into_element(), actions.into_element())
+    (body.into_element(), actions)
 }
 
 fn tail4(token: &str) -> &str {

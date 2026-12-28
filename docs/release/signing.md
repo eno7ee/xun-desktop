@@ -36,7 +36,7 @@ Windows 与 macOS 发布物的签名、公证由 `.github/workflows/ci.yml` 的�
 
 `nsh package --target macos` 不带 `--sign`，由项目独立签名与公证。
 
-1. 注入并校验固定版本的 `Contents/Helpers/xun`，放入许可与可选 Geo 资源。随后向临时钥匙串导入 `.p12`，用 `security find-identity` 取签名身份；找不到可用身份即失败。
+1. 注入并校验固定版本的 `Contents/Helpers/xun`，放入许可与 GeoSite 基础库。随后向临时钥匙串导入 `.p12`，用 `security find-identity` 取签名身份；找不到可用身份即失败。
 2. 用 `codesign --force --timestamp --options runtime` 先签内核并验签，再签 `XUN Desktop.app` 并递归验签。裸 `XUNDesktop` 从已签名包的 `Contents/MacOS/XUNDesktop` 复制，不再单独签名。
 3. `ditto` 压缩后用 `xcrun notarytool submit --wait` 提交公证；成功后 `xcrun stapler staple` 装订，`stapler validate` 与 `spctl --assess --type execute` 复核，再重新压缩上传。
 4. 无论成败都删除临时钥匙串。

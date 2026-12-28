@@ -16,6 +16,58 @@ use xrz_share::parse;
 pub const TEST_REALITY_PUBLIC_KEY: &str = "ADGUQsFFkQEMLnEeykWWFJ_Iwyk4zb3LSwCVrBIt1Hg";
 
 #[track_caller]
+pub fn assert_dialog_actions(app: &Headless, card: &str, labels: &[&str]) {
+    let nodes = app.screen().layout_nodes();
+    let visible = |selector: &str| {
+        let id = app.screen().id(selector).unwrap();
+        let node = nodes.iter().find(|n| n.id == id).unwrap();
+        assert!(!node.hidden && node.bounds.size.height.0 > 0., "{selector}");
+        let mut parent = node.parent;
+        while let Some(p) = nodes.iter().find(|n| n.id == parent) {
+            if p.clips || p.scroll.is_some() {
+                assert!(
+                    node.bounds.is_contained_within(&p.bounds),
+                    "{selector}: {:?} 超出 {:?}",
+                    node.bounds,
+                    p.bounds
+                );
+            }
+            parent = p.parent;
+        }
+        node.bounds
+    };
+    let frame = visible(card);
+    let right = frame.right().0 - 21.;
+    let bottom = frame.bottom().0 - 21.;
+    let buttons = labels
+        .iter()
+        .map(|label| {
+            let button = visible(&format!("{card} >> role:button[{label}]"));
+            assert!(
+                button.left().0 >= frame.left().0 + 20. && button.right().0 <= right + 1.,
+                "{label} {button:?} {frame:?}"
+            );
+            button
+        })
+        .collect::<Vec<_>>();
+    for pair in buttons.windows(2) {
+        let [a, b] = pair else { unreachable!() };
+        if (a.top().0 - b.top().0).abs() <= 1. {
+            assert!((b.left().0 - a.right().0 - 8.).abs() <= 1., "{a:?} {b:?}");
+        } else {
+            assert!(b.top().0 >= a.bottom().0 + 7., "{a:?} {b:?}");
+            assert!((a.right().0 - right).abs() <= 1.);
+        }
+    }
+    let last = buttons.last().unwrap();
+    assert!((last.right().0 - right).abs() <= 1., "{last:?} {frame:?}");
+    assert!((last.bottom().0 - bottom).abs() <= 1., "{last:?} {frame:?}");
+    if buttons.len() == 1 {
+        assert!(last.size.width.0 < (frame.size.width.0 - 42.) / 2.);
+    }
+}
+
+#[track_caller]
 pub fn assert_button_names(app: &Headless, expected: &[&str]) {
     let tree = app.screen().accessibility(None).unwrap().unwrap();
     let mut pending = vec![&tree];

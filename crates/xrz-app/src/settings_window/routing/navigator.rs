@@ -1,8 +1,8 @@
-use super::super::shared::form_dialog;
+use super::super::shared::{close_footer, dialog_footer, form_dialog};
 use super::{
     DataStore, GeoAssets, Nav, RoutingPrefs, RoutingRule, Tab, Toasts, advanced, compact_button,
-    default_button, destructive_color, outlet_label, presets::preset_missing, radio_chip,
-    rule_title, warning_color,
+    destructive_color, outlet_label, presets::preset_missing, radio_chip, rule_title,
+    warning_color,
 };
 use nsh_base::radio_group;
 use nsh_core::prelude::*;
@@ -393,8 +393,7 @@ impl Browser {
                         .collect::<Vec<_>>();
                     (
                         view().gap_2().children(rows).into_element(),
-                        default_button("关闭", || true, move || self.details.set(false))
-                            .into_element(),
+                        close_footer(move || self.details.set(false)),
                     )
                 },
             ))
@@ -423,6 +422,7 @@ impl Browser {
             move || {
                 let preset = xrz_model::RULE_PRESETS
                     .iter()
+                    .chain([&xrz_model::routing::CN_DOMAINS])
                     .find(|p| Some(p.id) == self.preset.get())
                     .expect("已选择预设");
                 let original = self.rules.get();
@@ -529,15 +529,9 @@ impl Browser {
                     }
                 }
                 let toasts = toasts.clone();
-                let actions = view()
-                    .flex_row()
-                    .gap_2()
-                    .child(default_button(
-                        "取消",
-                        || true,
-                        move || self.preview_open.set(false),
-                    ))
-                    .child(crate::ui::primary_button(
+                let actions = dialog_footer(
+                    move || self.preview_open.set(false),
+                    crate::ui::primary_button(
                         "加入草稿",
                         move || added > 0 && preset_missing(preset, &geo.get()).is_empty(),
                         move || {
@@ -554,8 +548,10 @@ impl Browser {
                                 toasts.info(format!("已添加 {} {added} 条规则", preset.name));
                             }
                         },
-                    ));
-                (body.into_element(), actions.into_element())
+                    )
+                    .into_element(),
+                );
+                (body.into_element(), actions)
             },
         )
     }

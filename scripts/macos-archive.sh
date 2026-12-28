@@ -51,12 +51,23 @@ if [ -e "$geo" ] || [ -L "$geo" ]; then
     echo "error: geo 资源路径必须是目录：$geo" >&2
     exit 1
   fi
+  geo_files=(geosite.dat NOTICE.txt)
+  if [ -f "$geo/domains.txt" ] && [ ! -L "$geo/domains.txt" ]; then
+    for directory in "$geo" "$app_geo" "$check_geo"; do
+      if [ -e "$directory/geoip.dat" ] || [ -L "$directory/geoip.dat" ]; then
+        echo "error: 基础域名库不能混入 geoip.dat：$directory" >&2
+        exit 1
+      fi
+    done
+  else
+    geo_files+=(geoip.dat)
+  fi
   for directory in "$app_geo" "$check_geo"; do
     if [ ! -d "$directory" ] || [ -L "$directory" ]; then
       echo "error: 缺少 geo 资源目录：$directory" >&2
       exit 1
     fi
-    for name in geoip.dat geosite.dat NOTICE.txt; do
+    for name in "${geo_files[@]}"; do
       file="$directory/$name"
       if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -s "$file" ]; then
         echo "error: geo 资源缺失或无效：$file" >&2
@@ -69,7 +80,7 @@ if [ -e "$geo" ] || [ -L "$geo" ]; then
       exit 1
     fi
   done
-  for name in geoip.dat geosite.dat NOTICE.txt; do
+  for name in "${geo_files[@]}"; do
     cmp "$geo/$name" "$app_geo/$name"
     cmp "$app_geo/$name" "$check_geo/$name"
   done

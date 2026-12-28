@@ -311,7 +311,6 @@ pub(super) fn manual_tab_body(
                 .flex_col()
                 .gap(px(6.0))
                 .px_1()
-                .py_1()
                 .child(when(
                     move || edit_hint.get().is_some(),
                     move || {

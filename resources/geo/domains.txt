@@ -1,0 +1,16 @@
+private localhost local home.arpa lan
+category-ads-all doubleclick.net googlesyndication.com googleadservices.com adservice.google.com ads.youtube.com ad.doubleclick.net
+cn cn baidu.com bdstatic.com bdimg.com jd.com 360buyimg.com taobao.com tmall.com alipay.com alicdn.com aliyun.com amap.com qq.com weixin.qq.com wechat.com gtimg.com qpic.cn tencent.com bilibili.com bilivideo.com hdslb.com zhihu.com zhimg.com douban.com doubanio.com weibo.com sina.com 163.com 126.com 126.net netease.com xiaohongshu.com xhscdn.com douyin.com toutiao.com bytedance.com meituan.com dianping.com ctrip.com ele.me youku.com iqiyi.com sohu.com sogou.com mi.com huawei.com gitee.com csdn.net juejin.cn deepseek.com
+openai openai.com chatgpt.com oaistatic.com oaiusercontent.com
+anthropic anthropic.com claude.ai claude.com claudeusercontent.com
+google-gemini gemini.google.com aistudio.google.com generativelanguage.googleapis.com ai.google.dev
+perplexity perplexity.ai pplx.ai
+midjourney midjourney.com
+huggingface huggingface.co hf.co huggingface.space
+telegram telegram.org t.me telegram.me telegram.dog telegra.ph tdesktop.com
+github github.com github.io githubassets.com githubusercontent.com github.dev githubcopilot.com ghcr.io
+netflix netflix.com netflix.net nflxvideo.net nflxso.net nflxext.com nflximg.net nflximg.com
+disney disneyplus.com disney-plus.net disney.com dssott.com bamgrid.com
+hbo hbo.com hbomax.com max.com hbonow.com
+primevideo primevideo.com amazonvideo.com aiv-cdn.net aiv-delivery.net
+youtube youtube.com youtu.be youtube-nocookie.com googlevideo.com ytimg.com youtubei.googleapis.com

@@ -377,6 +377,16 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("未审批 geo 资源", result.stderr)
 
+    def test_starter_archive(self):
+        source = self.root / "resources/geo"
+        shutil.copytree(ROOT / "resources/geo", source)
+        dest = self.app() / "Contents/Resources/geo"
+        dest.mkdir()
+        for name in ("geosite.dat", "NOTICE.txt"):
+            shutil.copy2(source / name, dest / name)
+        result = self.run_archive()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_geo_assets_are_checked_when_present(self):
         self.add_geo()
         with tempfile.TemporaryDirectory() as backup:

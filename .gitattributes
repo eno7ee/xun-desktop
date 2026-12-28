@@ -3,3 +3,6 @@
 *.sh text eol=lf
 KERNEL_VERSION text eol=lf
 .githooks/pre-push text eol=lf
+resources/geo/*.dat binary
+resources/geo/*.txt text eol=lf
+resources/geo/SHA256SUMS text eol=lf

@@ -696,7 +696,7 @@ fn switching_sections_preserves_geo_until_explicit_discard() {
         .unwrap();
     app.type_text("id:geo-dir", "/tmp/xrz-draft-geo").unwrap();
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/先保存 geo 资产目录/", Duration::from_secs(10))
         .expect("目录草案未保存时不得把资产下载到旧目录");
 
@@ -808,6 +808,7 @@ fn kernel_token_dialog_saves_to_settings() {
     app.press("label:GitHub token").unwrap();
     app.wait_for_within("text:GitHub 只读 token", Duration::from_secs(10))
         .unwrap();
+    super::assert_form_actions(&app, &["取消", "保存 token"]);
     app.type_text("id:kernel-token", "ghp_test_token").unwrap();
     pump(&mut app);
     app.press("保存 token").unwrap();

@@ -92,6 +92,13 @@ pub struct Client {
     token: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum GeoStage {
+    Current,
+    CheckSupplement,
+    Downloaded,
+}
+
 impl Client {
     pub fn new(token: Option<String>, proxy_endpoint: Option<&str>) -> Self {
         Self::with_endpoint(KERNEL_REPO, DEFAULT_API_BASE, token, proxy_endpoint)
@@ -248,15 +255,49 @@ impl Client {
         }
     }
 
-    pub fn download_from_staged(
+    pub(crate) fn stage_geo_if_changed(
         &self,
         asset_url: &str,
         checksum_url: &str,
         asset: &str,
         dest_dir: &Path,
+        local_suffix: Option<&[u8]>,
         progress: impl FnMut(Progress) -> bool,
-    ) -> Result<PathBuf, UpdateError> {
+    ) -> Result<GeoStage, UpdateError> {
         let expected = self.fetch_checksum(checksum_url, asset, MAX_TEXT_BYTES)?;
+        let path = dest_dir.join(asset);
+        if let Ok(meta) = path.symlink_metadata()
+            && meta.is_file()
+            && meta.len() <= MAX_ASSET_BYTES
+            && let Ok(mut file) = File::open(path)
+        {
+            let mut hash = Hasher::new();
+            let suffix = local_suffix.unwrap_or_default();
+            let prefix_len = meta.len().saturating_sub(suffix.len() as u64);
+            if std::io::copy(&mut (&mut file).take(prefix_len), &mut hash).is_ok() {
+                let mut tail = Vec::new();
+                if file
+                    .take(suffix.len() as u64 + 1)
+                    .read_to_end(&mut tail)
+                    .is_ok()
+                {
+                    if !suffix.is_empty()
+                        && tail == suffix
+                        && Sha256::from_bytes(hash.clone().finalize().into()) == expected
+                    {
+                        return Ok(GeoStage::Current);
+                    }
+                    hash.update(tail);
+                    if Sha256::from_bytes(hash.finalize().into()) == expected {
+                        return Ok(if suffix.is_empty() {
+                            GeoStage::Current
+                        } else {
+                            GeoStage::CheckSupplement
+                        });
+                    }
+                }
+            }
+        }
         self.stream_to_part(
             asset_url,
             asset,
@@ -264,7 +305,8 @@ impl Client {
             dest_dir,
             progress,
             MAX_ASSET_BYTES,
-        )
+        )?;
+        Ok(GeoStage::Downloaded)
     }
 
     pub fn promote_staged(part_path: &Path) -> Result<PathBuf, UpdateError> {
@@ -1555,6 +1597,93 @@ mod tests {
         let (base, _) = serve(vec![bytes("application/json", b"{}".to_vec())]);
         let error = client(&base, None).check().unwrap_err();
         assert!(matches!(error, UpdateError::BadRelease { .. }), "{error}");
+    }
+
+    #[test]
+    fn geo_compares_the_upstream_hash_only_with_an_exact_local_supplement() {
+        let dir = temp_dir("geo-supplement");
+        let payload = b"upstream";
+        let suffix = b"local";
+        let sum = format!("{}  geosite.dat\n", sha256_hex(payload));
+        let (base, requests) = serve(vec![
+            bytes("text/plain", sum.as_bytes().to_vec()),
+            bytes("text/plain", sum.as_bytes().to_vec()),
+            bytes("text/plain", sum.as_bytes().to_vec()),
+            bytes("application/octet-stream", payload.to_vec()),
+            bytes("text/plain", sum.into_bytes()),
+            bytes("application/octet-stream", payload.to_vec()),
+        ]);
+        let client = client(&base, None);
+        let check = |suffix| {
+            client
+                .stage_geo_if_changed(
+                    &format!("{base}/asset"),
+                    &format!("{base}/checksum"),
+                    "geosite.dat",
+                    &dir,
+                    suffix,
+                    |_| true,
+                )
+                .unwrap()
+        };
+        fs::write(dir.join("geosite.dat"), b"upstreamlocal").unwrap();
+        assert_eq!(check(Some(suffix)), GeoStage::Current);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        fs::write(dir.join("geosite.dat"), payload).unwrap();
+        assert_eq!(check(Some(suffix)), GeoStage::CheckSupplement);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        fs::write(dir.join("geosite.dat"), b"upstreamlocal").unwrap();
+        assert_eq!(check(None), GeoStage::Downloaded);
+        fs::write(dir.join("geosite.dat"), b"upstreamother").unwrap();
+        assert_eq!(check(Some(suffix)), GeoStage::Downloaded);
+        assert_eq!(requests.lock().unwrap().len(), 6);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn geo_skips_verified_local_bytes_and_fetches_only_changed_files() {
+        let dir = temp_dir("geo-unchanged");
+        let path = dir.join("geosite.dat");
+        let payload = b"new geo database";
+        let sum = format!("{}  geosite.dat\n", sha256_hex(payload));
+        let (base, requests) = serve(vec![
+            bytes("text/plain", sum.as_bytes().to_vec()),
+            bytes("text/plain", sum.into_bytes()),
+            bytes("application/octet-stream", payload.to_vec()),
+        ]);
+        let client = client(&base, None);
+        let check = || {
+            client
+                .stage_geo_if_changed(
+                    &format!("{base}/asset"),
+                    &format!("{base}/checksum"),
+                    "geosite.dat",
+                    &dir,
+                    None,
+                    |_| true,
+                )
+                .unwrap()
+        };
+        fs::write(&path, payload).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        assert_eq!(check(), GeoStage::Current);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+        assert!(!dir.join("geosite.dat.part").exists());
+        fs::write(&path, b"old geo database").unwrap();
+        assert_eq!(check(), GeoStage::Downloaded);
+        assert_eq!(fs::read(&path).unwrap(), b"old geo database");
+        assert_eq!(fs::read(dir.join("geosite.dat.part")).unwrap(), payload);
+        assert_eq!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/checksum", "/checksum", "/asset"]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
