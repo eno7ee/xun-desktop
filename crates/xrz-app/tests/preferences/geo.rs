@@ -654,6 +654,8 @@ fn offline_site_then_ip_only_preserves_the_other_library() {
     assert!(seen.lock().unwrap().is_empty());
     app.press("下载 IP 库").unwrap();
     app.wait_for_within("更新 IP 库", wait).unwrap();
+    app.wait_for_within("id:geo-all >> text:全部更新", wait)
+        .unwrap();
     assert_eq!(std::fs::read(&site).unwrap(), original);
     assert_eq!(std::fs::read(dir.join("geo/geoip.dat")).unwrap(), VALID_IP);
     assert_eq!(seen.lock().unwrap().len(), 1);
@@ -662,11 +664,14 @@ fn offline_site_then_ip_only_preserves_the_other_library() {
     app.wait_for_gone("text:/内置基础库/", wait).unwrap();
     app.wait_for_within("id:geo-row-geosite >> text:已就绪", wait)
         .unwrap();
+    app.wait_for_within("id:geo-all >> text:全部更新", wait)
+        .unwrap();
     assert_eq!(
         app.screen().count("id:geo-row-geosite >> text:域名库"),
         Ok(1)
     );
     assert_eq!(std::fs::read(&site).unwrap(), supplemented_site());
+    assert_eq!(std::fs::read(dir.join("geo/geoip.dat")).unwrap(), VALID_IP);
     assert_eq!(seen.lock().unwrap().len(), 2);
     assert!(seen.lock().unwrap()[1].contains("/geosite.dat "));
     drop(app);
