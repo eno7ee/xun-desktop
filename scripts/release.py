@@ -101,6 +101,34 @@ def verify_geo_archive(path, prefix, source):
     return {prefix + name: source / name for name in geo_assets.WHITELIST}
 
 
+def verify_windows(directory, version, source_geo):
+    win = f"xun-desktop-{version}-windows-x86_64"
+    assets = inventory(directory, {win + ".exe", win + ".zip", "README-windows.txt"})
+    win_geo = verify_geo_archive(assets[win + ".zip"], "XUN Desktop/bin/geo/", source_geo)
+    verify_archive(assets[win + ".zip"], {
+        "XUN Desktop/XUN Desktop.exe": assets[win + ".exe"],
+        "XUN Desktop/README.txt": assets["README-windows.txt"],
+        **win_geo,
+    }, ["XUN Desktop/bin/xun.exe", "XUN Desktop/nsh/app.json",
+        "XUN Desktop/LICENSE.txt", "XUN Desktop/Geist-OFL.txt"],
+        forbidden={"xun desktop-setup.exe"})
+    return assets
+
+
+def collect_preview(directory, version):
+    validate_version(version, None)
+    if "-preview." not in version:
+        raise ValueError("Windows preview requires a preview version")
+    assets = verify_windows(directory, version, geo_source())
+    notice = assets["README-windows.txt"].read_text(encoding="utf-8")
+    if f"v{version} · Windows x64 未签名预览版" not in notice:
+        raise ValueError("missing unsigned preview notice")
+    manifest = directory / "SHA256SUMS-windows.txt"
+    manifest.write_text("".join(f"{digest(assets[name])}  {name}\n" for name in sorted(assets)))
+    assets[manifest.name] = manifest
+    return assets
+
+
 def verify_candidate(root, version):
     prefix = f"xun-desktop-{version}"
     folders = {"xun-desktop-windows", "xun-desktop-macos"}
@@ -119,8 +147,8 @@ def verify_candidate(root, version):
             raise ValueError(f"invalid Linux checksums for {arch}")
         linux_lines.extend(lines)
         assets.update(files)
-    win = f"{prefix}-windows-x86_64"
-    assets.update(inventory(root / "xun-desktop-windows", {win + ".exe", win + ".zip", "README-windows.txt"}))
+    source_geo = geo_source()
+    assets.update(verify_windows(root / "xun-desktop-windows", version, source_geo))
     mac_dir = root / "xun-desktop-macos"
     stems = [f"{prefix}-macos-{arch}" for arch in ("x86_64", "aarch64")]
     candidates = [stem for stem in stems if (mac_dir / stem).is_file()]
@@ -130,15 +158,6 @@ def verify_candidate(root, version):
     if not mac.endswith("-aarch64"):
         raise ValueError(f"unsupported macOS architecture: {mac}")
     assets.update(inventory(mac_dir, {mac, mac + ".zip", "README.txt"}))
-    source_geo = geo_source()
-    win_geo = verify_geo_archive(assets[win + ".zip"], "XUN Desktop/bin/geo/", source_geo)
-    verify_archive(assets[win + ".zip"], {
-        "XUN Desktop/XUN Desktop.exe": assets[win + ".exe"],
-        "XUN Desktop/README.txt": assets["README-windows.txt"],
-        **win_geo,
-    }, ["XUN Desktop/bin/xun.exe", "XUN Desktop/nsh/app.json",
-        "XUN Desktop/LICENSE.txt", "XUN Desktop/Geist-OFL.txt"],
-        forbidden={"xun desktop-setup.exe"})
     mac_geo = verify_geo_archive(assets[mac + ".zip"], MAC_GEO_PREFIX, source_geo)
     verify_archive(assets[mac + ".zip"], {
         "XUN Desktop.app/Contents/MacOS/XUNDesktop": assets[mac],
@@ -182,6 +201,9 @@ def gh(*args):
 
 
 def publish(tag, sha, assets):
+    version = tag.removeprefix("v")
+    validate_version(version, tag)
+    preview = "-preview." in version
     repo = "repos/{owner}/{repo}"
     releases = f"{repo}/releases"
 
@@ -196,14 +218,28 @@ def publish(tag, sha, assets):
     if tag in existing.splitlines():
         raise ValueError(f"release or draft already exists: {tag}")
     expected = {name: (path.stat().st_size, "sha256:" + digest(path)) for name, path in assets.items()}
-    gh("release", "create", tag, "--draft", "--verify-tag", "--generate-notes",
+    notes = ["--generate-notes"]
+    if preview:
+        notes = ["--prerelease", "--notes", (
+            "**Windows x64 · 未签名预览版 / Unsigned preview**\n\n"
+            f"下载 `xun-desktop-{version}-windows-x86_64.zip`，对照 `SHA256SUMS-windows.txt` "
+            "核对 SHA-256 后完整解压，运行 `XUN Desktop.exe`。Windows 可能提示未知发布者。"
+            "独立 EXE 不含内核和运行时文件。\n\n"
+            "Download and extract the full ZIP. Verify its SHA-256 against "
+            "`SHA256SUMS-windows.txt` before opening. The standalone EXE omits the core and runtime."
+        )]
+    gh("release", "create", tag, "--draft", "--verify-tag", *notes,
        "--title", f"XUN Desktop {tag}", *assets.values())
     release_id = gh("release", "view", tag, "--json", "databaseId", "--jq", ".databaseId")
     endpoint = f"{releases}/{int(release_id)}"
-    verify_draft(json.loads(gh("api", endpoint)), tag, expected)
+    draft = json.loads(gh("api", endpoint))
+    verify_draft(draft, tag, expected)
+    if draft.get("prerelease", False) is not preview:
+        raise ValueError("wrong release channel on draft")
     check_tag()
     print(gh("api", endpoint, "--method", "PATCH", "-F", "draft=false",
-             "-f", "make_latest=true", "--jq", ".html_url"))
+             "-F", f"prerelease={str(preview).lower()}",
+             "-f", f"make_latest={str(not preview).lower()}", "--jq", ".html_url"))
 
 
 if __name__ == "__main__":
@@ -212,15 +248,19 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--verify", type=Path, metavar="ARTIFACTS")
     mode.add_argument("--publish", type=Path, metavar="ARTIFACTS")
+    mode.add_argument("--publish-preview", type=Path, metavar="WINDOWS")
     args = parser.parse_args()
     version = preflight(ROOT, args.tag)
     print(f"XUN Desktop {version}")
     if args.verify:
         assets, checksums = verify_candidate(args.verify, version)
         print(f"Verified {len(checksums)} Linux packages and both desktop archives")
-    if args.publish:
+    if args.publish or args.publish_preview:
         if (os.getenv("GITHUB_REPOSITORY") != "eno7ee/xun-desktop"
                 or args.tag != f"v{version}" or os.getenv("GITHUB_EVENT_NAME") != "push"
+                or bool(args.publish_preview) != ("-preview." in version)
                 or os.getenv("GITHUB_REF") != f"refs/tags/{args.tag}"):
             parser.error("publishing requires a matching tag push")
-        publish(args.tag, os.environ["GITHUB_SHA"], collect(args.publish, version))
+        assets = (collect_preview(args.publish_preview, version) if args.publish_preview
+                  else collect(args.publish, version))
+        publish(args.tag, os.environ["GITHUB_SHA"], assets)

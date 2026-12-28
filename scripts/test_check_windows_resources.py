@@ -112,6 +112,15 @@ def build_pe(icon_count=2, group_count=None, file_version=(0, 1, 0, 0),
 
 
 class CheckerTests(unittest.TestCase):
+    def test_preview_requires_full_product_string_and_numeric_patch_and_build(self):
+        exe = build_pe(file_version=(0, 2, 1, 6), product_version=(0, 2, 1, 0),
+                       strings=(b'VS_VERSION_INFO', b'XUN Desktop', b'0.2.1-preview.10', b'xrz-app.exe'))
+        checker.check(exe, '0.2.1-preview.10', 'XUN Desktop', 'xrz-app', file_build=6)
+        for version, build in [('0.2.1-preview.1', 6), ('0.2.1', 6), ('0.2.1-preview.10', 5),
+                               ('0.2.0-preview.10', 6), ('0.2.1-preview.01', 6)]:
+            with self.subTest(version=version, build=build), self.assertRaises(checker.CheckError):
+                checker.check(exe, version, 'XUN Desktop', 'xrz-app', file_build=build)
+
     def test_accepts_matching_resources(self):
         report = checker.check(build_pe(), '0.1.0', 'XUN Desktop', 'xrz-app')
         self.assertIn('icon images 2', report)

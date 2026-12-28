@@ -22,12 +22,9 @@ fn main() {
     let icon = manifest.join("assets").join("app-icon.ico");
     let icon = icon.to_string_lossy().replace('\\', "/");
     let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    let mut parts = version
-        .split('.')
-        .map(|part| part.parse::<u64>().unwrap_or(0));
-    let major = parts.next().unwrap_or(0);
-    let minor = parts.next().unwrap_or(0);
-    let patch = parts.next().unwrap_or(0);
+    let major = env!("CARGO_PKG_VERSION_MAJOR");
+    let minor = env!("CARGO_PKG_VERSION_MINOR");
+    let patch = env!("CARGO_PKG_VERSION_PATCH");
 
     let source = format!(
         "#define VOS_NT_WINDOWS32 0x00040004L\n\

@@ -64,7 +64,7 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn("  workflow_dispatch:\n    inputs:", triggers)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", self.workflow)
 
-    def test_unsigned_windows_package_is_manual_only(self):
+    def test_windows_test_package_is_manual_only(self):
         windows = self.workflow.split("\n  windows-bundle:", 1)[1].split("\n  macos:", 1)[0]
         self.assertRegex(self.workflow, r"windows_test:\n +description: .+\n +type: boolean\n +default: false")
         self.assertIn("needs: [linux, windows]", windows)
@@ -74,6 +74,29 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn("if: env.TEST_ARTIFACT != 'true'", windows)
         self.assertIn("if: steps.win_sign.outputs.present == 'true'", windows)
         self.assertNotIn("refs/heads/main", windows)
+
+    def test_preview_requires_both_gates_and_does_not_enter_signed_release(self):
+        jobs = self.workflow.split("\njobs:\n", 1)[1]
+        sections = re.split(r"^  ([\w-]+):\n", jobs, flags=re.MULTILINE)
+        jobs = dict(zip(sections[1::2], sections[2::2]))
+        self.assertLess(jobs["linux"].index('scripts/release.py --tag "$RELEASE_TAG"'),
+                        jobs["linux"].index('if [[ "$RELEASE_TAG" == v*-preview.* ]]'))
+        for job in ("linux-bundle", "macos"):
+            self.assertIn("success() && needs.linux.outputs.windows_preview != 'true'", jobs[job])
+        win = jobs["windows-bundle"]
+        self.assertIn("if: env.TEST_ARTIFACT != 'true' && env.WINDOWS_PREVIEW != 'true'", win)
+        self.assertIn("WINDOWS_PREVIEW: ${{ github.event_name == 'push' && needs.linux.outputs.windows_preview == 'true' }}", win)
+        self.assertIn("Windows x64 未签名预览版", win)
+        self.assertIn('发布 tag 必须配置 WINDOWS_CERT_PFX_B64', win)
+        self.assertEqual({name for name, job in jobs.items() if "contents: write" in job},
+                         {"publish", "publish-preview"})
+        preview = jobs["publish-preview"]
+        self.assertIn("environment: release", preview)
+        self.assertIn("needs: [linux, windows, windows-bundle]", preview)
+        self.assertIn("if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.linux.outputs.windows_preview == 'true'", preview)
+        self.assertIn("name: xun-desktop-windows", preview)
+        self.assertIn('--publish-preview artifacts', preview)
+        self.assertNotIn('--publish-preview', jobs["publish"])
 
     def test_fast_build_is_manual_unsigned_and_isolated(self):
         self.assertRegex(self.workflow, r"fast:\n +description: .+\n +type: boolean\n +default: false")
