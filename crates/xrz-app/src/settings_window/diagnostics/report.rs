@@ -3,7 +3,7 @@ use super::snapshot::{Check, Snapshot, Sources, Status};
 use crate::settings_window::shared::{
     dialog_footer, fact_line, form_dialog, section_scroll, setting_group,
 };
-use crate::ui::{self, IconName, Toasts, Typography, copy_with_toast, save_private};
+use crate::ui::{self, IconName, Toasts, Typography, VisualRole, copy_with_toast, save_private};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use std::fmt::Write;
@@ -200,30 +200,29 @@ impl Preview {
     }
 }
 
-fn reading(check: &Check, recent: bool) -> View {
-    let (glyph, tint) = match check.status {
-        Status::Passed => (IconName::Check, ui::success_color()),
+fn reading_style(status: Status, recent: bool) -> (IconName, VisualRole) {
+    let (glyph, role) = match status {
+        Status::Passed => (IconName::Check, VisualRole::Success),
         Status::Unavailable | Status::Skipped | Status::Unverified => {
-            (IconName::Info, theme().muted_foreground)
+            (IconName::Info, VisualRole::Muted)
         }
-        Status::NoResponse => (IconName::Info, ui::warning_color()),
-        _ => (IconName::Clear, ui::destructive_color()),
+        Status::NoResponse => (IconName::Info, VisualRole::Warning),
+        Status::Timeout | Status::Refused | Status::DnsFailure | Status::Failed => {
+            (IconName::Clear, VisualRole::Destructive)
+        }
     };
+    (glyph, if recent { role } else { VisualRole::Muted })
+}
+
+fn reading(check: &Check, recent: bool) -> View {
+    let (glyph, role) = reading_style(check.status, recent);
     view()
         .flex_col()
         .flex_1()
         .min_w(px(116.0))
         .items_center()
         .gap_1()
-        .child(ui::icon(
-            glyph,
-            20.0,
-            if recent {
-                tint
-            } else {
-                theme().muted_foreground
-            },
-        ))
+        .child(ui::icon(glyph, 20.0, ui::role_color(role)))
         .child(
             text(check.layer)
                 .ui_label()
@@ -356,4 +355,37 @@ pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
         )
         .into_element(),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_symbols_distinguish_results_and_mute_old_readings() {
+        for (status, glyph, role) in [
+            (Status::Passed, IconName::Check, VisualRole::Success),
+            (Status::NoResponse, IconName::Info, VisualRole::Warning),
+            (Status::Skipped, IconName::Info, VisualRole::Muted),
+            (Status::Unavailable, IconName::Info, VisualRole::Muted),
+            (Status::Unverified, IconName::Info, VisualRole::Muted),
+            (Status::Refused, IconName::Clear, VisualRole::Destructive),
+            (Status::Timeout, IconName::Clear, VisualRole::Destructive),
+            (Status::DnsFailure, IconName::Clear, VisualRole::Destructive),
+            (Status::Failed, IconName::Clear, VisualRole::Destructive),
+        ] {
+            assert_eq!(
+                reading_style(status, true),
+                (glyph, role),
+                "{}",
+                status.label()
+            );
+            assert_eq!(
+                reading_style(status, false),
+                (glyph, VisualRole::Muted),
+                "{}",
+                status.label()
+            );
+        }
+    }
 }

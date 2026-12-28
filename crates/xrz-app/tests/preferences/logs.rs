@@ -8,6 +8,7 @@ use nsh_testing::{DialogAnswer, Headless};
 use crate::common::EnvGuard;
 
 fn open_log_actions(app: &mut Headless) {
+    common::assert_button_names(app, &["日志操作"]);
     app.press("role:button[日志操作]").unwrap();
     app.wait_for_within("role:dialog[日志操作]", Duration::from_secs(5))
         .unwrap();
@@ -157,6 +158,93 @@ fn preview_text(app: &mut Headless) -> String {
 }
 
 #[test]
+fn diagnostic_refusal_agrees_with_both_report_formats() {
+    let _guard = EnvGuard::acquire();
+    let _backend = common::stub_refused_probe();
+    assert_diagnostic_layers(
+        "TCP 端口被拒绝",
+        [
+            ("ICMP", "无响应", "no_response", None),
+            ("TCP", "被拒绝", "refused", None),
+            ("隧道", "未验证", "unverified", None),
+        ],
+    );
+}
+
+#[test]
+fn diagnostic_zero_ms_is_a_measurement_and_does_not_verify_the_tunnel() {
+    use xrz_core::connectivity::{LayerEvent, PingOutcome, ProbeReport, TcpOutcome};
+
+    let _guard = EnvGuard::acquire();
+    xrz_app::probes::set_backend(std::sync::Arc::new(|_, _, _, _, events| {
+        let _ = events.send(LayerEvent::Done(ProbeReport {
+            icmp: PingOutcome::Skipped,
+            tcp: TcpOutcome::Connected {
+                rtt: Duration::ZERO,
+            },
+            tunnel: None,
+            tunnel_probes_exit: false,
+        }));
+    }));
+    let _backend = common::BackendGuard;
+    assert_diagnostic_layers(
+        "隧道未检测",
+        [
+            ("ICMP", "已跳过", "skipped", None),
+            ("TCP", "通过 · 0 ms", "passed", Some(0)),
+            ("隧道", "未验证", "unverified", None),
+        ],
+    );
+}
+
+fn assert_diagnostic_layers(summary: &str, expected: [(&str, &str, &str, Option<u64>); 3]) {
+    let (dir, _) = common::preset_data_dir("diagnostic-layers", &["测试节点"]);
+    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let wait = Duration::from_secs(10);
+    app.wait_for_within("运行检测", wait).unwrap();
+    app.press("运行检测").unwrap();
+    app.wait_for_within(&format!("text:{summary}"), wait)
+        .unwrap();
+    app.press("id:console-menu").unwrap();
+    app.wait_for_within("role:menuitem[设置…]", wait).unwrap();
+    app.press("role:menuitem[设置…]").unwrap();
+    app.wait_for_within("id:settings-nav-item-diagnostics", wait)
+        .unwrap();
+    app.press("id:settings-nav-item-diagnostics").unwrap();
+    app.wait_for_within("id:diagnostic-probe >> text:未验证", wait)
+        .unwrap();
+    let panel = app
+        .screen()
+        .accessibility(Some("id:diagnostic-probe"))
+        .unwrap()
+        .unwrap();
+    let readings = expected
+        .map(|(layer, label, ..)| format!("{layer} {label}"))
+        .join(" ");
+    assert!(
+        panel.name.contains(summary) && panel.name.ends_with(&readings),
+        "{}",
+        panel.name
+    );
+    app.press("role:button[预览报告…]").unwrap();
+    let markdown = preview_text(&mut app);
+    app.press("label:报告格式：JSON").unwrap();
+    let json: serde_json::Value = serde_json::from_str(&preview_text(&mut app)).unwrap();
+    let checks = json["probe"]["checks"].as_array().unwrap();
+    assert_eq!(json["probe"]["summary"], summary);
+    assert_eq!(checks.len(), expected.len());
+    for (check, (layer, label, status, duration_ms)) in checks.iter().zip(expected) {
+        assert!(markdown.contains(&format!("| {layer} | {label} |")));
+        assert_eq!(
+            check,
+            &serde_json::json!({"layer": layer, "status": status, "duration_ms": duration_ms})
+        );
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn diagnostic_export_equals_preview_and_excludes_private_fields() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = common::preset_data_dir("report", &["private-node"]);
@@ -175,6 +263,10 @@ fn diagnostic_export_equals_preview_and_excludes_private_fields() {
     use nsh_core::clipboard::ClipboardBackend as _;
     app.wait_for_within("id:copy-agent-summary", Duration::from_secs(5))
         .unwrap();
+    assert_eq!(
+        app.screen().count("id:diagnostic-probe >> text:未检测"),
+        Ok(1)
+    );
     app.press("role:button[复制给 AI]").unwrap();
     app.wait_for_within("已复制脱敏摘要", Duration::from_secs(5))
         .unwrap();
@@ -228,6 +320,8 @@ fn diagnostic_export_equals_preview_and_excludes_private_fields() {
     assert_eq!(payload["session"]["error_logs"], 0);
     assert_eq!(payload["session"]["warning_logs"], 0);
     assert_eq!(payload["privacy"], "allowlist_only");
+    assert_eq!(payload["probe"]["state"], "not_tested");
+    assert_eq!(payload["probe"]["summary"], "未检测");
     assert_eq!(payload["probe"]["checks"], serde_json::json!([]));
     assert!(!json.contains("private-") && !json.contains("vless://"));
     assert!(!json.contains(&dir.to_string_lossy().to_string()));

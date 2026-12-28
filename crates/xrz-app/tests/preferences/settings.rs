@@ -302,6 +302,7 @@ fn sysproxy_bypass_saves_and_resets_to_default() {
     app.wait_for_gone(empty_hint, Duration::from_secs(5))
         .unwrap();
     app.press("label:查看绕过条目：2 项").unwrap();
+    common::assert_button_names(&app, &["移除绕过条目 localhost", "移除绕过条目 10.*"]);
     app.press("label:移除绕过条目 10.*").unwrap();
     assert_eq!(
         app.screen().input_text("id:sysproxy-bypass").unwrap(),

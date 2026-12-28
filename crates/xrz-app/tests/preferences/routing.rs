@@ -200,6 +200,7 @@ fn warnings_leave_rules_visible_and_support_jump_and_filter() {
         app.wait_for_within("text:#4", wait).unwrap();
         app.press("退出筛选").unwrap();
         app.wait_for_within("label:上移规则", wait).unwrap();
+        common::assert_button_names(&app, &["上移规则", "下移规则"]);
     }
 }
 
@@ -500,6 +501,8 @@ fn rule_conditions_and_sniffing_consent_stay_in_draft_until_settings_save() {
     app.wait_for_within("id:rule-advanced-toggle", timeout)
         .unwrap();
     let footer = bounds_of(&mut app, "settings-form-actions");
+    let submit = "id:settings-form-actions >> role:button[更新草稿]";
+    let submit_bounds = app.screen().layout(submit).unwrap().unwrap().bounds;
     app.press("id:rule-advanced-toggle").unwrap();
     app.wait_for_within("id:rule-domains", timeout).unwrap();
     pump(&mut app);
@@ -532,6 +535,14 @@ fn rule_conditions_and_sniffing_consent_stay_in_draft_until_settings_save() {
     app.wait_for_gone(format_hint, timeout).unwrap();
     app.type_text("id:rule-ips", "192.0.2.0/24").unwrap();
     app.type_text("id:rule-ports", "80,8080,443").unwrap();
+    let preview = |app: &Headless| {
+        app.screen()
+            .accessibility(Some("id:rule-condition-preview"))
+            .unwrap()
+            .unwrap()
+            .name
+    };
+    assert_eq!(preview(&app), "IP 2 项 且 端口 3 项 动作 直连");
     app.press("label:移除目标端口第 2 项：8080").unwrap();
     assert_eq!(
         app.screen().input_text("id:rule-ports").unwrap(),
@@ -549,23 +560,36 @@ fn rule_conditions_and_sniffing_consent_stay_in_draft_until_settings_save() {
     app.press("label:协议条件：TLS").unwrap();
     app.wait_for_within("id:rule-condition-preview >> text:TLS", timeout)
         .unwrap();
-    assert_eq!(
-        app.screen().count("id:rule-condition-preview >> text:2 项"),
-        Ok(2)
-    );
+    assert_eq!(preview(&app), "IP 2 项 且 端口 2 项 且 协议 TLS 动作 直连");
+    app.press("label:规则动作：拦截").unwrap();
+    assert_eq!(preview(&app), "IP 2 项 且 端口 2 项 且 协议 TLS 动作 拦截");
     app.wait_for_within("text:/保存分流设置并切回规则档后生效/", timeout)
         .unwrap();
     app.press("role:button[查看嗅探详情]").unwrap();
     let detail = "text:/内核只读取连接开始时的 HTTP 或 TLS 元数据/";
     app.wait_for_within(detail, timeout).unwrap();
+    assert_frame_stable(
+        footer,
+        bounds_of(&mut app, "settings-form-actions"),
+        "展开嗅探详情",
+    );
+    let expanded = app.screen().layout(submit).unwrap().unwrap();
+    assert!(!expanded.hidden && !expanded.clipped);
+    assert_eq!(
+        expanded.bounds, submit_bounds,
+        "展开详情不应移动更新草稿按钮"
+    );
     app.press("role:button[收起嗅探详情]").unwrap();
     app.wait_for_gone(detail, timeout).unwrap();
+    assert_eq!(
+        app.screen().layout(submit).unwrap().unwrap().bounds,
+        submit_bounds
+    );
     app.press("保存规则时一并开启嗅探").unwrap();
     app.wait_for_within("id:rule-sniffing-consent", timeout)
         .unwrap();
     app.wait_for_within("text:/仅写入草稿/", timeout).unwrap();
-    app.press("id:settings-form-actions >> text:更新草稿")
-        .unwrap();
+    app.press(submit).unwrap();
     app.wait_for_gone("id:settings-form-card", timeout).unwrap();
     common::wait_enabled(&mut app, "保存", true, "组合规则应可保存");
     assert_eq!(Store::new(&dir.0).load_settings().routing, original.routing);
@@ -573,6 +597,7 @@ fn rule_conditions_and_sniffing_consent_stay_in_draft_until_settings_save() {
     let saved = wait_settings(&dir.0, "保存分流设置后应一并启用嗅探", |s| {
         s.routing.sniffing
     });
+    assert_eq!(saved.routing.rules[0].action, RuleAction::Block);
     let conditions = saved.routing.rules[0].resolved_conditions();
     assert_eq!(conditions.ips, ["geoip:private", "192.0.2.0/24"]);
     assert_eq!(conditions.ports, ["80", "443"]);
@@ -2303,6 +2328,53 @@ const FAKE_DNS_HOSTS_JSON: &str = r#"{
   "certainty": "definitive",
   "notes": []
 }"#;
+
+#[test]
+fn dns_plan_shows_priority_separately_from_server_number() {
+    let _guard = EnvGuard::acquire();
+    let mut settings = Settings::default();
+    settings
+        .dns
+        .add_server("udp://192.0.2.1:53", vec![], false)
+        .unwrap();
+    settings
+        .dns
+        .add_server(
+            "udp://192.0.2.2:53",
+            vec!["full:example.test".into()],
+            false,
+        )
+        .unwrap();
+    let _dir = preset("dns-plan-order", settings);
+    let mut app = start_app();
+    let wait = Duration::from_secs(10);
+    app.wait_for_within("解析诊断", wait).unwrap();
+    app.press("解析诊断").unwrap();
+    for (domain, first, second, reason) in [
+        ("example.test", 2, 1, "域名匹配"),
+        ("other.test", 1, 2, "回落"),
+    ] {
+        app.clear("id:dns-diag-target").unwrap();
+        app.type_text("id:dns-diag-target", domain).unwrap();
+        app.wait_for_within(&format!("完整草稿预计解析顺序 · {domain}"), wait)
+            .unwrap();
+        assert_eq!(app.screen().count("id:dns-plan-row"), Ok(2), "{domain}");
+        for (position, (index, why)) in [(first, reason), (second, "回落")].into_iter().enumerate()
+        {
+            let row = app
+                .screen()
+                .accessibility(Some(&format!("id:dns-plan-row >> nth={position}")))
+                .unwrap()
+                .unwrap()
+                .name;
+            let prefix = format!("{:02} #{index} udp://192.0.2.{index}:53 ", position + 1);
+            assert!(
+                row.starts_with(&prefix) && row.ends_with(why),
+                "{domain}: {row}"
+            );
+        }
+    }
+}
 
 #[test]
 #[cfg(unix)]

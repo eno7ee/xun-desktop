@@ -366,6 +366,10 @@ fn stopped_ipv4_probe_and_ports_adapt_to_default_and_compact_windows() {
         app.wait_for_within("id:probe-dns", wait).unwrap();
         app.wait_for_within("text:134 ms", wait).unwrap();
         let _ = app.settle();
+        let before = app.screen().layout_nodes();
+        let controls = layout_node(&before, "console-choices").bounds;
+        let switch = layout_node(&before, "console-bigswitch").bounds;
+        assert_visible(&app, &["console-bigswitch", "console-choices"]);
         if !must_scroll {
             assert!(scroll_fits(&app), "默认窗应完整可见");
             assert_visible(
@@ -384,6 +388,16 @@ fn stopped_ipv4_probe_and_ports_adapt_to_default_and_compact_windows() {
         app.wait_for_within("text:SOCKS", wait).unwrap();
         let _ = app.settle();
         let nodes = app.screen().layout_nodes();
+        assert_eq!(
+            layout_node(&nodes, "console-bigswitch").bounds,
+            switch,
+            "展开端口不应移动主开关"
+        );
+        assert_eq!(
+            layout_node(&nodes, "console-choices").bounds,
+            controls,
+            "展开端口不应移动底部控制区"
+        );
         let node_name = layout_node(&nodes, "console-node-name");
         let name_text = &node_name.text.as_ref().expect("节点名称应有布局文本").text;
         assert_eq!(name_text.ellipsize, nsh_core::EllipsizeMode::Middle);
@@ -442,8 +456,24 @@ fn stopped_ipv4_probe_and_ports_adapt_to_default_and_compact_windows() {
         if needs_scroll {
             app.scroll("id:console-stage-scroll", px(10000.0)).unwrap();
             let _ = app.settle();
+            assert_eq!(
+                layout_node(&app.screen().layout_nodes(), "console-choices").bounds,
+                controls,
+                "滚动端口详情不应移动底部控制区"
+            );
         }
         assert_visible(&app, &["port-socks", "port-http", "console-choices"]);
+        if needs_scroll {
+            app.scroll("id:console-stage-scroll", px(-10000.0)).unwrap();
+            let _ = app.settle();
+        }
+        app.press("id:console-section-stats-head").unwrap();
+        app.wait_for_gone("text:SOCKS", wait).unwrap();
+        let _ = app.settle();
+        let collapsed = app.screen().layout_nodes();
+        assert_eq!(layout_node(&collapsed, "console-bigswitch").bounds, switch);
+        assert_eq!(layout_node(&collapsed, "console-choices").bounds, controls);
+        assert_visible(&app, &["console-bigswitch", "console-choices"]);
         drop(app);
         let _ = std::fs::remove_dir_all(&data_dir);
     }

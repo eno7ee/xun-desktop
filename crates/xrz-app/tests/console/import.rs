@@ -58,6 +58,13 @@ fn assert_empty_paste_has_no_persistent_hints(app: &Headless) {
 }
 
 fn assert_icon_only_add_node(app: &Headless) {
+    common::assert_button_names(app, &["添加节点"]);
+    let menu = app
+        .screen()
+        .accessibility(Some("id:console-menu"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(menu.name, "更多操作");
     assert_eq!(app.screen().count("id:console-add-node").unwrap(), 1);
     assert_eq!(app.screen().count("role:button[添加节点]").unwrap(), 1);
     assert_eq!(
