@@ -226,12 +226,8 @@ pub fn exit_dialog(
                 .items_center()
                 .child(
                     dialog_card()
-                        .min_h_0()
-                        .flex_col()
-                        .gap_3()
-                        .p_6()
-                        .min_w(px(380.0))
-                        .max_w(px(520.0))
+                        .test_id("exit-card")
+                        .w(|| px((window().width.0 - 32.0).clamp(0.0, 520.0)))
                         .child(
                             when(
                                 move || cond_flow.confirming_force(),
@@ -269,6 +265,7 @@ fn results_body(
     let cancel_session = session;
 
     view()
+        .min_h_0()
         .flex_col()
         .gap_3()
         .child(
@@ -305,23 +302,16 @@ fn results_body(
             ),
         )
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .gap_2()
+            crate::ui::dialog_actions()
                 .child(when(
-                    move || retry_cond.machine().retryable(),
+                    move || force_cond.machine().force_available(),
                     move || {
-                        primary_button("重试", || true, {
-                            let flow = retry_then.clone();
-                            let (session, proxy, data) = (
-                                retry_session.clone(),
-                                retry_proxy.clone(),
-                                retry_data.clone(),
-                            );
-                            move || flow.retry(&session, &proxy, &data)
-                        })
+                        view()
+                            .mr(auto())
+                            .child(destructive_button("仍然退出", || true, {
+                                let flow = force_then.clone();
+                                move || flow.ask_force()
+                            }))
                     },
                 ))
                 .child(when(move || !cancel_cond.machine().can_proceed(), {
@@ -335,11 +325,16 @@ fn results_body(
                     }
                 }))
                 .child(when(
-                    move || force_cond.machine().force_available(),
+                    move || retry_cond.machine().retryable(),
                     move || {
-                        destructive_button("仍然退出", || true, {
-                            let flow = force_then.clone();
-                            move || flow.ask_force()
+                        primary_button("重试", || true, {
+                            let flow = retry_then.clone();
+                            let (session, proxy, data) = (
+                                retry_session.clone(),
+                                retry_proxy.clone(),
+                                retry_data.clone(),
+                            );
+                            move || flow.retry(&session, &proxy, &data)
                         })
                     },
                 )),
@@ -351,6 +346,7 @@ fn confirm_body(flow: ExitFlow) -> impl IntoElement {
     let force_flow = flow.clone();
     let risks_flow = flow;
     view()
+        .min_h_0()
         .flex_col()
         .gap_3()
         .child(
@@ -359,7 +355,7 @@ fn confirm_body(flow: ExitFlow) -> impl IntoElement {
                 .text_color(move || theme().foreground),
         )
         .child(meta_text("以下状态会保留；退出应用后无法再自动处理："))
-        .child(dynamic(move || {
+        .child(scroll().min_h_0().flex_shrink(1.0).child(dynamic(move || {
             let risks = force_risks(&risks_flow.machine(), risks_flow.busy());
             view()
                 .flex_col()
@@ -370,14 +366,9 @@ fn confirm_body(flow: ExitFlow) -> impl IntoElement {
                         .map(|risk| text(risk).text_sm().text_color(move || theme().foreground)),
                 )
                 .into_element()
-        }))
-        .child(hairline())
+        })))
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .gap_2()
+            crate::ui::dialog_actions()
                 .child(default_button(
                     "取消",
                     || true,

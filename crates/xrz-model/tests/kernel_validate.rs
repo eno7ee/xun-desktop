@@ -40,6 +40,77 @@ fn reality_link_node() -> Node {
 }
 
 #[test]
+fn starter_geosite_presets_validate_and_match_without_ip_or_dns() {
+    let Some(kernel) = kernel_bin() else {
+        eprintln!("SKIP: 缺少内核");
+        return;
+    };
+    let dir = temp_dir("starter");
+    std::fs::write(
+        dir.join("geosite.dat"),
+        include_bytes!("../../../resources/geo/geosite.dat"),
+    )
+    .unwrap();
+    let mut settings = Settings {
+        geo_asset_dir: Some(dir.clone()),
+        ..Settings::default()
+    };
+    for preset in xrz_model::RULE_PRESETS {
+        if preset.id == "cn-direct" {
+            settings.routing.add_preset(&xrz_model::routing::CN_DOMAINS);
+        } else {
+            settings.routing.add_preset(preset);
+        }
+    }
+    let cfg = assemble(Some(&reality_link_node()), &settings).unwrap();
+    let file = dir.join("config.json");
+    std::fs::write(&file, cfg.json.to_string()).unwrap();
+    let output = Command::new(&kernel)
+        .arg("-c")
+        .arg(&file)
+        .args(["validate", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for (host, expected) in [
+        ("api.github.com", Some("geosite:github")),
+        ("www.midjourney.com", Some("geosite:midjourney")),
+        ("example.cn", Some("geosite:cn")),
+        ("github.com.example.test", None),
+    ] {
+        let output = Command::new(&kernel)
+            .arg("-c")
+            .arg(&file)
+            .args(["explain", "--json", "--to", &format!("{host}:443")])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["premises"]["dns"]["mode"], "no-resolve");
+        let matched = report["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|rule| rule["matched"] == true)
+            .map(|rule| {
+                settings.routing.rules[rule["index"].as_u64().unwrap() as usize]
+                    .pattern
+                    .as_str()
+            });
+        assert_eq!(matched, expected, "{host}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn domain_modes_and_combined_conditions_replay_offline() {
     use xrz_model::routing::DomainMatch;
     let Some(kernel) = kernel_bin() else {

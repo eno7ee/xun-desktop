@@ -3,6 +3,7 @@ import hashlib
 import io
 from contextlib import redirect_stdout
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,8 +36,27 @@ def write_geo(directory, *, geosite=b"geosite", geoip=b"geoip",
 
 
 class StageTests(unittest.TestCase):
-    def test_repository_baseline_is_complete_if_supplied(self):
-        geo_assets.validate_source(ROOT / "resources/geo")
+    def test_repository_starter_is_reproducible_and_staged_without_ip(self):
+        source = ROOT / "resources/geo"
+        self.assertTrue(geo_assets.validate_source(source))
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(geo_assets.stage(source, self.dest))
+        self.assertEqual({p.name for p in self.dest.iterdir()}, {"geosite.dat", "NOTICE.txt"})
+        for path in self.dest.iterdir():
+            self.assertEqual(path.read_bytes(), (source / path.name).read_bytes())
+
+    def test_repository_starter_rejects_changed_inputs_and_extra_ip(self):
+        shutil.copytree(ROOT / "resources/geo", self.source)
+        ip = self.source / "geoip.dat"
+        ip.write_bytes(b"extra")
+        with self.assertRaisesRegex(geo_assets.GeoError, "geoip.dat"):
+            geo_assets.validate_source(self.source)
+        ip.unlink()
+        for text in ["cn example.cn", "cn", "cn demo.cn\ncn other.cn"]:
+            with self.subTest(text=text):
+                (self.source / "domains.txt").write_text(text, encoding="ascii")
+                with self.assertRaisesRegex(geo_assets.GeoError, "domains.txt"):
+                    geo_assets.validate_source(self.source)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

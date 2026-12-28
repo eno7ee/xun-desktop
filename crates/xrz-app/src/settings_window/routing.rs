@@ -31,10 +31,10 @@ use crate::nav::Nav;
 use crate::session::KernelSession;
 use crate::switch::SwitchFlow;
 use crate::ui::{
-    IconName, Toasts, Typography, compact_button, default_button, destructive_color, icon,
-    keyboard_focus, menu_action, menu_item_surface, menu_popup, micro_label_zh, mono_family,
-    preference_switch, preference_switch_dynamic, primary_button_dynamic, radio_chip, radius_tile,
-    success_color, warning_color,
+    IconName, Toasts, Typography, compact_button, destructive_color, icon, keyboard_focus,
+    menu_action, menu_item_surface, menu_popup, micro_label_zh, mono_family, preference_switch,
+    preference_switch_dynamic, primary_button_dynamic, radio_chip, radius_tile, success_color,
+    warning_color,
 };
 
 use super::shared::{SaveError, inline_error, save_bar_with_summary, setting_card};
@@ -179,17 +179,7 @@ impl RoutingDraft {
         let explain = explain::Panel::new(rules, dns, data.clone());
         let dns_diag = dns_diag::Panel::new(rules, dns, data.clone());
         let manager = use_context::<crate::geo_manager::GeoManager>().expect("GeoManager");
-        let geo_revision = computed(move || {
-            manager.phase();
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                crate::geo_manager::asset_revision()
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                Some(0)
-            }
-        });
+        let geo_revision = manager.revision();
         effect(move || {
             geo_revision.get();
             explain.invalidate();
@@ -264,19 +254,7 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
         });
     }
 
-    let geo = {
-        let refresh_data = data.clone();
-        let assets = computed(move || (refresh_data.geo_asset_dir(), draft.geo_revision.get()));
-        computed(move || {
-            Rc::new(
-                assets
-                    .get()
-                    .0
-                    .map(|dir| GeoAssets::load(&dir))
-                    .unwrap_or_default(),
-            )
-        })
-    };
+    let geo = crate::geo_manager::GeoManager::index(data.clone(), draft.geo_revision);
     let tab_toasts = toasts.clone();
     let panel_data = data.clone();
 
@@ -378,11 +356,13 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
             rule_state.dialog,
             rule_state.submit_rule,
             data.clone(),
+            geo,
         ))
-        .child(dns_dialog(dns_state.dialog, dns_state.submit_dns))
+        .child(dns_dialog(dns_state.dialog, dns_state.submit_dns, geo))
         .child(dns_settings::host_dialog(
             host_state.dialog,
             host_state.submit_host,
+            geo,
         ))
         .child(rule_io::import_dialog(transfer, toasts.clone()))
         .child(rule_io::export_dialog(transfer, toasts.clone()))
@@ -633,11 +613,7 @@ fn rules_panel(
                     move || !no_rules.get() || browser.filtered(),
                     crate::ui::hairline,
                 ))
-                .child(
-                    view()
-                        .items_start()
-                        .child(crate::ui::disclosure_button("从预设添加", presets_open)),
-                )
+                .child(presets::preset_header(presets_open, geo, toasts.clone()))
                 .child(when(presets_open, {
                     let toasts = toasts.clone();
                     move || preset_block(browser, geo, toasts.clone(), nav)
@@ -1544,7 +1520,50 @@ struct DnsDialog {
     error: Signal<Option<String>>,
 }
 
-fn dns_dialog(dialog: DnsDialog, submit: Rc<dyn Fn()>) -> impl IntoElement {
+fn category_search(
+    geo: Memo<Rc<GeoAssets>>,
+    input: Signal<String>,
+    error: Signal<Option<String>>,
+    multiple: bool,
+) -> impl IntoElement {
+    when(
+        move || geo.get().readable(xrz_model::GeoFile::GeoSite),
+        move || {
+            let open = signal(false);
+            view()
+                .items_start()
+                .gap_1()
+                .child(crate::ui::disclosure_button("选择域名分类", open))
+                .child(when(open, move || {
+                    crate::ui::category_picker(
+                        move |query| geo.get().search_sites(query),
+                        move |name| {
+                            let value = format!("geosite:{name}");
+                            let current = input.get_untracked();
+                            if !multiple || current.trim().is_empty() {
+                                input.set(value);
+                            } else if !parse_domain_list(&current)
+                                .iter()
+                                .any(|v| v.eq_ignore_ascii_case(&value))
+                            {
+                                input.set(format!(
+                                    "{};{value}",
+                                    current.trim_end_matches([';', '；', ' '])
+                                ));
+                            }
+                            error.set(None);
+                        },
+                    )
+                }))
+        },
+    )
+}
+
+fn dns_dialog(
+    dialog: DnsDialog,
+    submit: Rc<dyn Fn()>,
+    geo: Memo<Rc<GeoAssets>>,
+) -> impl IntoElement {
     let DnsDialog {
         open,
         editing,
@@ -1596,6 +1615,7 @@ fn dns_dialog(dialog: DnsDialog, submit: Rc<dyn Fn()>) -> impl IntoElement {
                 .test_id("dns-domains")
                 .placeholder("domain:example.com;full:api.example.org"),
             )
+            .child(category_search(geo, domains, error, true))
             .child(
                 view()
                     .flex_row()
@@ -1640,7 +1660,7 @@ fn dns_dialog(dialog: DnsDialog, submit: Rc<dyn Fn()>) -> impl IntoElement {
             )
             .into_element(),
         );
-        (body.into_element(), actions.into_element())
+        (body.into_element(), actions)
     })
 }
 

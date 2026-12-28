@@ -2,7 +2,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use xrz_model::settings::{FontMode, FontPrefs};
 
-use super::shared::{dialog_footer, dialog_title, inline_error};
+use super::shared::{close_footer, dialog_footer, dialog_title, inline_error};
 use crate::data::DataStore;
 use crate::ui::{
     self, Toasts, Typography,
@@ -166,8 +166,6 @@ fn editor(open: Signal<bool>, data: DataStore, saved: FontPrefs) -> impl IntoEle
                 .w_full()
                 .max_w(px(460.0))
                 .h(px(420.0))
-                .p_5()
-                .gap_3()
                 .child(dialog_title(|| "自定义字体"))
                 .child(
                     scroll().flex_1().min_h_0().child(
@@ -219,13 +217,11 @@ pub(super) fn attribution() -> impl IntoElement {
                             .w_full()
                             .max_w(px(520.0))
                             .h(px(460.0))
-                            .p_5()
-                            .gap_3()
                             .child(dialog_title(|| "字体许可"))
                             .child(scroll().flex_1().min_h_0().child(
                                 text(include_str!("../../assets/fonts/Geist-OFL.txt")).ui_hint(),
                             ))
-                            .child(ui::compact_button("关闭", || true, move || open.set(false))),
+                            .child(close_footer(move || open.set(false))),
                     )
                     .into_element()
             },

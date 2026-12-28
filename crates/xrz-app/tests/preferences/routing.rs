@@ -61,25 +61,12 @@ fn geo_dat(names: &[&str]) -> Vec<u8> {
     out
 }
 
-fn full_geo_dat() -> Vec<u8> {
-    geo_dat(&[
-        "cn",
-        "private",
-        "category-ads-all",
-        "openai",
-        "anthropic",
-        "google-gemini",
-        "perplexity",
-        "midjourney",
-        "huggingface",
-        "telegram",
-        "github",
-        "netflix",
-        "disney",
-        "hbo",
-        "primevideo",
-        "youtube",
-    ])
+fn full_geo_dat(name: &str) -> &'static [u8] {
+    match name {
+        "geosite.dat" => include_bytes!("../../../../resources/geo/geosite.dat"),
+        "geoip.dat" => b"\x0a\x0e\x0a\x02CN\x12\x08\x0a\x04\xc0\x00\x02\x00\x10\x18",
+        _ => panic!("unexpected asset: {name}"),
+    }
 }
 
 struct GeoDownloaderGuard;
@@ -106,6 +93,13 @@ fn preset(tag: &str, settings: Settings) -> TempDir {
     TempDir(dir)
 }
 
+fn starter_settings() -> Settings {
+    Settings {
+        geo_asset_dir: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/geo")),
+        ..Settings::default()
+    }
+}
+
 fn add_lan(app: &mut Headless) {
     app.press("局域网直连").unwrap();
     app.wait_for_within("加入草稿", Duration::from_secs(5))
@@ -114,9 +108,49 @@ fn add_lan(app: &mut Headless) {
 }
 
 #[test]
+fn preset_preview_keyboard_cancel_and_submit_in_a_compact_window() {
+    let _guard = EnvGuard::acquire();
+    let settings = starter_settings();
+    let dir = preset("preset-keyboard", settings.clone());
+    let mut app = start_app();
+    app.set_environment("桌面键盘、放大文字并减少动态效果", |env| {
+        env.os = nsh_core::platform::Os::Linux;
+        env.font_scale = 1.5;
+        env.reduce_motion = true;
+    })
+    .unwrap();
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(450.),
+        nsh_core::Points(360.),
+    ))
+    .unwrap();
+    app.wait_for("从预设添加").unwrap();
+    app.press("从预设添加").unwrap();
+    for (keys, added) in [
+        (&["escape"][..], false),
+        (&["enter"], false),
+        (&["tab", "enter"], true),
+    ] {
+        app.press("国内域名直连").unwrap();
+        app.wait_for("加入草稿").unwrap();
+        super::assert_form_actions(&app, &["取消", "加入草稿"]);
+        for key in keys {
+            app.press_key(key).unwrap();
+        }
+        app.wait_for_gone("预设预览", Duration::from_secs(5))
+            .unwrap_or_else(|error| panic!("{keys:?}: {error}"));
+        assert_eq!(app.shows("设置未保存"), added, "{keys:?}");
+    }
+    assert_eq!(
+        Store::new(dir.0.clone()).load_settings().routing,
+        settings.routing
+    );
+}
+
+#[test]
 fn preset_conflict_preview_cancel_and_confirm_keep_existing_rule() {
     let _guard = EnvGuard::acquire();
-    let mut settings = Settings::default();
+    let mut settings = starter_settings();
     settings.routing.rules[0].action = RuleAction::Block;
     let dir = preset("preset-conflict", settings.clone());
     let mut app = start_app();
@@ -131,6 +165,7 @@ fn preset_conflict_preview_cancel_and_confirm_keep_existing_rule() {
         .unwrap();
     app.wait_for_within("text:/#1  geosite:private → 直连/", wait)
         .unwrap();
+    super::assert_form_actions(&app, &["取消", "加入草稿"]);
     app.press("id:settings-form-actions >> text:取消").unwrap();
     app.wait_for_gone("预设预览", wait).unwrap();
     assert!(!app.screen().matches("设置未保存").unwrap());
@@ -199,6 +234,7 @@ fn warnings_leave_rules_visible_and_support_jump_and_filter() {
         app.press("查看问题").unwrap();
         let locate = format!("定位 #{}", n + 1);
         app.wait_for_within(&locate, wait).unwrap();
+        super::assert_form_actions(&app, &["关闭"]);
         app.press(&locate).unwrap();
         app.wait_for_within(&format!("text:192.0.2.{n}"), wait)
             .unwrap();
@@ -422,6 +458,7 @@ fn presets_follow_the_rule_instead_of_the_window_bottom() {
     }
     assert_eq!(app.screen().count("text:代理 · 跟随当前节点"), Ok(1));
     app.press("从预设添加").unwrap();
+    app.press("专项代理").unwrap();
     for (width, height) in [(900., 760.), (450., 480.), (900., 940.)] {
         app.set_viewport(nsh_core::Size::new(
             nsh_core::Points(width),
@@ -446,6 +483,34 @@ fn presets_follow_the_rule_instead_of_the_window_bottom() {
         let row = bounds("routing-rule-row");
         let presets = bounds("routing-presets");
         let strategy = bounds("routing-strategy");
+        let lan = bounds("preset-lan-direct");
+        let ad = bounds("preset-ads-block");
+        let cn = bounds("preset-cn-direct");
+        let more = bounds("preset-specialized");
+        for (button, proxy) in [
+            (lan, "aigc-proxy"),
+            (ad, "telegram-proxy"),
+            (cn, "github-proxy"),
+            (more, "streaming-proxy"),
+        ] {
+            let other = bounds(&format!("preset-{proxy}"));
+            assert!((button.size.width.0 - lan.size.width.0).abs() <= 1.);
+            assert!((button.origin.x.0 - other.origin.x.0).abs() <= 1.);
+            assert!((button.size.width.0 - other.size.width.0).abs() <= 1.);
+            assert!(
+                button.origin.x.0 + button.size.width.0
+                    <= presets.origin.x.0 + presets.size.width.0 + 1.
+            );
+            assert!(other.origin.y.0 >= button.origin.y.0 + button.size.height.0);
+        }
+        assert_eq!(lan.origin.y, ad.origin.y);
+        assert_eq!(cn.origin.y, more.origin.y);
+        if width < 500. {
+            assert_eq!(lan.origin.x, cn.origin.x);
+            assert!(cn.origin.y.0 >= lan.origin.y.0 + lan.size.height.0);
+        } else {
+            assert_eq!(lan.origin.y, more.origin.y);
+        }
         assert!(strategy.origin.y.0 + strategy.size.height.0 <= row.origin.y.0 + 1.);
         {
             let (before, after) = (row, presets);
@@ -455,10 +520,10 @@ fn presets_follow_the_rule_instead_of_the_window_bottom() {
         assert!((row.origin.x.0 - presets.origin.x.0).abs() <= 1.);
         assert!(presets.origin.x.0 + presets.size.width.0 <= width);
         assert_eq!(app.screen().count("label:上移规则").unwrap(), 0);
-        assert_eq!(app.screen().count("下载 geo 资产").unwrap(), 0);
+        assert_eq!(app.screen().count("全部更新").unwrap(), 0);
     }
     app.press("id:routing-geo-toggle").unwrap();
-    app.wait_for_within("下载 geo 资产", Duration::from_secs(5))
+    app.wait_for_within("全部更新", Duration::from_secs(5))
         .unwrap();
     app.press("label:启用规则 geoip:private").unwrap();
     app.wait_for_within("已启用 0/1", Duration::from_secs(5))
@@ -468,7 +533,7 @@ fn presets_follow_the_rule_instead_of_the_window_bottom() {
 #[test]
 fn preset_notification_aligns_with_header_and_clears_save_in_settings() {
     let _guard = EnvGuard::acquire();
-    let _dir = preset("routing-notification", Settings::default());
+    let _dir = preset("routing-notification", starter_settings());
     let mut app = Headless::start(EngineConfig::new(Root::of::<
         xrz_app::settings_window::SettingsPreview,
     >()))
@@ -520,7 +585,7 @@ fn preset_notification_aligns_with_header_and_clears_save_in_settings() {
 #[test]
 fn empty_rules_and_long_lists_keep_presets_reachable() {
     let _guard = EnvGuard::acquire();
-    let mut settings = Settings::default();
+    let mut settings = starter_settings();
     let seed = settings.routing.rules.pop().unwrap();
     let _dir = preset("routing-empty", settings.clone());
     let mut app = start_app();
@@ -688,6 +753,7 @@ fn edit_rule_dialog_centers_and_keeps_actions_visible() {
         let card = bounds("settings-form-card");
         let body = bounds("settings-form-scroll");
         let actions = bounds("settings-form-actions");
+        super::assert_form_actions(&app, &["取消", "更新草稿"]);
         assert!((card.origin.x.0 * 2. + card.size.width.0 - width).abs() <= 2.);
         assert!((card.origin.y.0 * 2. + card.size.height.0 - height).abs() <= 2.);
         assert!(card.origin.x.0 >= 15. && card.origin.y.0 >= 15.);
@@ -1095,6 +1161,97 @@ fn dns_server_add_duplicate_and_save() {
 }
 
 #[test]
+fn starter_geo_domain_preset_and_category_search_share_the_local_index() {
+    let _guard = EnvGuard::acquire();
+    let dir = preset("routing-starter", Settings::default());
+    let wait = Duration::from_secs(5);
+    let mut app = start_app();
+    app.wait_for_within("从预设添加", wait).unwrap();
+    app.press("从预设添加").unwrap();
+    app.wait_for_within("id:routing-geo-toggle", wait).unwrap();
+    assert_eq!(app.screen().enabled("国内直连"), Ok(false));
+    app.press("id:routing-geo-toggle").unwrap();
+    app.press("使用内置域名库").unwrap();
+    app.wait_for_within("国内域名直连", wait).unwrap();
+    assert_eq!(app.screen().count("国内直连"), Ok(0));
+    assert_eq!(app.screen().enabled("下载 IP 库"), Ok(true));
+    app.press("国内域名直连").unwrap();
+    app.press("加入草稿").unwrap();
+    app.wait_for_within("text:geosite:cn", wait).unwrap();
+    assert_eq!(app.screen().count("text:geoip:cn"), Ok(0));
+    app.press("添加规则").unwrap();
+    app.wait_for_within("id:rule-domain-mode", wait).unwrap();
+    app.press("id:rule-domain-mode").unwrap();
+    app.press("域名分类").unwrap();
+    app.wait_for_within("选择域名分类", wait).unwrap();
+    app.press("选择域名分类").unwrap();
+    app.type_text("id:geo-search", "git").unwrap();
+    app.wait_for_within("text:geosite:github", wait).unwrap();
+    app.press_key("down").unwrap();
+    app.press_key("enter").unwrap();
+    pump(&mut app);
+    assert_eq!(
+        app.screen().input_text("id:rule-pattern").unwrap(),
+        Some("geosite:github")
+    );
+    app.press("加入草稿").unwrap();
+    app.wait_for_gone("id:rule-pattern", wait).unwrap();
+    app.wait_for_within("text:geosite:github", wait).unwrap();
+    app.press("DNS").unwrap();
+    app.press("添加服务器").unwrap();
+    app.wait_for_within("id:dns-domains", wait).unwrap();
+    app.type_text("id:dns-domains", "domain:example.test")
+        .unwrap();
+    app.press("选择域名分类").unwrap();
+    app.type_text("id:geo-search", "广告").unwrap();
+    app.press("text:geosite:category-ads-all").unwrap();
+    pump(&mut app);
+    assert_eq!(
+        app.screen().input_text("id:dns-domains").unwrap(),
+        Some("domain:example.test;geosite:category-ads-all")
+    );
+    app.press("取消").unwrap();
+    app.wait_for_gone("id:dns-domains", wait).unwrap();
+    app.press("添加映射").unwrap();
+    app.press("选择域名分类").unwrap();
+    app.type_text("id:geo-search", "国内").unwrap();
+    app.press("text:geosite:cn").unwrap();
+    pump(&mut app);
+    assert_eq!(
+        app.screen().input_text("id:dns-host-domain").unwrap(),
+        Some("geosite:cn")
+    );
+    let saved = Store::new(&dir.0).load_settings();
+    assert_eq!(saved.routing, Settings::default().routing);
+    assert_eq!(saved.dns, Settings::default().dns);
+}
+
+#[test]
+fn unreadable_geosite_blocks_presets_even_with_an_ip_library() {
+    let _guard = EnvGuard::acquire();
+    let dir = TempDir(common::temp_data_dir("geo-unreadable"));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(dir.0.join("geosite.dat"), b"broken").unwrap();
+    std::fs::write(dir.0.join("geoip.dat"), full_geo_dat("geoip.dat")).unwrap();
+    let _app_data = preset(
+        "broken-site",
+        Settings {
+            geo_asset_dir: Some(dir.0.clone()),
+            ..Settings::default()
+        },
+    );
+    let mut app = start_app();
+    let wait = Duration::from_secs(5);
+    app.wait_for_within("从预设添加", wait).unwrap();
+    app.press("从预设添加").unwrap();
+    app.wait_for_within("text:/域名库读取失败/", wait).unwrap();
+    assert_eq!(app.screen().enabled("国内直连"), Ok(false));
+    assert_eq!(app.screen().enabled("局域网直连"), Ok(false));
+    app.press("id:routing-geo-toggle").unwrap();
+    assert_eq!(app.screen().count("使用内置域名库"), Ok(0));
+}
+
+#[test]
 fn preset_buttons_follow_geo_asset_sections() {
     let _guard = EnvGuard::acquire();
     let dir = TempDir(common::temp_data_dir("routing-geo"));
@@ -1153,7 +1310,6 @@ fn geo_download_success_refreshes_presets_without_rereading_on_progress_and_keep
         .expect("保存设置");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
 
-    let new_content = full_geo_dat();
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let entered_tx = Arc::new(Mutex::new(entered_tx));
@@ -1163,9 +1319,9 @@ fn geo_download_success_refreshes_presets_without_rereading_on_progress_and_keep
             if asset == "geosite.dat" {
                 std::fs::create_dir_all(dest).map_err(|error| error.to_string())?;
                 for name in ["geosite.dat", "geoip.dat"] {
-                    std::fs::write(dest.join(name), &new_content)
+                    std::fs::write(dest.join(name), full_geo_dat(name))
                         .map_err(|error| error.to_string())?;
-                    std::fs::write(dest.join(format!("{name}.part")), &new_content)
+                    std::fs::write(dest.join(format!("{name}.part")), full_geo_dat(name))
                         .map_err(|error| error.to_string())?;
                 }
                 let _ = progress(xrz_app::update::Progress {
@@ -1199,14 +1355,18 @@ fn geo_download_success_refreshes_presets_without_rereading_on_progress_and_keep
     app.wait_for_within("尚未生效", Duration::from_secs(10))
         .unwrap();
     app.press("id:routing-geo-toggle").unwrap();
-    app.wait_for_within("下载 geo 资产", Duration::from_secs(10))
+    app.wait_for_within("全部更新", Duration::from_secs(10))
         .unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     entered_rx
         .recv_timeout(Duration::from_secs(10))
         .expect("下载应进入进度等待");
     pump(&mut app);
     pump(&mut app);
+    assert_eq!(
+        app.screen().count("id:routing-presets >> text:取消下载"),
+        Ok(1)
+    );
     assert_eq!(app.screen().enabled("AIGC"), Ok(false));
     assert!(app.screen().matches("text:/缺少 geosite:openai/").unwrap());
 
@@ -1234,10 +1394,9 @@ fn geo_partial_promotion_refreshes_preset_availability_in_place() {
         .expect("保存设置");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
 
-    let new_content = full_geo_dat();
     let downloader: xrz_app::geo_manager::Downloader = Arc::new(move |_, _, _, asset, dest, _| {
         std::fs::create_dir_all(dest).map_err(|error| error.to_string())?;
-        std::fs::write(dest.join(format!("{asset}.part")), &new_content)
+        std::fs::write(dest.join(format!("{asset}.part")), full_geo_dat(asset))
             .map_err(|error| error.to_string())?;
         Ok(())
     });
@@ -1252,9 +1411,9 @@ fn geo_partial_promotion_refreshes_preset_availability_in_place() {
     assert_eq!(app.screen().enabled("AIGC"), Ok(false));
 
     app.press("id:routing-geo-toggle").unwrap();
-    app.wait_for_within("下载 geo 资产", Duration::from_secs(10))
+    app.wait_for_within("全部更新", Duration::from_secs(10))
         .unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     common::wait_enabled(&mut app, "AIGC", true, "部分换入 geosite 后预设应可用");
     assert!(!app.screen().matches("text:/缺少 geosite:openai/").unwrap());
 }
@@ -3566,6 +3725,7 @@ fn rule_import_preview_applies_to_draft_and_export_shows_versions() {
     .unwrap();
     assert_eq!(app.screen().count("复制 JSON").unwrap(), 1);
     assert!(app.screen().enabled("保存到文件…").unwrap());
+    super::assert_form_actions(&app, &["取消", "复制 JSON", "保存到文件…"]);
     assert!(
         !app.screen().matches("text:/existing-a/").unwrap_or(false),
         "导出不应包含内部规则 ID"
@@ -3673,6 +3833,7 @@ fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_previ
     let body = bounds_of(&mut app, "settings-form-scroll");
     let actions = bounds_of(&mut app, "settings-form-actions");
     assert!(card.3 < 500.0, "导入表单初始不应出现巨大永久空白：{card:?}");
+    super::assert_form_actions(&app, &["取消", "应用到草稿"]);
 
     let import = r#"{
       "format": "xun-routing-rules",

@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Validate optional repository geo assets and inject them into a package.
 
-`resources/geo/` is optional: when absent, staging prints a notice and keeps the
-existing package without geo data. When present it must contain regular non-empty
-`geosite.dat`, `geoip.dat` and `NOTICE.txt`, plus `SHA256SUMS` covering exactly the
-two data files. Only the two data files and `NOTICE.txt` are copied. The NOTICE
-content check is structural and does not establish legal sufficiency.
+The project starter is reproducible from domains.txt. External baselines must
+still contain both files. The NOTICE check does not establish legal sufficiency.
 """
 
 import argparse
@@ -15,6 +12,8 @@ from pathlib import Path
 import re
 import shutil
 import sys
+
+import build_geosite
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = ROOT / "resources/geo"
@@ -59,7 +58,18 @@ def read_text(path, label):
         raise GeoError(f"无法读取 {label}: {error}")
 
 
+def data_files(directory):
+    if os.path.lexists(directory / "domains.txt"):
+        return ("geosite.dat",)
+    return FILES
+
+
+def bundled_files(directory):
+    return (*data_files(directory), NOTICE)
+
+
 def validate_sums(directory):
+    files = data_files(directory)
     text = read_text(directory / SUMS, SUMS)
     entries = {}
     for number, line in enumerate(text.splitlines(), 1):
@@ -69,15 +79,15 @@ def validate_sums(directory):
         if not match:
             raise GeoError(f"{SUMS} 第 {number} 行格式无效")
         digest, name = match.groups()
-        if name not in FILES:
+        if name not in files:
             raise GeoError(f"{SUMS} 含未知文件: {name}")
         if name in entries:
             raise GeoError(f"{SUMS} 重复条目: {name}")
         entries[name] = digest.lower()
-    missing = [name for name in FILES if name not in entries]
+    missing = [name for name in files if name not in entries]
     if missing:
         raise GeoError(f"{SUMS} 缺少: {', '.join(missing)}")
-    for name in FILES:
+    for name in files:
         if sha256(directory / name) != entries[name]:
             raise GeoError(f"{SUMS} 摘要不符: {name}")
 
@@ -98,8 +108,18 @@ def validate_source(source):
         raise GeoError(f"geo 资源目录不能是符号链接: {source}")
     if not source.is_dir():
         raise GeoError(f"geo 资源路径必须是目录: {source}")
-    for name in FILES:
+    for name in data_files(source):
         require_nonempty(source / name, name)
+    if "geoip.dat" not in data_files(source):
+        if os.path.lexists(source / "geoip.dat"):
+            raise GeoError("基础域名库不能混入 geoip.dat")
+        text = read_text(source / "domains.txt", "domains.txt")
+        try:
+            starter = build_geosite.build(text)
+        except ValueError as error:
+            raise GeoError(f"domains.txt 格式无效: {error}") from error
+        if (source / "geosite.dat").read_bytes() != starter:
+            raise GeoError("域名库与 domains.txt 不一致，请重新生成")
     validate_sums(source)
     validate_notice(source)
     return True
@@ -117,10 +137,10 @@ def stage(source, dest):
         print(f"[geo] 未提供 {source}，跳过注入：本次产物保持无 geo 数据", flush=True)
         return False
     dest.mkdir(parents=True, exist_ok=True)
-    for name in WHITELIST:
+    for name in bundled_files(source):
         shutil.copyfile(source / name, dest / name)
     print(
-        f"[geo] 已注入 {', '.join(WHITELIST)} 至 {dest}；"
+        f"[geo] 已注入 {', '.join(bundled_files(source))} 至 {dest}；"
         f"{NOTICE} 的许可与来源内容需人工核对，脚本不认定其合法性",
         flush=True,
     )

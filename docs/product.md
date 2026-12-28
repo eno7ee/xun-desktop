@@ -49,7 +49,7 @@
 
 ## 分发与许可
 
-- 分发形态：客户端可执行体 + 内核 sidecar + 可选 geo 资产。
+- 分发形态：客户端可执行体 + 内核 sidecar + GeoSite 基础库。GeoIP 按需下载。
 - macOS 正式发布 ZIP 在 `.app/Contents/Helpers/xun` 内置按 `KERNEL_VERSION` 核验的 arm64 内核，并包含 `.app/Contents/Resources/XUN-LICENSE.txt`；裸可执行文件与原始 NSH 预览不含内核。应用启动并完成恢复后，仅在定位为真正缺失且未设置 `XC_KERNEL_BIN` 时复制到可写数据目录 `bin/xun`，不覆盖已有内核；应用内更新只修改可写副本，不修改 `.app` 内 helper。签名先签 helper 再签 `.app`；dispatch 未配置凭据时可为未签名，未签名不得称为已公证。公开发布与 macOS 真机行为仍待实际验收，不由构建成功推断。
 - XUN 使用 MIT 许可证。Linux、Windows 使用上游发行版原件；macOS 校验上游原件后为包内副本签名，签名会改变文件摘要。运行内核 `--license` 可查看完整许可。
-- 仓库尚未提供 Geo 数据。确认再分发授权后，维护者可将 `geosite.dat`、`geoip.dat`、`SHA256SUMS` 与 `NOTICE.txt` 放入 `resources/geo/`。三平台打包时校验摘要和声明格式，随包分发两份数据和声明。首次启动仅在数据目录不存在或为空时离线导入，不覆盖已有配置或资产；用户仍可指定已有目录或显式下载。
+- 三平台随包分发项目维护的 `geosite.dat` 与 `NOTICE.txt`，打包时校验源列表、摘要和声明格式。首次启动仅在数据目录不存在或为空时离线导入，不覆盖已有配置或资产。规则库可指定已有目录、恢复内置域名库或按库手动更新。

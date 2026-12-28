@@ -34,6 +34,13 @@ enum Sections {
 }
 
 impl GeoAssets {
+    pub fn absent() -> Self {
+        Self {
+            geosite: Sections::Missing,
+            geoip: Sections::Missing,
+        }
+    }
+
     pub fn load(dir: &Path) -> Self {
         Self {
             geosite: read_file(dir.join(GeoFile::GeoSite.file_name())),
@@ -69,6 +76,114 @@ impl GeoAssets {
     pub fn readable(&self, file: GeoFile) -> bool {
         matches!(self.sections(file), Sections::Known(_))
     }
+
+    pub fn missing(&self, file: GeoFile) -> bool {
+        matches!(self.sections(file), Sections::Missing)
+    }
+
+    pub fn site_section<'a>(mut bytes: &'a [u8], tag: &str) -> Option<&'a [u8]> {
+        while !bytes.is_empty() {
+            let (1, 2, after_key) = take_key(bytes)? else {
+                return None;
+            };
+            let (entry, rest) = take_length_delimited(after_key)?;
+            if entry_name(entry)?.eq_ignore_ascii_case(tag) {
+                return Some(&bytes[..bytes.len() - rest.len()]);
+            }
+            bytes = rest;
+        }
+        None
+    }
+
+    pub fn search_sites(&self, input: &str) -> Vec<String> {
+        let Sections::Known(names) = &self.geosite else {
+            return Vec::new();
+        };
+        let input = input.trim().to_ascii_lowercase();
+        let term = input.strip_prefix("geosite:").unwrap_or(&input);
+        let term = match term {
+            "国内" | "中国" => "cn",
+            "局域网" => "private",
+            "广告" => "category-ads-all",
+            "谷歌" => "google",
+            "人工智能" | "聊天" => "openai",
+            "电报" => "telegram",
+            "油管" => "youtube",
+            "" => {
+                return ["cn", "private", "github", "openai", "category-ads-all"]
+                    .into_iter()
+                    .filter(|name| self.contains(GeoFile::GeoSite, name) == Some(true))
+                    .map(String::from)
+                    .collect();
+            }
+            _ => term,
+        };
+        let mut matches = names
+            .iter()
+            .filter_map(|name| {
+                let label = name.to_ascii_lowercase();
+                let pos = label.find(term)?;
+                let value = if name == &label.to_ascii_uppercase() {
+                    label
+                } else {
+                    name.clone()
+                };
+                Some((pos, value.len(), value))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_unstable();
+        matches
+            .into_iter()
+            .take(5)
+            .map(|(_, _, name)| name)
+            .collect()
+    }
+
+    pub fn check_update(
+        file: GeoFile,
+        bytes: &[u8],
+        settings: &crate::Settings,
+        supplement: Option<&str>,
+    ) -> Result<bool, String> {
+        let mut names = parse_sections(bytes, Some(file))
+            .filter(|names| !names.is_empty())
+            .ok_or_else(|| format!("{} 格式无效，已保留原文件", file.file_name()))?;
+        let append = supplement
+            .is_some_and(|name| !names.contains(name) && names.insert(name.to_ascii_uppercase()));
+        let check = |pattern: &str| {
+            let Some((kind, tag)) = pattern.split_once(':') else {
+                return Ok(());
+            };
+            let prefix = match file {
+                GeoFile::GeoSite => "geosite",
+                GeoFile::GeoIp => "geoip",
+            };
+            if !kind.eq_ignore_ascii_case(prefix)
+                || (file == GeoFile::GeoIp && tag.eq_ignore_ascii_case("private"))
+                || names.contains(tag)
+                || names.contains(&tag.to_ascii_uppercase())
+            {
+                return Ok(());
+            }
+            Err(format!("新库缺少已使用的 {pattern}，已保留原文件"))
+        };
+        for rule in &settings.routing.rules {
+            let conditions = rule.resolved_conditions();
+            for pattern in conditions.domains.iter().chain(&conditions.ips) {
+                check(pattern)?;
+            }
+        }
+        for domain in settings
+            .dns
+            .servers
+            .iter()
+            .flat_map(|server| &server.domains)
+            .chain(settings.dns.hosts.iter().map(|host| &host.domain))
+        {
+            check(domain)?;
+        }
+        Ok(append)
+    }
 }
 
 fn read_file(path: std::path::PathBuf) -> Sections {
@@ -82,6 +197,10 @@ fn read_file(path: std::path::PathBuf) -> Sections {
 }
 
 fn read_sections(bytes: &[u8]) -> Option<BTreeSet<String>> {
+    parse_sections(bytes, None)
+}
+
+fn parse_sections(bytes: &[u8], validate: Option<GeoFile>) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     let mut rest = bytes;
     while !rest.is_empty() {
@@ -89,12 +208,64 @@ fn read_sections(bytes: &[u8]) -> Option<BTreeSet<String>> {
         if field == 1 && wire == 2 {
             let (entry, after_entry) = take_length_delimited(after_key)?;
             rest = after_entry;
+            if let Some(file) = validate {
+                validate_records(entry, file)?;
+            }
             names.insert(entry_name(entry)?);
         } else {
             rest = skip_value(wire, after_key)?;
         }
     }
     Some(names)
+}
+
+fn validate_records(mut entry: &[u8], file: GeoFile) -> Option<()> {
+    let mut found = false;
+    while !entry.is_empty() {
+        let (field, wire, after_key) = take_key(entry)?;
+        if field != 2 {
+            entry = skip_value(wire, after_key)?;
+            continue;
+        }
+        if wire != 2 {
+            return None;
+        }
+        let (mut row, rest) = take_length_delimited(after_key)?;
+        entry = rest;
+        let mut size = 0;
+        let mut prefix = 0;
+        while !row.is_empty() {
+            let (key, wire, value) = take_key(row)?;
+            row = match (file, key, wire) {
+                (GeoFile::GeoSite, 2, 2) => {
+                    let (domain, tail) = take_length_delimited(value)?;
+                    size = std::str::from_utf8(domain).ok()?.len();
+                    tail
+                }
+                (GeoFile::GeoIp, 1, 2) => {
+                    let (ip, tail) = take_length_delimited(value)?;
+                    if !matches!(ip.len(), 4 | 16) {
+                        return None;
+                    }
+                    size = ip.len();
+                    tail
+                }
+                (GeoFile::GeoIp, 2, 0) => {
+                    let (bits, tail) = take_varint(value)?;
+                    prefix = bits;
+                    tail
+                }
+                (GeoFile::GeoSite, 1, 0) => take_varint(value)?.1,
+                (_, 1 | 2, _) => return None,
+                _ => skip_value(wire, value)?,
+            };
+        }
+        if size == 0 || prefix > size as u64 * 8 {
+            return None;
+        }
+        found = true;
+    }
+    found.then_some(())
 }
 
 fn entry_name(entry: &[u8]) -> Option<String> {
@@ -122,6 +293,9 @@ fn take_key(bytes: &[u8]) -> Option<(u64, u8, &[u8])> {
     let (key, rest) = take_varint(bytes)?;
     let wire = (key & 0x7) as u8;
     let field = key >> 3;
+    if field == 0 {
+        return None;
+    }
     Some((field, wire, rest))
 }
 
@@ -177,7 +351,7 @@ impl GeoSource {
 
     pub fn detail(&self) -> &'static str {
         match self {
-            Self::Loyalsoldier => "社区维护（默认），分类最全",
+            Self::Loyalsoldier => "社区维护（默认）",
             Self::MetaCubeX => "mihomo 社区维护，更新频繁",
             Self::Custom { .. } => "目录式前缀：补全 <文件名> 与 <文件名>.sha256sum",
         }
@@ -275,6 +449,46 @@ mod tests {
             out.extend_from_slice(&body);
         }
         out
+    }
+
+    #[test]
+    fn updates_require_a_valid_record_of_the_correct_kind_and_referenced_tags() {
+        let site = b"\x0a\x0c\x0a\x02CN\x12\x06\x08\x02\x12\x02cn";
+        let ip = b"\x0a\x0e\x0a\x02CN\x12\x08\x0a\x04\xc0\x00\x02\x00\x10\x18";
+        let mut settings = crate::Settings::default();
+        settings.routing.add_preset(&crate::routing::CN_DOMAINS);
+        for (kind, bytes) in [
+            (GeoFile::GeoSite, site.as_slice()),
+            (GeoFile::GeoIp, ip.as_slice()),
+        ] {
+            assert_eq!(
+                GeoAssets::check_update(kind, bytes, &settings, None),
+                Ok(false)
+            );
+            for bad in [
+                b"\x0a\x04\x0a\x02CN".as_slice(),
+                &bytes[..bytes.len() - 1],
+                b"bad",
+            ] {
+                assert!(GeoAssets::check_update(kind, bad, &settings, None).is_err());
+            }
+        }
+        assert!(GeoAssets::check_update(GeoFile::GeoSite, ip, &settings, None).is_err());
+        assert!(GeoAssets::check_update(GeoFile::GeoIp, site, &settings, None).is_err());
+        settings.routing.rules[0]
+            .conditions
+            .domains
+            .push("geosite:midjourney".into());
+        assert!(GeoAssets::check_update(GeoFile::GeoSite, site, &settings, None).is_err());
+        assert_eq!(
+            GeoAssets::check_update(GeoFile::GeoSite, site, &settings, Some("midjourney")),
+            Ok(true)
+        );
+        let starter = include_bytes!("../../../resources/geo/geosite.dat");
+        assert_eq!(
+            GeoAssets::check_update(GeoFile::GeoSite, starter, &settings, Some("midjourney")),
+            Ok(false)
+        );
     }
 
     #[test]

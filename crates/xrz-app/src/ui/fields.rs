@@ -36,6 +36,55 @@ pub(crate) fn tech_input(
     field(value, label, on_change).font_family(mono_family)
 }
 
+pub(crate) fn category_picker(
+    matches: impl Fn(&str) -> Vec<String> + 'static,
+    select: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    let query = signal(SharedString::default());
+    nsh_base::combobox()
+        .accessibility_label("搜索域名分类")
+        .input_test_id("geo-search")
+        .placeholder("搜索分类，如 GitHub、广告")
+        .filterable(false)
+        .query(move || Some(query.get()))
+        .value(|| Some(Vec::<SharedString>::new()))
+        .items(move || {
+            matches(&query.get())
+                .into_iter()
+                .map(|name| nsh_base::SelectItem::new(name.clone(), format!("geosite:{name}")))
+                .collect::<Vec<_>>()
+        })
+        .on_query_change(move |value: &SharedString| query.set(value.clone()))
+        .on_change(move |values: &Vec<SharedString>| {
+            if let Some(name) = values.first() {
+                select(name);
+                query.set(SharedString::default());
+            }
+        })
+        .empty(super::meta_text("当前域名库没有匹配的分类"))
+        .w_full()
+        .h_9()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .rounded(|| px(radius_control()))
+        .border(super::stroke_width)
+        .border_color(|| theme().input)
+        .input_class(
+            "flex-1 text-sm text-foreground placeholder:text-muted-foreground focus:bg-accent",
+        )
+        .item_class("rounded-sm px-2 py-1.5 text-sm text-popover-foreground focus:bg-focus-fill")
+        .popup_style(|s| {
+            s.p_1()
+                .bg(|| theme().popover)
+                .border(super::stroke_width)
+                .border_color(|| theme().border)
+                .rounded(|| theme().radius)
+                .shadow_md()
+        })
+}
+
 pub(crate) fn clear_search(
     query: Signal<String>,
     focus: impl Fn() + Copy + 'static,

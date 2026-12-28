@@ -25,14 +25,14 @@ sh scripts/fetch-kernel.sh --dest ./staging
 ```
 
 - Linux 集成测试和 Windows 固定内核冒烟见[内核测试](../verification.md#内核测试)。Windows 常规测试的 SKIP 不代表冒烟结果。
-- [正式包](../specs/SPEC-nsh-package-migration.md#验收)内核位置：Linux `bin/xun`、Windows `bin/xun.exe`、macOS `Contents/Helpers/xun`。预览不含内核。Linux 只读安装目录随包更新，不直接覆盖；macOS 只更新可写副本，不能修改[签名包内的 Helper](../specs/SPEC-macos-app-bundle.md#产物行为)。
-- 确认下方再分发授权后，将 `geosite.dat`、`geoip.dat`、仅含两份数据摘要的 `SHA256SUMS` 与注明来源、许可的 `NOTICE.txt` 放入 `resources/geo/`。运行 `sh scripts/ci-local.sh scripts-tests` 校验。应用只在数据目录不存在或为空时离线导入，另做[断网首启验收](../verification.md#正式候选包验收)。
+- [正式包](../specs/SPEC-nsh-package-migration.md#验收)内核位置：Linux `bin/xun`、Windows `bin/xun.exe`、macOS `Contents/Helpers/xun`。Windows 标签预览 ZIP 也含内核，独立 NSH 预览不含内核。Linux 只读安装目录随包更新，不直接覆盖；macOS 只更新可写副本，不能修改[签名包内的 Helper](../specs/SPEC-macos-app-bundle.md#产物行为)。
+- `resources/geo/` 中的 `domains.txt` 由项目维护，许可为 MIT，按发行提交固定版本。修改后用 `python3 -B scripts/build_geosite.py` 离线生成 `geosite.dat` 和 `SHA256SUMS`。`NOTICE.txt` 记录来源、生成命令及完整许可。运行 `sh scripts/ci-local.sh scripts-tests` 校验，另做[断网首启验收](../verification.md#正式候选包验收)。
 - 定位顺序为非空 `XC_KERNEL_BIN`、可执行文件同级 `bin/`、应用数据目录 `bin/`、工作目录 `bin/`。显式路径无效时直接报错。默认文件名为 `xun` 或 `xun.exe`，旧版文件不会自动改名。升级后请更新或取消指向旧内核的环境变量。
 - 从源码构建时用 `XRZ_KERNEL_SRC` 指向包含 `xray-bin` 的源码工作区，运行 `sh scripts/build-kernel.sh`。发布仓库仅提供制品及部署资源。
 
 ## Geo 数据再分发检查
 
-应用内可下载不代表允许随包分发。当前两套下载源均未作为发行基线批准：
+默认只分发自维护基础域名库，不引入第三方聚合列表。外部双库基线仍须同时提供两份 `.dat`、对应的 `SHA256SUMS` 与 `NOTICE.txt`，不得与基础库源文件混用。应用内可下载不代表允许随包分发。当前两套下载源均未作为发行基线批准：
 
 - [Loyalsoldier 的构建流程](https://github.com/Loyalsoldier/v2ray-rules-dat/blob/master/.github/workflows/run.yml)与 [MetaCubeX 的构建流程](https://github.com/MetaCubeX/meta-rules-dat/blob/master/.github/workflows/run.yml)都使用 [Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip/blob/master/config.json) 的 IP 数据。该配置包含 GeoLite2 输入，须对照 [MaxMind 现行条款](https://www.maxmind.com/en/geolite2/eula)核实再分发、署名、更新和旧版留存要求。
 - 两者的域名数据也来自多份列表。选择前者时需核实 [Dan Pollock 的 hosts](https://someonewhocares.org/hosts/) 的非商业使用限制；选择后者时需确认 [xishang0128/rules](https://github.com/xishang0128/rules) 的再分发授权。不能仅凭汇总仓库的许可证判定全部输入可用。

@@ -108,6 +108,20 @@ fn manual_form_fits_small_window_across_protocols() {
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
+    common::assert_dialog_actions(&app, "id:node-import-card", &["取消", "校验配置", "导入"]);
+    let paste = app
+        .screen()
+        .layout("id:paste-input")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let footer = app
+        .screen()
+        .layout("id:node-import-footer")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert_eq!(footer.top().0 - paste.bottom().0, 20.);
     app.press("text:手动填写").unwrap();
     for (network, security) in [
         ("TCP", "REALITY"),
@@ -127,6 +141,7 @@ fn manual_form_fits_small_window_across_protocols() {
         let viewport = bounds("manual-form-scroll");
         let content = bounds("manual-form-fields");
         let footer = bounds("node-import-footer");
+        common::assert_dialog_actions(&app, "id:node-import-card", &["取消", "导入"]);
         assert!(
             content.size.height.0 <= viewport.size.height.0 + 1.0,
             "{network} / {security}：表单高 {}，可视高度 {}",

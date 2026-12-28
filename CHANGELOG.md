@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1-preview.3
+
+- Windows x64 unsigned preview (build 8). The portable ZIP includes XUN 0.7.0 and a starter GeoSite database with 16 categories and 117 domain entries.
+- Preview routing presets offline on a fresh installation. The starter database has limited regional and ad coverage. Existing installations can restore it from the rule library settings.
+- Download GeoIP or a full community GeoSite database on demand. Update either library or both, cancel a download, and skip unchanged files.
+- Search local categories in routing, DNS and Hosts. Presets change the draft only after confirmation.
+- Keep dialog actions at the lower right and within reach when text is enlarged. The node import dialog expands for the link preview.
+
 ## 0.2.1-preview.2
 
 - Windows x64 unsigned preview (build 7). The portable ZIP includes XUN 0.7.0.

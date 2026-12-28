@@ -29,7 +29,7 @@ pub use buttons::{
 };
 pub(crate) use export::save_private;
 pub use fields::text_field;
-pub(crate) use fields::{clear_search, no_matching_nodes, tech_input};
+pub(crate) use fields::{category_picker, clear_search, no_matching_nodes, tech_input};
 pub use icons::{IconName, icon, icon_dynamic};
 pub use latency::{LatencyCell, latency_column};
 pub use sparkline::{RateHistory, RateSample};
@@ -822,11 +822,27 @@ pub(crate) fn dialog_max_height() -> f32 {
     (window().height.0 - 64.0).clamp(0.0, 520.0)
 }
 
-pub fn dialog_card() -> View {
+pub(crate) fn dialog_surface() -> View {
     card()
         .ui_font()
         .shadow_lg()
         .max_h(|| px(dialog_max_height()))
+}
+
+pub fn dialog_card() -> View {
+    dialog_surface().flex_col().min_h_0().p_5().gap_3()
+}
+
+pub(crate) fn dialog_actions() -> View {
+    view()
+        .self_stretch()
+        .flex_shrink_0()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .mt_2()
+        .gap_2()
 }
 
 pub fn micro_label_zh(content: impl Into<String>) -> impl IntoElement {

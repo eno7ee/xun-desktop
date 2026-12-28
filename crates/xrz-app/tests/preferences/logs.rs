@@ -245,6 +245,34 @@ fn assert_diagnostic_layers(summary: &str, expected: [(&str, &str, &str, Option<
 }
 
 #[test]
+fn report_actions_wrap_inside_the_dialog_without_losing_the_submit_button() {
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = common::preset_data_dir("report-actions", &[]);
+    let mut app = Headless::start(EngineConfig::new(Root::of::<
+        xrz_app::settings_window::SectionDiagnosticsHost,
+    >()))
+    .unwrap();
+    app.wait_for("role:button[预览报告…]").unwrap();
+    app.press("role:button[预览报告…]").unwrap();
+    app.wait_for("id:diagnostic-preview").unwrap();
+    for (width, scale) in [(960., 1.), (450., 1.), (400., 1.5)] {
+        app.set_viewport(nsh_core::Size::new(
+            nsh_core::Points(width),
+            nsh_core::Points(480.),
+        ))
+        .unwrap();
+        app.set_environment("报告字号", move |env| env.font_scale = scale)
+            .unwrap();
+        super::assert_form_actions(&app, &["取消", "导出报告…", "复制报告"]);
+    }
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:settings-form-card", Duration::from_secs(5))
+        .unwrap();
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn diagnostic_export_equals_preview_and_excludes_private_fields() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = common::preset_data_dir("report", &["private-node"]);

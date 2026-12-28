@@ -1,9 +1,7 @@
 use super::Tab;
 use super::snapshot::{Check, Snapshot, Sources, Status};
 use crate::session::{KernelSession, Phase};
-use crate::settings_window::shared::{
-    dialog_footer, fact_line, form_dialog, section_scroll, setting_group,
-};
+use crate::settings_window::shared::{fact_line, form_dialog, section_scroll, setting_group};
 use crate::ui::{self, IconName, Toasts, Typography, VisualRole, copy_with_toast, save_private};
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -178,24 +176,12 @@ impl Preview {
                         );
                     },
                 );
-                let buttons = dialog_footer(
-                    close,
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .child(ui::default_button("导出报告…", || true, save))
-                        .child(ui::primary_button("复制报告", || true, copy))
-                        .into_element(),
-                );
-                let actions = view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .child(format)
-                    .child(buttons);
-                (body.into_element(), actions.into_element())
+                let actions = ui::dialog_actions()
+                    .child(view().mr(auto()).child(format))
+                    .child(ui::default_button("取消", || true, close))
+                    .child(ui::default_button("导出报告…", || true, save))
+                    .child(ui::primary_button("复制报告", || true, copy));
+                (body.into_element(), actions)
             },
         )
     }

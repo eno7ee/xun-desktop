@@ -47,18 +47,9 @@ pub(crate) fn share_qr_dialog(state: QrShare) -> impl IntoElement {
             let endpoint = node.get().map(|n| n.endpoint()).unwrap_or_default();
             let copy_btn_toasts = toasts.clone();
             let save_btn_toasts = toasts.clone();
-            let card = dialog_card()
-                .test_id("qr-share-card")
+            let body = view()
                 .flex_col()
                 .gap_3()
-                .p_6()
-                .w(px(420.0))
-                .max_w(px((window().width.0 - 32.0).clamp(0.0, 420.0)))
-                .child(
-                    text("分享二维码")
-                        .ui_title()
-                        .text_color(move || theme().foreground),
-                )
                 .child(
                     view()
                         .flex_col()
@@ -138,14 +129,24 @@ pub(crate) fn share_qr_dialog(state: QrShare) -> impl IntoElement {
                             )
                             .into_element()
                     }
-                }))
+                }));
+            let card = dialog_card()
+                .test_id("qr-share-card")
+                .w(|| px((window().width.0 - 32.0).clamp(0.0, 420.0)))
                 .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .justify_end()
-                        .items_center()
-                        .gap_2()
+                    text("分享二维码")
+                        .ui_title()
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    scroll()
+                        .test_id("qr-body")
+                        .flex_shrink(1.0)
+                        .min_h_0()
+                        .child(body),
+                )
+                .child(
+                    crate::ui::dialog_actions()
                         .child(when(
                             move || reveal.get(),
                             move || {

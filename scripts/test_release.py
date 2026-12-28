@@ -323,6 +323,27 @@ class CandidateTests(CandidateFixture, unittest.TestCase):
                 else:
                     self.write_windows_members(original)
 
+    def test_starter_archives_require_site_and_notice_only(self):
+        self.fixture()
+        files = {name: (geo_assets.DEFAULT_SOURCE / name).read_bytes()
+                 for name in ("geosite.dat", "NOTICE.txt")}
+        self.write_mac_zip(self.read_mac_members() + [
+            (release.MAC_GEO_PREFIX + name, data, 0o644) for name, data in files.items()
+        ])
+        prefix = "XUN Desktop/bin/geo/"
+        members = self.read_windows_members() + [
+            (prefix + name, data) for name, data in files.items()
+        ]
+        self.write_windows_members(members)
+        with patch.object(release, "ROOT", geo_assets.ROOT):
+            release.verify_candidate(self.root, "1.2.3")
+            self.write_windows_members(members + [(prefix + "geoip.dat", b"extra")])
+            with self.assertRaisesRegex(ValueError, "unexpected archive member"):
+                release.verify_candidate(self.root, "1.2.3")
+            self.write_windows_members(members[:-1])
+            with self.assertRaisesRegex(ValueError, "missing archive member"):
+                release.verify_candidate(self.root, "1.2.3")
+
     def test_geo_assets_when_source_is_present_must_match_both_zips(self):
         self.fixture()
         mac_original = self.read_mac_members()

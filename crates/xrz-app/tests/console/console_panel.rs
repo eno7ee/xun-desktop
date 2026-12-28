@@ -1481,10 +1481,40 @@ fn qr_share_requires_reveal_each_time() {
         press_settled(&mut app, "id:row-menu-node-0");
         press_settled(&mut app, "role:menuitem[分享二维码…]");
         app.wait_for_within("id:qr-hidden", timeout).unwrap();
+        common::assert_dialog_actions(&app, "id:qr-share-card", &["关闭"]);
+        let reveal = app.screen().layout("id:qr-reveal").unwrap().unwrap();
+        assert!(!reveal.hidden && !reveal.clipped, "{reveal:?}");
         assert_eq!(app.screen().count("id:qr-image").unwrap(), 0);
         app.press("id:qr-reveal").unwrap();
         app.wait_for_within("id:qr-image", timeout).unwrap();
+        let image = app.screen().layout("id:qr-image").unwrap().unwrap();
+        assert!(!image.hidden && !image.clipped, "{image:?}");
+        common::assert_dialog_actions(
+            &app,
+            "id:qr-share-card",
+            &["复制分享链接", "保存二维码…", "关闭"],
+        );
         if attempt == 1 {
+            app.set_viewport(size(px(450.), px(480.))).unwrap();
+            app.wait_for_gone("id:qr-share-card", timeout).unwrap();
+            press_settled(&mut app, "管理节点");
+            press_settled(&mut app, "id:row-menu-node-0");
+            press_settled(&mut app, "role:menuitem[分享二维码…]");
+            app.wait_for_within("id:qr-hidden", timeout).unwrap();
+            assert_eq!(app.screen().count("id:qr-image").unwrap(), 0);
+            app.press("id:qr-reveal").unwrap();
+            app.wait_for_within("id:qr-image", timeout).unwrap();
+            app.scroll("id:qr-body", px(400.)).unwrap();
+            let image = app.screen().layout("id:qr-image").unwrap().unwrap();
+            assert!(!image.hidden && !image.clipped, "{image:?}");
+            common::assert_dialog_actions(
+                &app,
+                "id:qr-share-card",
+                &["复制分享链接", "保存二维码…", "关闭"],
+            );
+            let (width, height) = xrz_app::DESKTOP_WINDOW_SIZE;
+            app.set_viewport(size(px(width as f32), px(height as f32)))
+                .unwrap();
             app.press("id:qr-save").unwrap();
             wait_for_saved_file(&mut app, &path, Duration::from_secs(10));
             app.wait_for_within("已保存二维码", timeout).unwrap();
@@ -1607,6 +1637,7 @@ fn batch_delete_scrolls_to_the_last_of_a_hundred_without_moving_actions() {
     .unwrap();
     let last = "text:末尾节点 · 127.0.0.1:1";
     let action = "role:button[删除 100 个节点]";
+    common::assert_dialog_actions(&app, "id:batch-delete-card", &["取消", "删除 100 个节点"]);
     let before = app.screen().layout(action).unwrap().unwrap();
     let row = app.screen().layout(last).unwrap().unwrap();
     assert!(row.clipped || row.hidden, "{row:?}");

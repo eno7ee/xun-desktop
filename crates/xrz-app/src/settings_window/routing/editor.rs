@@ -369,6 +369,39 @@ fn domain_picker(dialog: RuleDialog, primary: bool) -> impl IntoElement {
         .accessibility_label("域名匹配方式")
         .cover(false)
         .offset(px(4.0))
+        .popup_style(|s| {
+            s.p_1()
+                .rounded(|| theme().radius)
+                .border(crate::ui::stroke_width)
+                .border_color(|| theme().border)
+                .bg(|| theme().popover)
+                .shadow_md()
+        })
+        .item_class("rounded-sm focus:bg-focus-fill")
+        .render_item(move |entry: &nsh_base::SelectEntry| {
+            let item = entry.value.clone();
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .child(view().w_4().child(when(
+                    move || item.as_ref() == matcher.get().label(),
+                    || {
+                        crate::ui::icon_dynamic(
+                            crate::ui::IconName::Check,
+                            14.0,
+                            crate::ui::success_color,
+                        )
+                    },
+                )))
+                .child(
+                    text(entry.title.clone())
+                        .text_sm()
+                        .text_color(|| theme().popover_foreground),
+                )
+        })
         .trigger(
             view()
                 .test_id(if primary {
@@ -654,6 +687,7 @@ fn advanced_fields(
     dialog: RuleDialog,
     conditions: Memo<RuleConditions>,
     header: ElementRef,
+    geo: Memo<Rc<xrz_model::GeoAssets>>,
 ) -> impl IntoElement {
     let RuleDialog {
         domains,
@@ -745,6 +779,8 @@ fn advanced_fields(
                         move || conditions.with(|c| c.domains.clone()),
                         error,
                     ))
+                    .child(when(move || dialog.extra_matcher.get() == DomainMatch::Category,
+                        move || super::category_search(geo, domains, error, true)))
             },
         ))
         .child(when(
@@ -906,6 +942,7 @@ pub(super) fn rule_dialog(
     dialog: RuleDialog,
     submit: Rc<dyn Fn()>,
     node_data: DataStore,
+    geo: Memo<Rc<xrz_model::GeoAssets>>,
 ) -> impl IntoElement {
     let RuleDialog {
         open,
@@ -1031,6 +1068,12 @@ pub(super) fn rule_dialog(
                             .text_color(|| theme().muted_foreground),
                     ),
             )
+            .child(when(
+                move || {
+                    kind.get() == RuleKind::Domain && dialog.matcher.get() == DomainMatch::Category
+                },
+                move || super::category_search(geo, pattern, error, true),
+            ))
             .child(when(
                 move || protocol.get().is_some() && pattern.with(|text| text.trim().is_empty()),
                 || {
@@ -1184,7 +1227,7 @@ pub(super) fn rule_dialog(
             ))
             .child(when(
                 move || advanced_open.get(),
-                move || advanced_fields(dialog, conditions, advanced_header),
+                move || advanced_fields(dialog, conditions, advanced_header, geo),
             ))
             .child(when(
                 move || copying.get(),
@@ -1203,6 +1246,6 @@ pub(super) fn rule_dialog(
             })
             .into_element(),
         );
-        (body.into_element(), actions.into_element())
+        (body.into_element(), actions)
     })
 }

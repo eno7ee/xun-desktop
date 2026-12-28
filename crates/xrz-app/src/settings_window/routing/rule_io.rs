@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 use xrz_model::routing::{RoutingPrefs, RuleImportItem, RuleImportPreview, RuleImportStatus};
 
 use crate::settings_window::shared::{
-    DraftPicker, PickRequest, PickResult, dialog_footer, form_dialog, inline_error,
+    DraftPicker, PickRequest, PickResult, close_footer, dialog_footer, form_dialog, inline_error,
 };
 use crate::ui::{
     Toasts, Typography, compact_button, copy_with_toast, default_button, destructive_color,
@@ -208,7 +208,7 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
                 )
                 .into_element(),
             );
-            (body.into_element(), actions.into_element())
+            (body.into_element(), actions)
         },
     )
 }
@@ -320,11 +320,7 @@ pub(super) fn export_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
                             .text_sm()
                             .text_color(destructive_color())
                             .into_element(),
-                        view()
-                            .w_full()
-                            .items_end()
-                            .child(default_button("关闭", || true, close))
-                            .into_element(),
+                        close_footer(close),
                     );
                 }
             };
@@ -366,17 +362,11 @@ pub(super) fn export_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
                             .test_id("rule-export-json"),
                     ),
                 );
-            let actions = dialog_footer(
-                close,
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(default_button("复制 JSON", || true, copy))
-                    .child(default_button("保存到文件…", || true, save))
-                    .into_element(),
-            );
-            (body.into_element(), actions.into_element())
+            let actions = crate::ui::dialog_actions()
+                .child(default_button("取消", || true, close))
+                .child(default_button("复制 JSON", || true, copy))
+                .child(default_button("保存到文件…", || true, save));
+            (body.into_element(), actions)
         },
     )
 }

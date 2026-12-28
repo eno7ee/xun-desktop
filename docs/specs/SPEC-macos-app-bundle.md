@@ -14,7 +14,7 @@ macOS 原生打包、artifact 往返与真机验收未完成。保留现有 Rust
 - 正式包内置由 `KERNEL_VERSION` 固定的 XUN 内核：仅放在 `Contents/Helpers/xun`，并附由内核 `--license` 生成的 `Contents/Resources/XUN-LICENSE.txt`；验证内核版本、arm64 架构与可执行权限。除 `Contents/Helpers/xun` 外，`.app` 内不得出现同名内核文件（`xun`、`xun.exe`、`xray-rs`、`xray-rs.exe`）。
 - 原始 `nsh package` 输出不含内核；先检查原始结构，再注入 Helper 与许可。
 - 与 `.app` 并行发布裸可执行文件 `xun-desktop-{version}-macos-aarch64`（从已签名包的 `Contents/MacOS/XUNDesktop` 复制）与 `xun-desktop-{version}-macos-aarch64.zip`；随包说明写明内置 Helper 位置与许可、应用内安装、数据目录路径与 `XC_KERNEL_BIN` 优先级。
-- 可选 Geo 数据遵守[产物门禁](SPEC-artifact-gating.md#契约)，签名前注入；无获准来源时 `.app` 和 ZIP 不得携带数据。
+- GeoSite 基础库遵守[产物门禁](SPEC-artifact-gating.md#契约)，签名前注入；`.app` 和 ZIP 不得携带未经确认的数据。
 - 图标源为 1024×1024 PNG（`crates/xrz-app/assets/app-icon.png`），由 nsh 生成 icns；源可追溯、生成失败阻止产物上传。
 
 ## 产物行为

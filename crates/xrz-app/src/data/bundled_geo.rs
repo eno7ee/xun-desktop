@@ -9,6 +9,22 @@ use xrz_model::store::PreparedWrite;
 
 const GEO_DIR: &str = "geo";
 const SETTINGS_FILE: &str = "settings.json";
+pub(crate) const STARTER: &[u8] = include_bytes!("../../../../resources/geo/geosite.dat");
+
+pub(crate) fn is_starter(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == STARTER.len() as u64)
+        && fs::read(path).is_ok_and(|bytes| bytes == STARTER)
+}
+
+pub(crate) fn stage_bundled_site(dir: &Path) -> Result<bool, String> {
+    if is_starter(&dir.join("geosite.dat")) {
+        return Ok(false);
+    }
+    xrz_model::write_private(&dir.join("geosite.dat.part"), STARTER)
+        .map_err(|_| "无法写入内置域名库，请检查目录权限".to_owned())?;
+    Ok(true)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -72,21 +88,31 @@ fn import_from(data_dir: &Path, source: &Path) -> Outcome {
         }
         Ok(_) => {}
     }
-    for file in [GeoFile::GeoSite, GeoFile::GeoIp] {
+    let files: &[GeoFile] = if is_starter(&source.join("geosite.dat"))
+        && fs::symlink_metadata(source.join("geoip.dat"))
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        &[GeoFile::GeoSite]
+    } else {
+        &[GeoFile::GeoSite, GeoFile::GeoIp]
+    };
+    for &file in files {
         if !is_nonempty_file(&source.join(file.file_name())) {
             return Outcome::Failed(format!("随包 geo 资产无效：{}", file.file_name()));
         }
     }
     let assets = GeoAssets::load(source);
-    for file in [GeoFile::GeoSite, GeoFile::GeoIp] {
+    for &file in files {
         if !assets.readable(file) {
             return Outcome::Failed(format!("随包 geo 资产无法识别：{}", file.file_name()));
         }
     }
     let mut contents = Vec::new();
-    for file in [GeoFile::GeoSite, GeoFile::GeoIp] {
+    for &file in files {
         match fs::read(source.join(file.file_name())) {
-            Ok(bytes) if !bytes.is_empty() => contents.push((file, bytes)),
+            Ok(bytes) if !bytes.is_empty() && (files.len() == 2 || bytes == STARTER) => {
+                contents.push((file, bytes))
+            }
             Ok(_) => {
                 return Outcome::Failed(format!("随包 geo 资产无效：{}", file.file_name()));
             }
@@ -345,6 +371,38 @@ mod tests {
         entries.sort();
         assert_eq!(entries.join(","), "geo,settings.json");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn starter_import_is_offline_complete_and_does_not_need_geoip() {
+        let root = temp_root("starter");
+        let data = root.join("new");
+        let source = root.join("source");
+        write_bundle(&source, Some(STARTER), None);
+        assert_eq!(
+            import_if_fresh_from(&data, Some(&source)),
+            Outcome::Imported
+        );
+        let geo = data.join("geo");
+        assert!(is_starter(&geo.join("geosite.dat")));
+        assert!(!geo.join("geoip.dat").exists());
+        let assets = GeoAssets::load(&geo);
+        for rule in xrz_model::RULE_PRESETS
+            .iter()
+            .flat_map(|preset| preset.rules)
+        {
+            if let Some(name) = rule.pattern.strip_prefix("geosite:") {
+                assert_eq!(
+                    assets.contains(GeoFile::GeoSite, name),
+                    Some(true),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(assets.search_sites("广告"), ["category-ads-all"]);
+        assert_eq!(assets.search_sites("git"), ["github"]);
+        assert_eq!(import_if_fresh_from(&data, Some(&source)), Outcome::Skipped);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

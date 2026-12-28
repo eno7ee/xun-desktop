@@ -8,11 +8,31 @@ use nsh_core::prelude::*;
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
+const VALID_SITE: &[u8] = b"\x0a\x0c\x0a\x02CN\x12\x06\x08\x02\x12\x02cn";
+const VALID_IP: &[u8] = b"\x0a\x0e\x0a\x02CN\x12\x08\x0a\x04\xc0\x00\x02\x00\x10\x18";
+
+fn asset_bytes(name: &str) -> &'static [u8] {
+    match name {
+        "geosite.dat" => VALID_SITE,
+        "geoip.dat" => VALID_IP,
+        _ => panic!("unexpected asset: {name}"),
+    }
+}
+
+fn supplemented_site() -> Vec<u8> {
+    let starter = include_bytes!("../../../../resources/geo/geosite.dat");
+    [
+        VALID_SITE,
+        xrz_model::GeoAssets::site_section(starter, "midjourney").unwrap(),
+    ]
+    .concat()
+}
+
 fn fake_downloader_writes_files() -> xrz_app::geo_manager::Downloader {
     std::sync::Arc::new(|_endpoint, _asset_url, _checksum, asset, dest, progress| {
         std::fs::create_dir_all(dest).expect("mkdir geo dir");
         let part_path = dest.join(format!("{asset}.part"));
-        std::fs::write(&part_path, b"fake-geo-bytes").expect("write fake geo asset");
+        std::fs::write(&part_path, asset_bytes(asset)).expect("write fake geo asset");
         let received = 12;
         let cancelled = !(progress(xrz_app::update::Progress {
             received,
@@ -66,7 +86,7 @@ fn recording_downloader() -> (
                 .push(format!("{asset_url} {checksum_url}"));
             std::fs::create_dir_all(dest).expect("mkdir geo dir");
             let part_path = dest.join(format!("{asset}.part"));
-            std::fs::write(&part_path, b"fake-geo-bytes").expect("write fake geo asset");
+            std::fs::write(&part_path, asset_bytes(asset)).expect("write fake geo asset");
             let received = 12;
             let cancelled = !(progress(xrz_app::update::Progress {
                 received,
@@ -106,7 +126,7 @@ fn custom_geo_source_rejects_http_and_invalid_without_saving() {
     let _downloader = DownloaderGuard;
 
     let mut app = start_source_form();
-    app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
+    app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
 
     app.press("label:geo 来源：自定义").unwrap();
@@ -131,7 +151,7 @@ fn custom_geo_source_rejects_http_and_invalid_without_saving() {
         xrz_model::geo::GeoSource::Loyalsoldier
     );
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/先补全并保存自定义 geo 链接/", Duration::from_secs(5))
         .unwrap();
     assert!(seen.lock().expect("capture").is_empty());
@@ -184,7 +204,7 @@ fn custom_geo_source_rejects_http_and_invalid_without_saving() {
         xrz_model::geo::GeoSource::MetaCubeX
     );
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     assert!(seen.lock().expect("capture").is_empty());
     assert_eq!(store.load_settings().geo_asset_dir, None);
 
@@ -199,7 +219,7 @@ fn custom_geo_source_rejects_http_and_invalid_without_saving() {
         }
     );
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
     let urls = seen.lock().expect("capture").clone();
@@ -249,7 +269,7 @@ fn invalid_or_unsaved_custom_draft_blocks_download_instead_of_using_saved_old_so
         }
     );
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/先补全并保存自定义 geo 链接/", Duration::from_secs(5))
         .unwrap();
     assert!(seen.lock().expect("capture").is_empty());
@@ -268,7 +288,7 @@ fn invalid_or_unsaved_custom_draft_blocks_download_instead_of_using_saved_old_so
         }
     );
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     assert!(seen.lock().expect("capture").is_empty());
     assert_eq!(store.load_settings().geo_asset_dir, None);
 
@@ -289,7 +309,7 @@ fn invalid_or_unsaved_custom_draft_blocks_download_instead_of_using_saved_old_so
         xrz_model::geo::GeoSource::MetaCubeX
     );
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     assert!(seen.lock().expect("capture").is_empty());
     assert_eq!(store.load_settings().geo_asset_dir, None);
 
@@ -304,10 +324,14 @@ fn invalid_or_unsaved_custom_draft_blocks_download_instead_of_using_saved_old_so
         }
     );
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
     let urls = seen.lock().expect("capture").clone();
+    assert_eq!(
+        std::fs::read(data_dir.join("geo/geosite.dat")).unwrap(),
+        VALID_SITE
+    );
     assert_eq!(
         urls,
         vec![
@@ -350,8 +374,8 @@ fn routing_geo_download_rejects_an_unsaved_directory_without_overwriting_saved_a
     app.wait_for_within("id:routing-geo-toggle", timeout)
         .unwrap();
     app.press("id:routing-geo-toggle").unwrap();
-    app.wait_for_within("下载 geo 资产", timeout).unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.wait_for_within("全部更新", timeout).unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/先保存 geo 资产目录/", timeout)
         .unwrap();
     assert!(seen.lock().unwrap().is_empty());
@@ -396,15 +420,15 @@ fn finish_after_directory_change(partial: bool) {
     let _downloader = DownloaderGuard;
     let mut app = start_kernel_settings();
     let timeout = Duration::from_secs(5);
-    app.wait_for_within("下载 geo 资产", timeout).unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.wait_for_within("全部更新", timeout).unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("取消下载", timeout).unwrap();
     app.clear("id:geo-dir").unwrap();
     app.type_text("id:geo-dir", &dir.to_string_lossy()).unwrap();
     app.press("保存").unwrap();
     app.wait_for_within("text:资产目录已保存", timeout).unwrap();
     release.send(()).unwrap();
-    app.wait_for_within("下载 geo 资产", timeout).unwrap();
+    app.wait_for_within("全部更新", timeout).unwrap();
     if partial {
         app.wait_for_within("text:/原目录的 geo 资产只更新了一部分/", timeout)
             .unwrap();
@@ -443,7 +467,7 @@ fn routing_geo_download_blocks_invalid_and_unsaved_custom_draft() {
     app.wait_for_within("id:settings-nav-item-kernel", Duration::from_secs(10))
         .unwrap();
     app.press("id:settings-nav-item-kernel").unwrap();
-    app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
+    app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
 
     app.press("label:geo 来源：自定义").unwrap();
@@ -463,9 +487,9 @@ fn routing_geo_download_blocks_invalid_and_unsaved_custom_draft() {
     app.wait_for_within("id:routing-geo-toggle", Duration::from_secs(10))
         .unwrap();
     app.press("id:routing-geo-toggle").unwrap();
-    app.wait_for_within("text:下载 geo 资产", Duration::from_secs(5))
+    app.wait_for_within("text:全部更新", Duration::from_secs(5))
         .unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/先补全并保存自定义 geo 链接/", Duration::from_secs(5))
         .unwrap();
     assert!(seen.lock().expect("capture").is_empty());
@@ -490,9 +514,9 @@ fn routing_geo_download_blocks_invalid_and_unsaved_custom_draft() {
     app.wait_for_within("id:routing-geo-toggle", Duration::from_secs(10))
         .unwrap();
     app.press("id:routing-geo-toggle").unwrap();
-    app.wait_for_within("text:下载 geo 资产", Duration::from_secs(5))
+    app.wait_for_within("text:全部更新", Duration::from_secs(5))
         .unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/链接已修改，未保存/", Duration::from_secs(5))
         .unwrap();
     assert!(seen.lock().expect("capture").is_empty());
@@ -515,9 +539,9 @@ fn routing_geo_download_blocks_invalid_and_unsaved_custom_draft() {
     app.wait_for_within("id:routing-geo-toggle", Duration::from_secs(10))
         .unwrap();
     app.press("id:routing-geo-toggle").unwrap();
-    app.wait_for_within("text:下载 geo 资产", Duration::from_secs(5))
+    app.wait_for_within("text:全部更新", Duration::from_secs(5))
         .unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     let geo_dir = data_dir.join("geo");
     let published = geo_dir.clone();
     app.wait_until("geo 下载完成", Duration::from_secs(10), move |_| {
@@ -561,7 +585,7 @@ fn saved_http_custom_source_is_flagged_and_not_used_for_download() {
     );
     assert!(!app.screen().enabled("保存来源").unwrap());
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/先补全并保存自定义 geo 链接/", Duration::from_secs(5))
         .unwrap();
     assert!(seen.lock().expect("capture").is_empty());
@@ -573,7 +597,8 @@ fn saved_http_custom_source_is_flagged_and_not_used_for_download() {
 fn failed_directory_backfill_prevents_download_until_settings_are_writable() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = common::preset_data_dir("geo-backfill-failure", &[]);
-    xrz_app::geo_manager::set_downloader(fake_downloader_writes_files());
+    let (downloader, seen) = recording_downloader();
+    xrz_app::geo_manager::set_downloader(downloader);
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -582,23 +607,103 @@ fn failed_directory_backfill_prevents_download_until_settings_are_writable() {
     }
     let _downloader = Guard;
     let mut app = start_kernel_settings();
-    app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
+    app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
     let store = xrz_model::Store::new(&dir);
     let path = store.settings_path();
     std::fs::rename(&path, dir.join("saved-settings")).unwrap();
     std::fs::create_dir(&path).unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/未能保存 geo 资产目录/", Duration::from_secs(5))
         .unwrap();
     assert!(!app.screen().matches("text:/开始下载 geo 资产/").unwrap());
+    assert_eq!(app.screen().count("id:geo-progress"), Ok(0));
+    assert!(seen.lock().unwrap().is_empty());
     assert!(!dir.join("geo").exists());
     std::fs::remove_dir(&path).unwrap();
     std::fs::rename(dir.join("saved-settings"), &path).unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
     assert_eq!(store.load_settings().geo_asset_dir, Some(dir.join("geo")));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn offline_site_then_ip_only_preserves_the_other_library() {
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = common::preset_data_dir("geo-single", &[]);
+    let (download, seen) = recording_downloader();
+    xrz_app::geo_manager::set_downloader(download);
+    let _downloader = DownloaderGuard;
+    let mut app = start_kernel_settings();
+    let wait = Duration::from_secs(5);
+    app.wait_for_within("使用内置域名库", wait).unwrap();
+    app.press("使用内置域名库").unwrap();
+    app.press("确认使用").unwrap();
+    app.wait_for_within("text:/内置基础库/", wait).unwrap();
+    let site = dir.join("geo/geosite.dat");
+    let original = std::fs::read(&site).unwrap();
+    assert_eq!(
+        original,
+        include_bytes!("../../../../resources/geo/geosite.dat")
+    );
+    assert!(!dir.join("geo/geoip.dat").exists());
+    assert!(seen.lock().unwrap().is_empty());
+    app.press("下载 IP 库").unwrap();
+    app.wait_for_within("更新 IP 库", wait).unwrap();
+    assert_eq!(std::fs::read(&site).unwrap(), original);
+    assert_eq!(std::fs::read(dir.join("geo/geoip.dat")).unwrap(), VALID_IP);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(seen.lock().unwrap()[0].contains("/geoip.dat "));
+    app.press("更新域名库").unwrap();
+    app.wait_for_gone("text:/内置基础库/", wait).unwrap();
+    app.wait_for_within("id:geo-row-geosite >> text:已就绪", wait)
+        .unwrap();
+    assert_eq!(
+        app.screen().count("id:geo-row-geosite >> text:域名库"),
+        Ok(1)
+    );
+    assert_eq!(std::fs::read(&site).unwrap(), supplemented_site());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(seen.lock().unwrap()[1].contains("/geosite.dat "));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn missing_category_in_new_site_keeps_old_files_and_history() {
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = common::preset_data_dir("geo-conflict", &[]);
+    let store = xrz_model::Store::new(&dir);
+    let mut settings = store.load_settings();
+    let geo = dir.join("geo");
+    std::fs::create_dir_all(&geo).unwrap();
+    let original = include_bytes!("../../../../resources/geo/geosite.dat");
+    std::fs::write(geo.join("geosite.dat"), original).unwrap();
+    std::fs::write(geo.join("geo-meta.json"), b"history").unwrap();
+    settings.geo_asset_dir = Some(geo.clone());
+    settings
+        .dns
+        .add_host("geosite:github", vec!["192.0.2.4".into()])
+        .unwrap();
+    store.save_settings(&settings).unwrap();
+    xrz_app::geo_manager::set_downloader(fake_downloader_writes_files());
+    let _downloader = DownloaderGuard;
+    let mut app = start_kernel_settings();
+    let wait = Duration::from_secs(5);
+    app.wait_for_within("更新域名库", wait).unwrap();
+    app.press("更新域名库").unwrap();
+    app.wait_for_within("text:/新库缺少已使用的 geosite:github/", wait)
+        .unwrap();
+    assert_eq!(std::fs::read(geo.join("geosite.dat")).unwrap(), original);
+    assert_eq!(
+        std::fs::read(geo.join("geo-meta.json")).unwrap(),
+        b"history"
+    );
+    assert!(!geo.join("geosite.dat.part").exists());
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -618,10 +723,10 @@ fn settings_page_downloads_geo_assets_with_default_dir_backfill() {
     let _downloader = Guard;
 
     let mut app = start_kernel_settings();
-    app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
+    app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
 
@@ -652,7 +757,11 @@ fn settings_page_downloads_geo_assets_with_default_dir_backfill() {
     app.wait_for_within("text:资产目录已保存", Duration::from_secs(5))
         .unwrap();
     assert!(!app.screen().matches("text:/已更新 · /").unwrap());
-    assert!(app.screen().matches("text:/geosite.dat 缺失/").unwrap());
+    assert_eq!(
+        app.screen().count("id:geo-row-geosite >> text:域名库"),
+        Ok(1)
+    );
+    assert_eq!(app.screen().count("id:geo-row-geosite >> text:缺失"), Ok(1));
 
     let _ = std::fs::remove_dir_all(&data_dir);
 }
@@ -672,10 +781,10 @@ fn geo_status_line_shows_meta_source_and_age_after_download() {
     let _downloader = Guard;
 
     let mut app = start_kernel_settings();
-    app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
+    app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within(
@@ -683,15 +792,102 @@ fn geo_status_line_shows_meta_source_and_age_after_download() {
         Duration::from_secs(10),
     )
     .unwrap();
-    for file in ["geosite.dat", "geoip.dat"] {
-        assert!(
-            app.screen()
-                .matches(&format!("id:geo-files >> text:{file} 已就绪"))
-                .unwrap()
-        );
+    for (id, file, action) in [
+        ("geosite", "域名库", "更新域名库"),
+        ("geoip", "IP 库", "更新 IP 库"),
+    ] {
+        for selector in [
+            format!("text:{file}"),
+            "text:已就绪".into(),
+            "text:/刚刚 · Loyalsoldier/".into(),
+            format!("label:{action}"),
+        ] {
+            assert_eq!(
+                app.screen()
+                    .count(&format!("id:geo-row-{id} >> {selector}")),
+                Ok(1),
+                "{id} {selector}"
+            );
+        }
     }
 
     let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn geo_actions_align_with_each_library_at_compact_and_desktop_widths() {
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = common::preset_data_dir("geo-layout", &[]);
+    let mut app = start_kernel_settings();
+    let wait = Duration::from_secs(5);
+    app.wait_for_within("使用内置域名库", wait).unwrap();
+    app.press("使用内置域名库").unwrap();
+    app.press("确认使用").unwrap();
+    app.wait_for_within("id:geo-row-geosite >> text:/内置基础库/", wait)
+        .unwrap();
+    assert_eq!(
+        app.screen().count("id:geo-row-geosite >> label:更新域名库"),
+        Ok(1)
+    );
+    assert_eq!(
+        app.screen().count("id:geo-row-geoip >> label:下载 IP 库"),
+        Ok(1)
+    );
+    for (width, scale) in [(960., 1.), (450., 1.), (450., 1.5)] {
+        app.set_viewport(nsh_core::Size::new(
+            nsh_core::Points(width),
+            nsh_core::Points(720.),
+        ))
+        .unwrap();
+        app.set_environment("规则库文字大小", move |env| env.font_scale = scale)
+            .unwrap();
+        let bounds = |id: &str| {
+            app.screen()
+                .layout(&format!("id:{id}"))
+                .unwrap()
+                .unwrap()
+                .bounds
+        };
+        let all = bounds("geo-all");
+        let site = bounds("geo-state-geosite");
+        let ip = bounds("geo-state-geoip");
+        let source = app
+            .screen()
+            .layout("label:geo 来源：自定义")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let files = bounds("geo-files");
+        assert!(
+            source.origin.x.0 + source.size.width.0 <= files.origin.x.0 + files.size.width.0 + 1.,
+            "{source:?} {files:?}"
+        );
+        assert!(
+            source.origin.x.0 + source.size.width.0 <= all.origin.x.0
+                || source.origin.y.0 + source.size.height.0 <= all.origin.y.0,
+            "{source:?} {all:?}"
+        );
+        assert!((site.origin.x.0 - ip.origin.x.0).abs() <= 1.);
+        assert!(site.size.width.0 > 80.);
+        for id in ["geosite", "geoip"] {
+            let row = bounds(&format!("geo-row-{id}"));
+            let action = bounds(&format!("geo-action-{id}"));
+            assert!(
+                (action.origin.x.0 - all.origin.x.0).abs() <= 1.,
+                "{action:?} {all:?}"
+            );
+            assert_eq!(action.size, all.size);
+            assert!(action.size.height.0 >= 32.);
+            assert!(action.origin.x.0 + action.size.width.0 <= width);
+            assert!(
+                action.origin.y.0 >= row.origin.y.0
+                    && action.origin.y.0 + action.size.height.0
+                        <= row.origin.y.0 + row.size.height.0 + 1.
+            );
+        }
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -711,13 +907,13 @@ fn geo_download_failure_shows_reason_and_allows_retry() {
     let _downloader = Guard;
 
     let mut app = start_kernel_settings();
-    app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
+    app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/下载失败：网络不可达/", Duration::from_secs(10))
         .unwrap();
-    app.wait_for_within("text:下载 geo 资产", Duration::from_secs(10))
+    app.wait_for_within("text:全部更新", Duration::from_secs(10))
         .unwrap();
 
     let _ = std::fs::remove_dir_all(&data_dir);
@@ -751,10 +947,10 @@ fn geo_download_failure_keeps_old_assets_in_place() {
     let _downloader = Guard;
 
     let mut app = start_kernel_settings();
-    app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
+    app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/下载失败：网络不可达/", Duration::from_secs(10))
         .unwrap();
 
@@ -827,15 +1023,19 @@ fn run_geo_cancel_case(
     let _downloader = DownloaderGuard;
 
     let mut app = start_kernel_settings();
-    app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
+    app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     started_rx
         .recv_timeout(Duration::from_secs(10))
         .expect("等待目标下载开始");
     app.wait_for_within("text:取消下载", Duration::from_secs(10))
         .unwrap();
+    assert_eq!(app.screen().count("id:geo-all >> text:取消下载"), Ok(1));
+    assert_eq!(app.screen().count("text:/开始下载 geo 资产/"), Ok(0));
+    assert_eq!(app.screen().enabled("id:geo-action-geosite"), Ok(false));
+    assert_eq!(app.screen().enabled("id:geo-action-geoip"), Ok(false));
     app.press("取消下载").unwrap();
     release_tx.send(()).expect("放行下载");
     app.wait_for_within("text:已取消下载", Duration::from_secs(10))
@@ -905,9 +1105,9 @@ fn geo_metadata_removal_failure_blocks_both_promotions_and_allows_retry() {
     xrz_app::geo_manager::set_downloader(fake_downloader_writes_files());
     let _downloader = DownloaderGuard;
     let mut app = start_kernel_settings();
-    app.wait_for_within("text:下载 geo 资产", Duration::from_secs(10))
+    app.wait_for_within("text:全部更新", Duration::from_secs(10))
         .unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within(
         "text:/无法清除旧来源和时间，资产未换入/",
         Duration::from_secs(10),
@@ -917,11 +1117,15 @@ fn geo_metadata_removal_failure_blocks_both_promotions_and_allows_retry() {
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"old");
         assert_eq!(
             std::fs::read(dir.join(format!("{name}.part"))).unwrap(),
-            b"fake-geo-bytes"
+            if name == "geosite.dat" {
+                supplemented_site()
+            } else {
+                VALID_IP.to_vec()
+            }
         );
     }
     std::fs::remove_dir(meta).unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
     assert_eq!(
@@ -953,10 +1157,10 @@ fn geo_promote_failure_reports_partially_updated_and_keeps_verified_part() {
     let _downloader = DownloaderGuard;
 
     let mut app = start_kernel_settings();
-    app.wait_for_within("text:geo 资产更新", Duration::from_secs(10))
+    app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
 
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
     app.wait_for_within(
         "text:/geosite.dat 已更新，geoip.dat 未换/",
         Duration::from_secs(10),
@@ -966,7 +1170,7 @@ fn geo_promote_failure_reports_partially_updated_and_keeps_verified_part() {
     assert!(!meta.exists(), "部分换入后不得沿用旧来源和时间");
     assert_eq!(
         std::fs::read(geo_dir.join("geosite.dat")).expect("geosite 应在盘"),
-        b"fake-geo-bytes",
+        supplemented_site(),
         "第一份已通过校验并改名，应保持新版"
     );
     assert!(
@@ -975,7 +1179,7 @@ fn geo_promote_failure_reports_partially_updated_and_keeps_verified_part() {
     );
     assert_eq!(
         std::fs::read(geo_dir.join("geoip.dat.part")).expect("已验证的 .part 应保留"),
-        b"fake-geo-bytes",
+        VALID_IP,
         "promote 失败不得清掉已验证的数据"
     );
     assert!(
@@ -997,7 +1201,7 @@ fn geo_request_passes_route_endpoint_to_downloader() {
         move |endpoint: Option<&str>, _asset_url: &str, _checksum: &str, asset, dest, _| {
             *captured.lock().expect("capture") = endpoint.map(str::to_owned);
             std::fs::create_dir_all(dest).expect("mkdir geo dir");
-            std::fs::write(dest.join(format!("{asset}.part")), b"new").expect("stage");
+            std::fs::write(dest.join(format!("{asset}.part")), asset_bytes(asset)).expect("stage");
             Ok(())
         },
     ));
@@ -1010,9 +1214,9 @@ fn geo_request_passes_route_endpoint_to_downloader() {
     let _downloader = Guard;
 
     let mut app = Headless::start(EngineConfig::new(Root::of::<RouteHost>())).unwrap();
-    app.wait_for_within("text:下载 geo 资产", Duration::from_secs(10))
+    app.wait_for_within("text:全部更新", Duration::from_secs(10))
         .unwrap();
-    app.press("下载 geo 资产").unwrap();
+    app.press("全部更新").unwrap();
 
     let geo_dir = data_dir.join("geo");
     let mut ready = false;
@@ -1103,7 +1307,7 @@ fn RouteHost() -> impl IntoElement {
     geo.set_proxy_endpoint(Some("127.0.0.1:9100".to_owned()));
     view()
         .flex_col()
-        .child(xrz_app::ui::default_button("下载 geo 资产", || true, {
+        .child(xrz_app::ui::default_button("全部更新", || true, {
             let (geo, data, toasts) = (geo.clone(), data.clone(), toasts.clone());
             move || geo.request(&data, &toasts)
         }))

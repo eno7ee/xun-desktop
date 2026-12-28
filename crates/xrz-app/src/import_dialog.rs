@@ -584,19 +584,19 @@ pub(crate) fn import_dialog(
                                 style
                                     .max_w(px((window().width.0 - 32.0).clamp(0.0, 720.0)))
                                     .max_h(px((window().height.0 - 32.0).max(0.0)))
-                                    .px_5()
-                                    .py_4()
                             } else {
-                                style
-                                    .max_w(px((window().width.0 - 32.0).clamp(0.0, 560.0)))
-                                    .h(px(crate::ui::dialog_max_height()))
-                                    .p_6()
+                                let style =
+                                    style.max_w(px((window().width.0 - 32.0).clamp(0.0, 560.0)));
+                                if link_state.with(|state| matches!(state, LinkState::Empty))
+                                    && dropped.get() == 0
+                                {
+                                    style
+                                } else {
+                                    style.h(px(crate::ui::dialog_max_height()))
+                                }
                             }
                         })
                         .min_w_0()
-                        .min_h_0()
-                        .flex_col()
-                        .gap_3()
                         .child(dialog_header(active_tab, editing))
                         .child(dynamic(move || {
                             if session.showing_links() {
@@ -676,7 +676,8 @@ fn link_tab_body(
 ) -> impl IntoElement {
     let qr_toasts = clipboard_toasts.clone();
     view()
-        .flex_1()
+        .flex_shrink(1.0)
+        .flex_grow(1.0)
         .min_h_0()
         .flex_col()
         .gap_2()
@@ -760,7 +761,7 @@ fn link_tab_body(
                         .text_color(move || theme().muted_foreground),
                 )
                 .into_element(),
-            LinkState::Empty => view().into_element(),
+            LinkState::Empty => view().hidden().into_element(),
             LinkState::Ready(lines) if lines.len() == 1 => match &lines[0].outcome {
                 Ok(parsed) => {
                     let mut block = view().flex_col().gap_1();
@@ -1101,21 +1102,18 @@ fn dialog_footer(
         }
     });
 
-    view()
+    crate::ui::dialog_actions()
         .test_id("node-import-footer")
-        .flex_row()
-        .justify_end()
-        .flex_shrink_0()
-        .items_center()
-        .gap_2()
-        .child(view().flex_1().min_w_0().child(when(
+        .child(when(
             move || unavailable_reason.get().is_some(),
             move || {
                 text(move || unavailable_reason.get().unwrap_or(""))
+                    .basis(px(144.0))
+                    .flex_grow(1.0)
                     .ui_hint()
                     .text_color(move || theme().muted_foreground)
             },
-        )))
+        ))
         .child(default_button("取消", || true, move || session.cancel()))
         .child(when(
             move || session.showing_links(),

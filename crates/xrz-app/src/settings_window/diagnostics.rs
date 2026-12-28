@@ -724,16 +724,14 @@ fn logs_actions(
                     .gap_2()
                     .child(static_button("脱敏诊断报告…", action(preview.clone())))
                     .child(static_button(scope, action(copy.clone())));
-                let footer = view()
-                    .flex_row()
-                    .justify_between()
-                    .child(crate::ui::destructive_button(
+                let footer = crate::ui::dialog_actions()
+                    .child(view().mr(auto()).child(crate::ui::destructive_button(
                         "清空日志",
                         || true,
                         action(clear.clone()),
-                    ))
+                    )))
                     .child(static_button("取消", move || open.set(false)));
-                (body.into_element(), footer.into_element())
+                (body.into_element(), footer)
             },
         ))
 }

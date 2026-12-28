@@ -936,6 +936,7 @@ impl RoutingPrefs {
         }
         RULE_PRESETS
             .iter()
+            .chain([&CN_DOMAINS])
             .map(|preset| {
                 let mut matched = 0;
                 for item in preset.rules {
@@ -991,7 +992,7 @@ impl RoutingPrefs {
             });
         }
         let count = added.len();
-        let position = if preset.id == "cn-direct" {
+        let position = if matches!(preset.id, "cn-direct" | "cn-domains") {
             self.rules
                 .iter()
                 .rposition(|rule| {
@@ -2913,6 +2914,18 @@ pub struct RulePreset {
     pub rules: &'static [PresetRule],
 }
 
+pub const CN_DOMAINS: RulePreset = RulePreset {
+    id: "cn-domains",
+    name: "国内域名直连",
+    summary: "仅国内域名直连，不匹配 IP 地址",
+    needs_geo: true,
+    rules: &[PresetRule {
+        kind: RuleKind::Domain,
+        pattern: "geosite:cn",
+        action: RuleAction::Direct,
+    }],
+};
+
 pub const RULE_PRESETS: &[RulePreset] = &[
     RulePreset {
         id: "lan-direct",
@@ -2949,11 +2962,7 @@ pub const RULE_PRESETS: &[RulePreset] = &[
         summary: "国内域名与 IP 直连；IP 条只匹配 IP 字面量目标",
         needs_geo: true,
         rules: &[
-            PresetRule {
-                kind: RuleKind::Domain,
-                pattern: "geosite:cn",
-                action: RuleAction::Direct,
-            },
+            CN_DOMAINS.rules[0],
             PresetRule {
                 kind: RuleKind::Ip,
                 pattern: "geoip:cn",
@@ -4031,6 +4040,21 @@ mod tests {
         prefs.rules[0].action = RuleAction::Proxy;
         assert_eq!(prefs.preset_states()[lan.id], Conflict);
         assert_eq!(prefs.quality_issues()[0].shadowed_by, Some(0));
+    }
+
+    #[test]
+    fn adding_an_ip_library_can_complete_the_domain_only_preset() {
+        let mut prefs = RoutingPrefs::default();
+        let find = |id: &str| super::RULE_PRESETS.iter().find(|p| p.id == id).unwrap();
+        prefs.add_preset(find("github-proxy"));
+        assert_eq!(prefs.add_preset(&super::CN_DOMAINS), (1, 0));
+        assert_eq!(prefs.rules[1].pattern, "geosite:cn");
+        let existing = prefs.rules[1].clone();
+        assert_eq!(prefs.add_preset(find("cn-direct")), (1, 1));
+        assert_eq!(prefs.rules[0].pattern, "geosite:github");
+        assert_eq!(prefs.rules[1].pattern, "geoip:cn");
+        assert_eq!(prefs.rules[2], existing);
+        assert_eq!(prefs.add_preset(&super::CN_DOMAINS), (0, 1));
     }
 
     #[test]

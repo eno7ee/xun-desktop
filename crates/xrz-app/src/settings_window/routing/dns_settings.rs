@@ -286,7 +286,11 @@ pub(super) fn host_dialog_state(dns: Signal<DnsPrefs>) -> HostDialogState {
     }
 }
 
-pub(super) fn host_dialog(dialog: HostDialog, submit: Rc<dyn Fn()>) -> impl IntoElement {
+pub(super) fn host_dialog(
+    dialog: HostDialog,
+    submit: Rc<dyn Fn()>,
+    geo: Memo<Rc<xrz_model::GeoAssets>>,
+) -> impl IntoElement {
     let HostDialog {
         open,
         editing,
@@ -321,6 +325,7 @@ pub(super) fn host_dialog(dialog: HostDialog, submit: Rc<dyn Fn()>) -> impl Into
                 .test_id("dns-host-domain")
                 .placeholder("example.com / full:example.test / geosite:cn"),
             )
+            .child(super::category_search(geo, domain, error, false))
             .child(
                 crate::ui::tech_input(ips, "Hosts IP", move |text: &str| {
                     ips.set(text.to_owned());
@@ -348,6 +353,6 @@ pub(super) fn host_dialog(dialog: HostDialog, submit: Rc<dyn Fn()>) -> impl Into
             )
             .into_element(),
         );
-        (body.into_element(), actions.into_element())
+        (body.into_element(), actions)
     })
 }
