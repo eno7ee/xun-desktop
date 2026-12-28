@@ -40,6 +40,110 @@ fn reality_link_node() -> Node {
 }
 
 #[test]
+fn domain_modes_and_combined_conditions_replay_offline() {
+    use xrz_model::routing::DomainMatch;
+    let Some(kernel) = kernel_bin() else {
+        eprintln!("SKIP: 缺少内核");
+        return;
+    };
+    let dir = temp_dir("routing-intent");
+    let file = dir.join("config.json");
+    let node = reality_link_node();
+    let mut settings = Settings::default();
+    settings.routing.default_outbound = DefaultOutbound::Direct;
+    settings
+        .dns
+        .add_host("example.test", vec!["192.0.2.9".into()])
+        .unwrap();
+    let run = |settings: &Settings, host: &str, resolve: bool| {
+        let cfg = assemble(Some(&node), settings).unwrap();
+        std::fs::write(&file, cfg.json.to_string()).unwrap();
+        let mut command = Command::new(&kernel);
+        command
+            .arg("-c")
+            .arg(&file)
+            .args(["explain", "--json", "--to", &format!("{host}:443")]);
+        if resolve {
+            command.arg("--resolve");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["decision"]["outbound"] == "block"
+    };
+    for (mode, expected) in [
+        (DomainMatch::Suffix, [true, true, false, false]),
+        (DomainMatch::Exact, [true, false, false, false]),
+        (DomainMatch::Keyword, [true, true, true, true]),
+        (DomainMatch::Raw, [true, true, true, true]),
+    ] {
+        settings.routing.rules.clear();
+        settings
+            .routing
+            .add_rule_with_conditions(
+                RuleConditions {
+                    domains: vec![mode.expression("example.test")],
+                    ..Default::default()
+                },
+                RuleAction::Block,
+            )
+            .unwrap();
+        let actual = [
+            "example.test",
+            "api.example.test",
+            "notexample.test",
+            "example.test.invalid",
+        ]
+        .map(|h| run(&settings, h, false));
+        assert_eq!(actual, expected, "{mode:?}");
+    }
+    settings.routing.rules[0].conditions.ips = vec!["192.0.2.9".into()];
+    for (strategy, hit, warn) in [
+        (DomainStrategy::AsIs, false, true),
+        (DomainStrategy::IpIfNonMatch, true, true),
+        (DomainStrategy::IpOnDemand, true, false),
+    ] {
+        settings.routing.domain_strategy = strategy;
+        assert_eq!(run(&settings, "example.test", true), hit);
+        assert_eq!(!settings.routing.quality_issues().is_empty(), warn);
+        let mut with_catch = settings.clone();
+        with_catch
+            .routing
+            .add_rule(xrz_model::RuleKind::Port, "443", RuleAction::Direct)
+            .unwrap();
+        assert_eq!(
+            run(&with_catch, "example.test", true),
+            strategy == DomainStrategy::IpOnDemand
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn launch_comparison_checks_content_even_with_same_rule_count_and_default() {
+    let node = reality_link_node();
+    let mut saved = Settings::default();
+    let launch = assemble(Some(&node), &saved).unwrap();
+    let matches = |settings: &Settings| {
+        xrz_model::assemble::traffic_matches_launch(Some(&node), settings, &[], &launch.json)
+            .unwrap()
+    };
+    assert!(matches(&saved));
+    saved.routing.rules[0].pattern = "192.0.2.1".into();
+    assert!(!matches(&saved));
+    saved.routing = RoutingPrefs::default();
+    saved
+        .dns
+        .add_host("example.test", vec!["192.0.2.9".into()])
+        .unwrap();
+    assert!(!matches(&saved));
+}
+
+#[test]
 fn assembled_reality_config_passes_kernel_validate() {
     let Some(kernel) = kernel_bin() else {
         eprintln!("SKIP: 未找到内核二进制（bin/xun 或 XC_KERNEL_BIN）");

@@ -11,6 +11,16 @@ use crate::ui::{
 };
 
 pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement {
+    let expanded = signal(false);
+    let needs_enable = move || {
+        rules.with(|prefs| {
+            !prefs.sniffing
+                && prefs
+                    .rules
+                    .iter()
+                    .any(|r| r.enabled && r.conditions.protocol.is_some())
+        })
+    };
     view()
         .test_id("routing-strategy")
         .flex_col()
@@ -21,43 +31,6 @@ pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(micro_label_zh("域名策略"))
-                        .child(
-                            radio_group()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1()
-                                .children(
-                                    [
-                                        DomainStrategy::AsIs,
-                                        DomainStrategy::IpIfNonMatch,
-                                        DomainStrategy::IpOnDemand,
-                                    ]
-                                    .into_iter()
-                                    .map(|option| {
-                                        radio_chip(
-                                            option.label(),
-                                            "域名策略",
-                                            || true,
-                                            move || {
-                                                rules.with(|prefs| prefs.domain_strategy == option)
-                                            },
-                                            move || {
-                                                rules
-                                                    .update(|prefs| prefs.domain_strategy = option);
-                                            },
-                                        )
-                                    }),
-                                ),
-                        ),
-                )
                 .child(
                     view()
                         .flex_row()
@@ -86,31 +59,137 @@ pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement
                                     }),
                             ),
                         ),
+                )
+                .child(view().flex_1())
+                .child(
+                    text(move || {
+                        if expanded.get() {
+                            return String::new();
+                        }
+                        rules.with(|p| {
+                            let sniff = if p.sniffing {
+                                "嗅探开启"
+                            } else {
+                                "嗅探关闭"
+                            };
+                            format!("{} · {sniff}", p.domain_strategy.label())
+                        })
+                    })
+                    .ui_hint()
+                    .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    compact_button(
+                        "高级策略",
+                        || true,
+                        move || expanded.update(|open| *open = !*open),
+                    )
+                    .test_id("strategy-toggle")
+                    .expanded(move || Some(expanded.get()))
+                    .child(dynamic(move || {
+                        crate::ui::icon_dynamic(
+                            if expanded.get() {
+                                crate::ui::IconName::ChevronUp
+                            } else {
+                                crate::ui::IconName::ChevronDown
+                            },
+                            14.0,
+                            || theme().foreground,
+                        )
+                    })),
                 ),
         )
-        .child(
-            text(move || {
-                let prefs = rules.get();
-                let effective = prefs.default_outbound_for_mode();
-                let strategy = prefs.domain_strategy;
-                let hint = if prefs.mode == RoutingMode::Rules {
-                    strategy.detail().to_string()
-                } else {
-                    format!("固定{} · 不解析域名匹配规则", effective.label())
-                };
-                let risk = "IP 匹配可能查询 DNS，未必命中";
-                if strategy == DomainStrategy::AsIs {
-                    hint
-                } else if prefs.mode == RoutingMode::Rules {
-                    format!("{hint}；{risk}")
-                } else {
-                    format!("{hint} · 草稿：{}，{risk}", strategy.label())
-                }
-            })
-            .ui_hint()
-            .test_id("routing-strategy-hint")
-            .text_color(move || theme().muted_foreground),
-        )
+        .child(when(
+            move || expanded.get(),
+            move || {
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(micro_label_zh("域名策略"))
+                    .child(
+                        radio_group()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .children(
+                                [
+                                    DomainStrategy::AsIs,
+                                    DomainStrategy::IpIfNonMatch,
+                                    DomainStrategy::IpOnDemand,
+                                ]
+                                .into_iter()
+                                .map(|option| {
+                                    radio_chip(
+                                        option.label(),
+                                        "域名策略",
+                                        || true,
+                                        move || rules.with(|prefs| prefs.domain_strategy == option),
+                                        move || {
+                                            rules.update(|prefs| prefs.domain_strategy = option);
+                                        },
+                                    )
+                                }),
+                            ),
+                    )
+            },
+        ))
+        .child(when(
+            move || expanded.get() || rules.with(|p| p.domain_strategy != DomainStrategy::AsIs),
+            move || {
+                text(move || {
+                    let prefs = rules.get();
+                    let effective = prefs.default_outbound_for_mode();
+                    let strategy = prefs.domain_strategy;
+                    let hint = if prefs.mode == RoutingMode::Rules {
+                        strategy.detail().to_string()
+                    } else {
+                        format!("固定{} · 不解析域名匹配规则", effective.label())
+                    };
+                    let risk = "IP 匹配可能查询 DNS，未必命中";
+                    if strategy == DomainStrategy::AsIs {
+                        hint
+                    } else if prefs.mode == RoutingMode::Rules {
+                        format!("{hint}；{risk}")
+                    } else {
+                        format!("{hint} · 草稿：{}，{risk}", strategy.label())
+                    }
+                })
+                .ui_hint()
+                .test_id("routing-strategy-hint")
+                .text_color(move || theme().muted_foreground)
+            },
+        ))
+        .child(when(
+            move || expanded.get(),
+            move || sniffing_control(rules),
+        ))
+        .child(when(
+            move || !expanded.get() && needs_enable(),
+            || {
+                text("协议条件需要嗅探，请在高级策略中开启或停用相关规则。")
+                    .ui_hint()
+                    .text_color(warning_color)
+            },
+        ))
+        .child(when(
+            move || !expanded.get() && rules.with(|p| p.sniffing),
+            move || {
+                text(move || {
+                    rules.with(|p| {
+                        if p.mode == RoutingMode::Rules {
+                            "嗅探仅用于 TCP 分流，调试日志可能含域名"
+                        } else {
+                            "当前档位不启用嗅探"
+                        }
+                    })
+                })
+                .ui_hint()
+                .text_color(warning_color)
+            },
+        ))
 }
 
 pub(super) fn sniffing_control(rules: Signal<RoutingPrefs>) -> impl IntoElement {
@@ -166,7 +245,7 @@ pub(super) fn sniffing_control(rules: Signal<RoutingPrefs>) -> impl IntoElement 
                 ),
         )
         .child(
-            text(super::SNIFFING_SCOPE)
+            text("SOCKS TCP / HTTP CONNECT · 调试日志可能含域名")
                 .test_id("routing-sniffing-hint")
                 .ui_hint()
                 .text_color(move || theme().muted_foreground),
@@ -177,7 +256,12 @@ pub(super) fn sniffing_control(rules: Signal<RoutingPrefs>) -> impl IntoElement 
         ))
         .child(when(
             move || show_scope.get(),
-            || micro_label_zh(super::SNIFFING_DETAILS),
+            || {
+                view()
+                    .gap_1()
+                    .child(micro_label_zh(super::SNIFFING_SCOPE))
+                    .child(micro_label_zh(super::SNIFFING_DETAILS))
+            },
         ))
         .child(when(
             move || needs_enable.get(),

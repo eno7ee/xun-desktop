@@ -95,6 +95,7 @@ pub(super) fn save_actions(
                 return;
             }
             checking.set(true);
+            let revision = draft.geo_revision.get();
             save_error.set(None);
             let (data, session, flow, toasts) =
                 (data.clone(), session.clone(), flow.clone(), toasts.clone());
@@ -114,11 +115,15 @@ pub(super) fn save_actions(
                     _ => "设置",
                 };
                 let result = result.and_then(|verified| {
-                    if data.kernel_config() != previous {
+                    if data.kernel_config() != previous
+                        || (values.geo_asset_dir.is_some()
+                            && (revision.is_none() || draft.geo_revision.get() != revision))
+                    {
                         return Err("配置已变化，请重新确认后再保存".into());
                     }
                     if !verified || deferred {
                         data.set_kernel_config(&values)?;
+                        draft.unverified.set(!verified);
                         flow.record_config_change(&previous, &values);
                         toasts.info(if verified {
                             "规则草稿已保存 · 切回规则档位后生效"
@@ -127,7 +132,10 @@ pub(super) fn save_actions(
                         });
                         Ok(switch::ConfigSave::Saved)
                     } else {
-                        switch::apply_kernel_config(&data, &session, &flow, &toasts, values)
+                        let result =
+                            switch::apply_kernel_config(&data, &session, &flow, &toasts, values)?;
+                        draft.unverified.set(false);
+                        Ok(result)
                     }
                 });
                 match result {

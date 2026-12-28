@@ -85,6 +85,7 @@ fn strategy_controls_save_full_prefs_preserve_mode_and_restore_history() {
     .unwrap();
     settle(&mut app, "id:routing-strategy");
 
+    app.press("高级策略").unwrap();
     let fixed = "text:固定代理 · 不解析域名匹配规则";
     settle(&mut app, fixed);
     app.press("label:域名策略：按需解析").unwrap();
@@ -209,15 +210,20 @@ fn rule_conditions_markers_quality_and_import_preview_stay_complete() {
 
     app.press("添加规则").unwrap();
     settle(&mut app, "id:rule-pattern");
-    app.type_text("id:rule-pattern", "cond.example").unwrap();
+    app.type_text("id:rule-pattern", "cond.example;extra.example")
+        .unwrap();
     app.press("id:rule-advanced-toggle").unwrap();
+    assert_eq!(app.screen().count("id:rule-ips"), Ok(0));
+    app.press("目标 IP").unwrap();
+    app.press("入站标签").unwrap();
+    app.press("连接协议").unwrap();
     settle(&mut app, "id:rule-ips");
-    app.type_text("id:rule-domains", "extra.example").unwrap();
+    assert_eq!(app.screen().count("id:rule-domains"), Ok(0));
     app.type_text("id:rule-ips", "192.0.2.0/24").unwrap();
     app.press("label:网络协议：TCP").unwrap();
     app.type_text("id:rule-inbound-tags", "ghost-in").unwrap();
-    app.press("添加").unwrap();
-    app.wait_for_within("text:cond.example", Duration::from_secs(10))
+    app.press("加入草稿").unwrap();
+    app.wait_for_within("text:domain:cond.example", Duration::from_secs(10))
         .unwrap();
     settle(&mut app, "text:新增");
     settle(&mut app, "id:routing-quality-issues");
@@ -245,7 +251,7 @@ fn rule_conditions_markers_quality_and_import_preview_stay_complete() {
                 .routing
                 .rules
                 .iter()
-                .any(|rule| rule.pattern == "cond.example")
+                .any(|rule| rule.pattern == "domain:cond.example")
     });
     let edited = saved
         .routing
@@ -261,9 +267,12 @@ fn rule_conditions_markers_quality_and_import_preview_stay_complete() {
         .routing
         .rules
         .iter()
-        .find(|rule| rule.pattern == "cond.example")
+        .find(|rule| rule.pattern == "domain:cond.example")
         .expect("新增组合条件规则");
-    assert_eq!(added.conditions.domains, vec!["extra.example".to_owned()]);
+    assert_eq!(
+        added.conditions.domains,
+        vec!["domain:extra.example".to_owned()]
+    );
     assert_eq!(added.conditions.ips, vec!["192.0.2.0/24".to_owned()]);
     assert_eq!(added.conditions.network, RuleNetwork::Tcp);
     assert_eq!(added.conditions.inbound_tags, vec!["ghost-in".to_owned()]);
@@ -320,7 +329,7 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
         "example.com; example.org,full:api.example.net",
     )
     .unwrap();
-    app.press("添加").unwrap();
+    app.press("加入草稿").unwrap();
     app.wait_for_within(
         "text:https://dns.example/dns-query",
         Duration::from_secs(10),
@@ -330,6 +339,12 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
     app.press("阿里 DNS").unwrap();
     app.wait_for_within("text:udp://223.5.5.5:53", Duration::from_secs(10))
         .unwrap();
+    settle(&mut app, "text:阿里 DNS · 全部域名");
+    let screen = app.screen();
+    let top = |s| screen.layout(s).unwrap().unwrap().bounds.origin.y.0;
+    assert!(top("id:dns-transport >> nth=0") < top("text:常用预设"));
+    assert!(top("text:常用预设") < top("text:查询策略"));
+    assert!(top("text:查询策略") < top("id:dns-hosts"));
     app.press("阿里 DNS").unwrap();
     app.wait_for_within("text:/阿里 DNS 预设已在列表中/", Duration::from_secs(10))
         .unwrap();
@@ -339,7 +354,7 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
     app.type_text("id:dns-host-domain", "local.test").unwrap();
     app.type_text("id:dns-host-ips", "192.0.2.9, 2001:db8::9")
         .unwrap();
-    app.press("添加").unwrap();
+    app.press("加入草稿").unwrap();
     app.wait_for_within("text:local.test", Duration::from_secs(10))
         .unwrap();
 
@@ -347,7 +362,7 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
     settle(&mut app, "id:dns-host-domain");
     app.type_text("id:dns-host-domain", "alt.test").unwrap();
     app.type_text("id:dns-host-ips", "192.0.2.10").unwrap();
-    app.press("添加").unwrap();
+    app.press("加入草稿").unwrap();
     app.wait_for_within("text:alt.test", Duration::from_secs(10))
         .unwrap();
 
@@ -359,7 +374,8 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
     settle(&mut app, "id:dns-host-ips");
     app.clear("id:dns-host-ips").unwrap();
     app.type_text("id:dns-host-ips", "192.0.2.11").unwrap();
-    app.press("id:settings-form-actions >> text:保存").unwrap();
+    app.press("id:settings-form-actions >> text:更新草稿")
+        .unwrap();
     app.wait_for_within("text:/192\\.0\\.2\\.11/", Duration::from_secs(10))
         .unwrap();
 
@@ -367,7 +383,7 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
     settle(&mut app, "id:dns-host-domain");
     app.type_text("id:dns-host-domain", "drop.test").unwrap();
     app.type_text("id:dns-host-ips", "192.0.2.12").unwrap();
-    app.press("添加").unwrap();
+    app.press("加入草稿").unwrap();
     app.wait_for_within("text:drop.test", Duration::from_secs(10))
         .unwrap();
     app.press("id:dns-host-row >> nth=2 >> label:更多操作")
@@ -417,13 +433,18 @@ fn protocol_sniffing_guides_only_protocol_rule_and_reports_udp_conflict() {
     ))
     .unwrap();
     settle(&mut app, "id:routing-strategy");
+    app.press("高级策略").unwrap();
     let scope = "text:仅在本机 SOCKS TCP 和 HTTP CONNECT 隧道中识别 HTTP/TLS 供分流，不解密载荷，调试日志可能含域名。";
-    settle(&mut app, &format!("id:routing-sniffing >> {scope}"));
+    settle(
+        &mut app,
+        "id:routing-sniffing >> text:SOCKS TCP / HTTP CONNECT · 调试日志可能含域名",
+    );
     let panel_details = "id:routing-sniffing >> text:/UDP 和普通 HTTP 代理请求不走嗅探/";
     assert!(!app.screen().matches(panel_details).unwrap());
     app.press("id:routing-sniffing >> label:查看适用范围")
         .unwrap();
     settle(&mut app, panel_details);
+    settle(&mut app, &format!("id:routing-sniffing >> {scope}"));
     settle(
         &mut app,
         "id:routing-sniffing >> text:/不记录载荷，不改写拨号目标（routeOnly: true）/",
@@ -437,12 +458,18 @@ fn protocol_sniffing_guides_only_protocol_rule_and_reports_udp_conflict() {
     app.press("添加规则").unwrap();
     settle(&mut app, "id:rule-pattern");
     app.press("id:rule-advanced-toggle").unwrap();
+    app.press("目标端口").unwrap();
+    app.press("连接协议").unwrap();
     settle(&mut app, "id:rule-ports");
-    settle(&mut app, "text:/含上方同类目标，匹配任一值/");
+    assert_eq!(
+        app.screen().count("text:/同类目标可在主输入中批量填写/"),
+        Ok(0)
+    );
     let comma_hint = "text:/关键词中的逗号会保留/";
     assert!(!app.screen().matches(comma_hint).unwrap());
     app.press("role:button[格式说明]").unwrap();
     settle(&mut app, comma_hint);
+    settle(&mut app, "text:/同类目标可在主输入中批量填写/");
     app.press("role:button[收起格式说明]").unwrap();
     app.wait_for_gone(comma_hint, Duration::from_secs(10))
         .unwrap();
@@ -462,17 +489,14 @@ fn protocol_sniffing_guides_only_protocol_rule_and_reports_udp_conflict() {
         .unwrap();
     app.wait_for_gone(exclusions, Duration::from_secs(10))
         .unwrap();
-    settle(&mut app, "text:/保存分流设置后，内核下次启动时生效/");
+    settle(&mut app, "text:保存后 · 内核下次启动生效");
     app.press("添加规则时一并开启嗅探").unwrap();
     app.wait_for_gone("id:rule-sniffing-guide", Duration::from_secs(10))
         .unwrap();
     settle(&mut app, "id:rule-sniffing-consent");
     assert!(!app.screen().matches("id:rule-sniffing-enable").unwrap());
-    app.wait_for_within(
-        "text:/添加规则时，嗅探设置仅写入草稿/",
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    app.wait_for_within("text:嗅探开启 · 仅写入草稿", Duration::from_secs(10))
+        .unwrap();
 
     app.press("label:网络协议：UDP").unwrap();
     settle(&mut app, "id:rule-protocol-udp-warning");
@@ -485,11 +509,20 @@ fn protocol_sniffing_guides_only_protocol_rule_and_reports_udp_conflict() {
     app.wait_for_gone("id:rule-protocol-udp-warning", Duration::from_secs(10))
         .unwrap();
     settle(&mut app, "id:rule-protocol-only-hint");
-    app.press("id:settings-form-actions >> text:添加").unwrap();
+    app.press("id:settings-form-actions >> text:加入草稿")
+        .unwrap();
     app.wait_for_within("text:仅协议 · TLS", Duration::from_secs(10))
         .unwrap();
-    app.wait_for_within("text:/协议 TLS/", Duration::from_secs(10))
-        .unwrap();
+    app.wait_for_within(
+        "id:routing-rule-row >> nth=1 >> text:条件",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(
+        app.screen()
+            .count("id:routing-rule-row >> nth=1 >> text:域名"),
+        Ok(0)
+    );
     app.wait_for_within("text:出口：跟随当前节点", Duration::from_secs(10))
         .unwrap();
 
@@ -531,6 +564,8 @@ fn protocol_sniffing_guides_only_protocol_rule_and_reports_udp_conflict() {
     app.press("添加规则").unwrap();
     settle(&mut app, "id:rule-advanced-toggle");
     app.press("id:rule-advanced-toggle").unwrap();
+    app.press("目标端口").unwrap();
+    app.press("连接协议").unwrap();
     settle(&mut app, "id:rule-ports");
     app.press("label:协议条件：HTTP").unwrap();
     settle(&mut app, "text:当前草稿已开启协议嗅探。");
@@ -569,7 +604,8 @@ fn fixed_outlet_picker_distinguishes_names_and_clears_on_non_proxy() {
         .unwrap();
     app.press("text:东京 · 节点 02").unwrap();
     settle(&mut app, "id:rule-fixed-node >> text:东京 · 节点 02");
-    app.press("id:settings-form-actions >> text:添加").unwrap();
+    app.press("id:settings-form-actions >> text:加入草稿")
+        .unwrap();
     app.wait_for_within("text:固定出口：东京 · 节点 02", Duration::from_secs(10))
         .unwrap();
 
@@ -650,6 +686,7 @@ fn missing_fixed_node_is_visible_without_id_and_blocks_save() {
     app.press("取消").unwrap();
     pump(&mut app);
 
+    app.press("高级策略").unwrap();
     app.press("label:域名策略：按需解析").unwrap();
     common::wait_enabled(&mut app, "保存", true, "草稿改动后应可保存");
     app.press("保存").unwrap();
@@ -682,12 +719,16 @@ fn staged_sniffing_consent_requires_commit_and_resets_on_reopen() {
         nsh_core::Points(1200.0),
     ))
     .unwrap();
+    settle(&mut app, "高级策略");
+    app.press("高级策略").unwrap();
     settle(&mut app, "id:routing-sniffing");
     assert!(!app.screen().enabled("保存").unwrap(), "初始草稿不应可保存");
 
     app.press("添加规则").unwrap();
     settle(&mut app, "id:rule-pattern");
     app.press("id:rule-advanced-toggle").unwrap();
+    app.press("目标端口").unwrap();
+    app.press("连接协议").unwrap();
     settle(&mut app, "id:rule-ports");
     app.press("label:协议条件：TLS").unwrap();
     settle(&mut app, "id:rule-sniffing-guide");
@@ -708,6 +749,8 @@ fn staged_sniffing_consent_requires_commit_and_resets_on_reopen() {
     settle(&mut app, "id:rule-pattern");
     app.type_text("id:rule-pattern", "consent.example").unwrap();
     app.press("id:rule-advanced-toggle").unwrap();
+    app.press("目标端口").unwrap();
+    app.press("连接协议").unwrap();
     settle(&mut app, "id:rule-ports");
     app.press("label:协议条件：TLS").unwrap();
     settle(&mut app, "id:rule-sniffing-guide");
@@ -716,8 +759,9 @@ fn staged_sniffing_consent_requires_commit_and_resets_on_reopen() {
     app.press("label:协议条件：不限").unwrap();
     app.wait_for_gone("id:rule-sniffing-consent", Duration::from_secs(10))
         .unwrap();
-    app.press("id:settings-form-actions >> text:添加").unwrap();
-    app.wait_for_within("text:consent.example", Duration::from_secs(10))
+    app.press("id:settings-form-actions >> text:加入草稿")
+        .unwrap();
+    app.wait_for_within("text:domain:consent.example", Duration::from_secs(10))
         .unwrap();
     common::wait_enabled(&mut app, "保存", true, "规则改动后应可保存");
     app.press("保存").unwrap();
@@ -729,7 +773,7 @@ fn staged_sniffing_consent_requires_commit_and_resets_on_reopen() {
                 .routing
                 .rules
                 .iter()
-                .any(|rule| rule.pattern == "consent.example")
+                .any(|rule| rule.pattern == "domain:consent.example")
         },
     );
     assert!(
@@ -740,7 +784,7 @@ fn staged_sniffing_consent_requires_commit_and_resets_on_reopen() {
         .routing
         .rules
         .iter()
-        .find(|rule| rule.pattern == "consent.example")
+        .find(|rule| rule.pattern == "domain:consent.example")
         .expect("规则应存在");
     assert_eq!(rule.conditions.protocol, None);
 }
@@ -757,6 +801,8 @@ fn sniffing_can_be_preconfigured_in_global_mode_with_rules_only_note() {
         nsh_core::Points(1200.0),
     ))
     .unwrap();
+    settle(&mut app, "高级策略");
+    app.press("高级策略").unwrap();
     settle(&mut app, "id:routing-sniffing");
     let timing = "text:全局代理 · 切回规则档生效";
     let inactive = "id:routing-sniffing >> text:当前档位不启用嗅探";
@@ -812,7 +858,8 @@ fn fixed_outlet_survives_temporary_non_proxy_action_before_submit() {
     app.press("label:规则动作：代理").unwrap();
     settle(&mut app, "id:rule-fixed-node-row");
     settle(&mut app, "id:rule-fixed-node >> text:东京");
-    app.press("id:settings-form-actions >> text:添加").unwrap();
+    app.press("id:settings-form-actions >> text:加入草稿")
+        .unwrap();
     app.wait_for_within("text:固定出口：东京", Duration::from_secs(10))
         .unwrap();
 

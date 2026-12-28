@@ -1906,7 +1906,7 @@ fn node_menu_add_rule_prefills_fixed_node_and_saves_without_switching_current() 
         .unwrap();
     app.type_text("id:rule-pattern", "full:example.test")
         .unwrap();
-    app.press("添加").unwrap();
+    app.press("加入草稿").unwrap();
     app.wait_for_within("text:full:example.test", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:设置未保存", Duration::from_secs(10))

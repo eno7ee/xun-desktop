@@ -8,10 +8,7 @@ use xrz_model::{DnsHost, DnsPrefs};
 use crate::settings_window::shared::{
     dialog_footer, form_dialog, inline_error, setting_card, setting_row, setting_row_dynamic_hint,
 };
-use crate::ui::{
-    Toasts, Typography, compact_button, default_button, destructive_color, mono_family,
-    primary_button_dynamic,
-};
+use crate::ui::{Toasts, Typography, compact_button, mono_family, primary_button_dynamic};
 
 pub(super) const DNS_PRESETS: [(&str, &str); 4] = [
     ("阿里 DNS", "udp://223.5.5.5:53"),
@@ -47,14 +44,14 @@ pub(super) fn preset_row(dns: Signal<DnsPrefs>, toasts: Toasts) -> impl IntoElem
         })
         .collect::<Vec<_>>();
     setting_row(
-        "追加到草稿",
+        "常用预设",
         view()
             .flex_row()
             .flex_wrap()
             .items_center()
             .gap_2()
             .children(buttons),
-        "不发起查询",
+        "加入草稿 · 不发起查询",
     )
 }
 
@@ -122,7 +119,7 @@ pub(super) fn hosts_section(dns: Signal<DnsPrefs>, open_host: EditHost) -> impl 
                             .text_color(|| theme().muted_foreground),
                         ),
                 )
-                .child(default_button("添加 Hosts", || true, add_host)),
+                .child(crate::ui::add_button("添加 Hosts", add_host)),
         )
         .child(dynamic(move || {
             let prefs = dns.get();
@@ -194,10 +191,11 @@ fn host_menu(
     dns: Signal<DnsPrefs>,
     open_host: EditHost,
 ) -> impl IntoElement {
-    let edit = super::row_menu_item("编辑 Hosts…", || theme().foreground).on_select(move || {
-        open_host(host.get().map(|host| (index, host)));
-    });
-    let remove = super::row_menu_item("删除 Hosts", destructive_color()).on_select(move || {
+    let edit =
+        crate::ui::menu_action(crate::ui::IconName::Edit, "编辑 Hosts…").on_select(move || {
+            open_host(host.get().map(|host| (index, host)));
+        });
+    let remove = super::remove_item("删除 Hosts").on_select(move || {
         dns.update(|prefs| {
             prefs.remove_host(index);
         });
@@ -330,9 +328,9 @@ pub(super) fn host_dialog(dialog: HostDialog, submit: Rc<dyn Fn()>) -> impl Into
             primary_button_dynamic(
                 move || {
                     if editing.get().is_some() {
-                        "保存"
+                        "更新草稿"
                     } else {
-                        "添加"
+                        "加入草稿"
                     }
                 },
                 || true,

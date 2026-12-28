@@ -149,13 +149,13 @@ pub(crate) fn mount_services() -> AppServices {
     provide_context(proxy.clone());
     let flow = SwitchFlow::with_proxy(proxy.clone());
     provide_context(flow.clone());
-    provide_context(settings_window::SettingsDrafts::new());
     let events = Events::new();
     provide_context(events);
     let probe = crate::probes::ProbeService::new();
     provide_context(probe);
     let geo = crate::geo_manager::GeoManager::new();
     provide_context(geo.clone());
+    provide_context(settings_window::SettingsDrafts::new());
     let login_item = crate::login_item::LoginItemService::new();
 
     provide_context(login_item);

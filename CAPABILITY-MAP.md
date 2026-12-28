@@ -29,7 +29,7 @@
 | 错误记录与日志 | `session.rs`、`ui/error_records.rs` → `ui/toast.rs`、`notifications.rs`、`settings_window/diagnostics.rs` | `logs`、`ui::toast::`、`log_actions_escape` | 通知消失后再定位，复制原文前核对筛选范围与风险 |
 | 脱敏诊断报告 | `settings_window/diagnostics/snapshot.rs` → `settings_window/diagnostics/report.rs` | `settings_window::diagnostics`、`logs::diagnostic_export` | 核对节点归属、检测时效和未验证状态；分别比对 Markdown、JSON 的预览、复制与导出内容 |
 | 分流草稿与规则 | `settings_window/routing.rs` → `settings_window/routing/` 下的 `navigator.rs`、`editor.rs`、`advanced.rs`、`presets.rs`、`history.rs`、`rule_io.rs`、`save.rs` | `settings`、`routing`、`routing_controls`、`geo` | 跨区留稿、定位与焦点、预设顺序、回退、保存与重启 |
-| 解释器与 DNS | `settings_window/routing/` 下的 `explain.rs`、`evidence.rs`、`dns_settings.rs`、`dns_diag.rs` | `routing`、`routing_controls` | 规则档试算、慢响应后修改输入、真实 DNS 需授权 |
+| 分流试算与 DNS | `settings_window/routing/` 下的 `explain.rs`、`evidence.rs`、`dns_settings.rs`、`dns_diag.rs`、`report.rs` | `routing`、`routing_controls` | 规则档试算、慢响应后修改输入、真实 DNS 需授权、脱敏报告 |
 | 内核只读检查 | `crates/xrz-core/src/inspection.rs`、`validate.rs` → `settings_window/kernel.rs` | `inspection::`、`validate::`、[候选版实测](docs/verification.md#网络设置验收) | 比较已保存配置与运行快照；区分命令不可用、收到失败和检查过期 |
 | GNOME 原生代理 | `crates/xrz-sysproxy/src/gnome.rs`、`gnome/store.rs` → `proxy.rs` | `cargo nextest run --locked -p xrz-sysproxy`、`proxy_ui` | 隔离用户会话核对接管、切换、第三方改写与退出恢复 |
 | 透明接入能力 | `KERNEL_VERSION` → `scripts/check_transparent_proxy.py` | `python3 -B scripts/check_transparent_proxy.py` | 仅验证配置；流量、权限和恢复另验 |

@@ -5,20 +5,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use nsh_base::{radio_group, theme};
 use nsh_core::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
-use xrz_core::explain::explain_route_cancellable;
+use xrz_core::explain::{ReplayInputs, replay_with_inputs};
 #[cfg(not(target_arch = "wasm32"))]
 use xrz_core::{EXPLAIN_TIMEOUT, ExplainRequest, TempConfig, locate_kernel};
 use xrz_core::{ExplainCertainty, ExplainOutcome, ExplainReport, ExplainRule, Network};
-use xrz_model::{DnsPrefs, DomainStrategy, Node, RoutingMode, RoutingPrefs, RuleProtocol};
+use xrz_model::{
+    DnsPrefs, DomainStrategy, HTTP_INBOUND_TAG, Node, RoutingMode, RoutingPrefs, RoutingRule,
+    RuleNetwork, RuleProtocol, SOCKS_INBOUND_TAG,
+};
 
 use crate::data::DataStore;
 use crate::nav::Nav;
 use crate::session::KernelSession;
 use crate::settings_window::shared::{setting_card, setting_row, setting_row_dynamic_hint};
 use crate::ui::{
-    Toasts, Typography, copy_with_toast, default_button, default_button_dynamic,
-    destructive_button, destructive_color, micro_label_zh, mono_family, preference_switch,
-    radio_chip, radius_tile, success_color, warning_color,
+    Toasts, Typography, default_button, destructive_button, destructive_color, micro_label_zh,
+    mono_family, preference_switch, primary_button_dynamic, radio_chip, radius_tile, success_color,
+    warning_color,
 };
 
 use super::evidence::{self, DnsEvidence, SniffEvidence};
@@ -36,6 +39,7 @@ enum State {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, PartialEq)]
 struct DraftSnapshot {
+    current: Option<String>,
     mode: RoutingMode,
     route: String,
     dns: String,
@@ -74,7 +78,7 @@ pub(super) struct ExplainJob<'a> {
     to: &'a str,
     network: Network,
     resolve: bool,
-    protocol: Option<RuleProtocol>,
+    inputs: ReplayInputs<'a>,
     cancel: &'a AtomicBool,
 }
 
@@ -85,6 +89,11 @@ pub(super) struct Panel {
     target: Signal<String>,
     network: Signal<Network>,
     sniff_protocol: Signal<Option<RuleProtocol>>,
+    inbound: Signal<&'static str>,
+    source: Signal<String>,
+    sniff_domain: Signal<String>,
+    advanced: Signal<bool>,
+    trial_rule: Signal<Option<String>>,
     resolve: Signal<bool>,
     simulate: Signal<bool>,
     state: Signal<State>,
@@ -105,6 +114,11 @@ impl Panel {
             target: signal(String::new()),
             network: signal(Network::Tcp),
             sniff_protocol: signal(None),
+            inbound: signal(SOCKS_INBOUND_TAG),
+            source: signal(String::new()),
+            sniff_domain: signal(String::new()),
+            advanced: signal(false),
+            trial_rule: signal(None),
             resolve: signal(false),
             simulate: signal(false),
             state: signal(State::Idle),
@@ -145,6 +159,90 @@ impl Panel {
         rules
     }
 
+    pub(super) fn prefill(self, rule: &RoutingRule) {
+        self.invalidate();
+        let c = rule.resolved_conditions();
+        self.resolve.set(false);
+        self.simulate
+            .set(self.rules.with(|p| p.mode != RoutingMode::Rules));
+        self.trial_rule.set(Some(rule.id.clone()));
+        self.sniff_domain.set(String::new());
+        self.sniff_protocol.set(c.protocol);
+        self.network.set(if c.network == RuleNetwork::Udp {
+            Network::Udp
+        } else {
+            Network::Tcp
+        });
+        self.inbound.set(if c.inbound_tags == [HTTP_INBOUND_TAG] {
+            HTTP_INBOUND_TAG
+        } else {
+            SOCKS_INBOUND_TAG
+        });
+        self.source
+            .set(single_port(&c.source_ports).unwrap_or_default());
+        self.advanced
+            .set(!c.source_ports.is_empty() || !c.inbound_tags.is_empty());
+        let host = match (c.domains.as_slice(), c.ips.as_slice()) {
+            ([domain], _) => domain.strip_prefix("full:").map(str::to_owned),
+            ([], [ip]) => ip.parse::<std::net::IpAddr>().ok().map(|addr| {
+                if addr.is_ipv6() {
+                    format!("[{addr}]")
+                } else {
+                    addr.to_string()
+                }
+            }),
+            _ => None,
+        };
+        let port = single_port(&c.ports);
+        self.target.set(match (host, port) {
+            (Some(host), port) => format!("{host}:{}", port.unwrap_or_default()),
+            _ => String::new(),
+        });
+    }
+
+    fn extra_inputs(self) -> impl IntoElement {
+        let inbound = radio_group().flex_row().gap_2().children(
+            [(SOCKS_INBOUND_TAG, "SOCKS"), (HTTP_INBOUND_TAG, "HTTP")].map(|(tag, label)| {
+                radio_chip(
+                    label,
+                    "试算入站",
+                    || true,
+                    move || self.inbound.get() == tag,
+                    move || {
+                        self.inbound.set(tag);
+                        self.invalidate();
+                    },
+                )
+            }),
+        );
+        let source = crate::ui::tech_input(self.source, "来源端口", move |v: &str| {
+            self.source.set(v.to_owned());
+            self.invalidate();
+        })
+        .test_id("explain-source")
+        .placeholder("未指定");
+        view()
+            .gap_2()
+            .child(setting_row("入站", inbound, ""))
+            .child(setting_row("来源端口", source, "本机回环 · 1–65535"))
+            .child(when(
+                move || protocol_available(&self.effective_rules(), self.network.get()),
+                move || {
+                    let domain = crate::ui::tech_input(
+                        self.sniff_domain,
+                        "嗅探域名假设",
+                        move |v: &str| {
+                            self.sniff_domain.set(v.to_owned());
+                            self.invalidate();
+                        },
+                    )
+                    .test_id("explain-sniff-domain")
+                    .placeholder("未指定");
+                    setting_row("嗅探域名", domain, "仅假设路由目标")
+                },
+            ))
+    }
+
     pub(super) fn panel(
         self,
         data: DataStore,
@@ -162,9 +260,9 @@ impl Panel {
         let running = move || matches!(self.state.get(), State::Running);
         let run_label = move || {
             if running() {
-                "解释中…"
+                "试算中…"
             } else {
-                "解释这条"
+                "开始试算"
             }
         };
 
@@ -192,11 +290,19 @@ impl Panel {
                 },
             ));
 
-        let target_input = crate::ui::tech_input(self.target, "解释目标", move |text: &str| {
+        let submitted = stored(false);
+        let target_input = crate::ui::tech_input(self.target, "试算目标", move |text: &str| {
             self.target.set(text.to_owned());
             self.invalidate();
         })
-        .on_submit(move |_: &str| submit_run())
+        .submit_behavior(SubmitBehavior::Submit)
+        .on_submit(move |_: &str| {
+            submitted.replace(true);
+            submit_run();
+        })
+        .on_blur(move || {
+            submitted.replace(false);
+        })
         .test_id("explain-target")
         .placeholder("example.com:443");
 
@@ -248,10 +354,6 @@ impl Panel {
             .flex_col()
             .gap_3()
             .child(setting_card(vec![
-                text("本机试算 · 不更改运行配置 · 非实测")
-                    .text_sm()
-                    .text_color(move || theme().muted_foreground)
-                    .into_element(),
                 when(
                     move || self.rules.with(|r| r.mode != RoutingMode::Rules),
                     move || {
@@ -289,8 +391,99 @@ impl Panel {
                     },
                 )
                 .into_element(),
-                setting_row("目标", target_input, "主机:端口").into_element(),
-                setting_row("网络", network_chips, "SOCKS 入站 · 源端口未知").into_element(),
+                dynamic(move || {
+                    let selected = self.trial_rule.get();
+                    let prefs = self.rules.get();
+                    let Some((i, rule)) = prefs
+                        .rules
+                        .iter()
+                        .enumerate()
+                        .find(|(_, r)| Some(&r.id) == selected.as_ref())
+                    else {
+                        return view().hidden();
+                    };
+                    let hint = if !rule.enabled {
+                        " · 已停用"
+                    } else if self.target.get().is_empty() {
+                        " · 待填目标"
+                    } else {
+                        ""
+                    };
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            text(format!(
+                                "#{} · {}{hint}",
+                                i + 1,
+                                super::advanced::conditions_summary(&rule.resolved_conditions())
+                            ))
+                            .ui_hint()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(|| theme().foreground),
+                        )
+                        .child(super::compact_button(
+                            "清除引用",
+                            || true,
+                            move || self.trial_rule.set(None),
+                        ))
+                })
+                .into_element(),
+                setting_row("目标", target_input, "").into_element(),
+                setting_row("网络", network_chips, "").into_element(),
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        super::compact_button(
+                            move || {
+                                if self.advanced.get() {
+                                    "收起条件"
+                                } else {
+                                    "更多条件"
+                                }
+                            },
+                            || true,
+                            move || self.advanced.update(|open| *open = !*open),
+                        )
+                        .expanded(move || Some(self.advanced.get())),
+                    )
+                    .child(when(
+                        move || !self.advanced.get(),
+                        move || {
+                            text(move || {
+                                let inbound = if self.inbound.get() == HTTP_INBOUND_TAG {
+                                    "HTTP"
+                                } else {
+                                    "SOCKS"
+                                };
+                                let source = self.source.get();
+                                let port = if source.trim().is_empty() {
+                                    "未知"
+                                } else {
+                                    source.trim()
+                                };
+                                let sniff = if protocol_available(
+                                    &self.effective_rules(),
+                                    self.network.get(),
+                                ) && !self.sniff_domain.get().trim().is_empty()
+                                {
+                                    " · 已假设嗅探域名"
+                                } else {
+                                    ""
+                                };
+                                format!("{inbound} · 来源端口 {port}{sniff}")
+                            })
+                            .ui_hint()
+                            .text_color(|| theme().muted_foreground)
+                        },
+                    ))
+                    .into_element(),
+                when(move || self.advanced.get(), move || self.extra_inputs()).into_element(),
                 sniff_protocol_row,
                 setting_row(
                     "DNS 解析",
@@ -312,7 +505,7 @@ impl Panel {
                                 if self.resolve.get() {
                                     "真实查询 · 可能联网"
                                 } else {
-                                    "不查询：IP 维度按空集评估"
+                                    "关闭 · 仍匹配 IP 字面量"
                                 }
                             })
                             .text_xs()
@@ -329,9 +522,9 @@ impl Panel {
                     .child(when(running, || micro_label_zh("最多 15 秒")))
                     .child(when(running, move || {
                         let cancel = Rc::clone(&cancel);
-                        destructive_button("取消解释", || true, move || cancel())
+                        destructive_button("取消试算", || true, move || cancel())
                     }))
-                    .child(default_button_dynamic(run_label, move || !running(), {
+                    .child(primary_button_dynamic(run_label, move || !running(), {
                         let run = Rc::clone(&run);
                         move || run()
                     }))
@@ -342,20 +535,23 @@ impl Panel {
                 State::Failed(failure) => {
                     explain_failure(failure, nav, Rc::clone(&retry)).into_element()
                 }
-                State::Done(outcome) => explain_result(
-                    Rc::clone(&outcome),
-                    self.running.get(),
-                    nav,
-                    toasts.clone(),
-                    Rc::clone(&retry),
-                    jump,
-                )
-                .into_element(),
+                State::Done(outcome) => super::result_panel(
+                    explain_result(
+                        Rc::clone(&outcome),
+                        self.running.get(),
+                        nav,
+                        toasts.clone(),
+                        Rc::clone(&retry),
+                        jump,
+                    )
+                    .into_element(),
+                    submitted,
+                ),
             }))
             .into_element()
     }
 
-    fn invalidate(self) {
+    pub(super) fn invalidate(self) {
         if !matches!(self.state.get_untracked(), State::Idle) {
             self.cancel_flag.get().store(true, Ordering::Relaxed);
             self.state.set(State::Idle);
@@ -394,27 +590,60 @@ impl Panel {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let net = self.network.get();
+            let inbound = self.inbound.get();
+            if inbound == HTTP_INBOUND_TAG && net == Network::Udp {
+                self.state.set(State::Failed(Failure::Message(
+                    "HTTP 入站仅支持 TCP。请改用 SOCKS 入站或 TCP。".into(),
+                )));
+                return;
+            }
+            let source = self.source.get();
+            let source_port = if source.trim().is_empty() {
+                None
+            } else if let Some(port) = valid_port(source.trim()) {
+                Some(port)
+            } else {
+                self.advanced.set(true);
+                self.state.set(State::Failed(Failure::Message(
+                    "来源端口应为 1–65535 的整数。".into(),
+                )));
+                return;
+            };
+            let rules = self.effective_rules();
+            let sniff = protocol_available(&rules, net);
+            let domain = self.sniff_domain.get().trim().to_owned();
+            let sniff_domain = (sniff && !domain.is_empty()).then_some(domain);
+            if sniff_domain
+                .as_deref()
+                .is_some_and(|d| !valid_explain_domain(d))
+            {
+                self.advanced.set(true);
+                self.state.set(State::Failed(Failure::Message(
+                    "嗅探域名只填写主机名，不含端口或路径。".into(),
+                )));
+                return;
+            }
             let with_dns = self.resolve.get();
             let cancel = Arc::new(AtomicBool::new(false));
             self.cancel_flag.replace(Arc::clone(&cancel));
             let worker_cancel = Arc::clone(&cancel);
             self.state.set(State::Running);
 
-            let rules = self.effective_rules();
-            let protocol = if protocol_available(&rules, net) {
+            let protocol = if sniff {
                 self.sniff_protocol.get()
             } else {
                 None
             };
             let nodes = data.nodes();
+            let mut settings = data.settings();
             let draft = Rc::new(DraftSnapshot {
+                current: settings.current_node.clone(),
                 mode: rules.mode,
                 route: evidence::draft_route_fact(&rules),
                 dns: evidence::draft_dns_fact(&self.dns.get()),
                 rules: rules.clone(),
                 nodes: Rc::clone(&nodes),
             });
-            let mut settings = data.settings();
             let node = settings
                 .current_node
                 .as_deref()
@@ -440,7 +669,12 @@ impl Panel {
                         to: &to,
                         network: net,
                         resolve: with_dns,
-                        protocol,
+                        inputs: ReplayInputs {
+                            protocol: protocol.map(RuleProtocol::as_config_str),
+                            inbound: Some(inbound),
+                            source_port,
+                            sniff_domain: sniff_domain.as_deref(),
+                        },
                         cancel: &worker_cancel,
                     });
                     let _ = sender.send(result);
@@ -516,6 +750,19 @@ fn outcome_failure(outcome: &ExplainOutcome) -> Failure {
     }
 }
 
+fn valid_port(port: &str) -> Option<u16> {
+    port.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| port.parse::<u16>().ok())
+        .flatten()
+        .filter(|p| *p != 0)
+}
+
+fn single_port(ports: &[String]) -> Option<String> {
+    let [port] = ports else { return None };
+    valid_port(port).map(|p| p.to_string())
+}
+
 fn valid_explain_target(input: &str) -> bool {
     let raw = input.trim();
     if raw.is_empty()
@@ -558,9 +805,7 @@ fn valid_explain_target(input: &str) -> bool {
         }
         port
     };
-    !port.is_empty()
-        && port.chars().all(|ch| ch.is_ascii_digit())
-        && port.parse::<u16>().is_ok_and(|value| value != 0)
+    valid_port(port).is_some()
 }
 
 fn valid_explain_domain(host: &str) -> bool {
@@ -601,7 +846,7 @@ fn failure_actions(nav: Nav, retry: Rc<dyn Fn()>) -> AnyElement {
 fn explain_failure(failure: Failure, nav: Nav, retry: Rc<dyn Fn()>) -> impl IntoElement {
     match failure {
         Failure::EmptyTarget => setting_card(vec![
-            text("请输入目标后再解释，例如 example.com:443。")
+            text("请输入目标，例如 example.com:443")
                 .text_sm()
                 .text_color(move || theme().muted_foreground)
                 .into_element(),
@@ -676,49 +921,78 @@ fn explain_result(
     let hit = report
         .matched_rule()
         .and_then(|rule| rows.get(rule.index).copied());
-    view()
+    let details = signal(false);
+    let long_trace = report.rules.len() > 5;
+    let trace_open = signal(!long_trace);
+    let path = explain_trace(&report, Rc::clone(&draft), nav, &rows, trace_open);
+    let result = view()
+        .test_id("explain-path")
         .flex_col()
-        .gap_3()
+        .gap_2()
+        .child(crate::ui::hairline())
         .child(explain_conclusion(
             &report,
             outcome.draft.mode,
-            outcome.result.json.clone(),
-            toasts,
             Rc::clone(&draft),
             nav,
             hit,
+            path,
         ))
         .child(
-            hit.filter(|_| draft.mode == RoutingMode::Rules)
-                .map(|index| {
-                    let id = draft.rules.rules[index].id.clone();
-                    super::compact_button(
-                        format!("定位规则 #{}", index + 1),
-                        || true,
-                        move || jump.locate(id.clone()),
-                    )
-                }),
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    hit.filter(|_| draft.mode == RoutingMode::Rules)
+                        .map(|index| {
+                            let id = draft.rules.rules[index].id.clone();
+                            super::compact_button(
+                                format!("定位规则 #{}", index + 1),
+                                || true,
+                                move || jump.locate(id.clone()),
+                            )
+                        }),
+                )
+                .child(when(
+                    move || long_trace,
+                    move || disclosure(trace_open, "完整轨迹", "收起轨迹"),
+                ))
+                .child(disclosure(details, "匹配依据与运行对照", "收起依据与对照"))
+                .child(super::report::actions(
+                    super::report::snapshot(&report, Some((&draft.rules, &rows))),
+                    toasts,
+                )),
         )
-        .child(explain_trace(
-            &report,
-            outcome.draft.mode,
-            Rc::clone(&draft),
-            nav,
-            &rows,
-        ))
-        .child(explain_premises(&report))
-        .child(explain_snapshot(&outcome.draft, running))
-        .into_element()
+        .child(when(
+            move || details.get(),
+            move || {
+                view()
+                    .gap_3()
+                    .child(explain_premises(&report))
+                    .child(explain_snapshot(&draft, running.clone()))
+            },
+        ));
+    result.into_element()
+}
+
+fn disclosure(open: Signal<bool>, show: &'static str, hide: &'static str) -> impl IntoElement {
+    super::compact_button(
+        move || if open.get() { hide } else { show },
+        || true,
+        move || open.update(|v| *v = !*v),
+    )
+    .expanded(move || Some(open.get()))
 }
 
 fn explain_conclusion(
     report: &ExplainReport,
     mode: RoutingMode,
-    json: String,
-    toasts: Toasts,
     draft: Rc<DraftSnapshot>,
     nav: Nav,
     hit: Option<usize>,
+    path: AnyElement,
 ) -> impl IntoElement {
     let matched = report
         .matched_rule()
@@ -727,7 +1001,7 @@ fn explain_conclusion(
     let outbound_type = report.decision.outbound_type.clone();
     let certainty = report.certainty;
     let echo = format!(
-        "上次解释：{}（{}）",
+        "上次试算：{}（{}）",
         report.input.to,
         report.input.network.to_uppercase()
     );
@@ -762,30 +1036,68 @@ fn explain_conclusion(
         let outbound = outbound.clone();
         move || outbound_detail(&outbound, outbound_type.as_deref(), &draft, nav.sharing())
     };
-    let copy = {
-        let json = json.clone();
-        move || {
-            copy_with_toast(&toasts, json.clone(), "已复制解释 JSON");
-        }
+    let missing_source = mode == RoutingMode::Rules
+        && report.input.source.is_none()
+        && draft
+            .rules
+            .active_rules()
+            .any(|r| !r.conditions.source_ports.is_empty());
+    let inbound = match report.input.inbound.as_str() {
+        HTTP_INBOUND_TAG => "HTTP",
+        SOCKS_INBOUND_TAG => "SOCKS",
+        _ => "其他",
     };
+    let boundary = format!(
+        "{} · {inbound} 入站 · 来源端口{}",
+        mode.label(),
+        report
+            .input
+            .source
+            .as_deref()
+            .and_then(|s| s.rsplit_once(':'))
+            .map_or("未知", |(_, p)| p)
+    );
 
-    setting_card(vec![
+    let dns = &report.premises.dns;
+    let dns_state =
+        DnsEvidence::from_parts(&dns.mode, dns.resolved.as_deref(), dns.error.as_deref());
+    let note = format!("DNS {}", dns_state.queried_text());
+    let dns_error = dns.error.is_some();
+    view().gap_2().children(vec![
         view()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_2()
             .child(micro_label_zh(&echo))
             .child(certainty_badge(certainty))
             .into_element(),
-        text("草稿重放 · 预计路径 · 非实际流量")
-            .text_xs()
-            .test_id("explain-evidence")
-            .text_color(move || theme().muted_foreground)
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(crate::ui::icon_dynamic(
+                crate::ui::IconName::Plug,
+                16.0,
+                || theme().foreground,
+            ))
+            .child(text(boundary).ui_label().text_color(|| theme().foreground))
             .into_element(),
-        text(head)
-            .ui_title()
-            .text_color(move || theme().foreground)
+        path,
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(super::route_arrow())
+            .child(
+                text(head)
+                    .test_id("explain-destination")
+                    .ui_heading()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(move || theme().foreground),
+            )
             .into_element(),
         text(type_line)
             .text_xs()
@@ -803,14 +1115,41 @@ fn explain_conclusion(
         .into_element(),
         view()
             .flex_row()
-            .child(default_button("复制 JSON", || true, copy))
+            .items_center()
+            .flex_wrap()
+            .gap_3()
+            .child(micro_label_zh(note))
+            .child(
+                text("草稿重放 · 预计路径 · 非实际流量")
+                    .text_xs()
+                    .test_id("explain-evidence")
+                    .text_color(move || theme().muted_foreground),
+            )
             .into_element(),
+        when(
+            move || dns_error,
+            || {
+                text("解析出错，请查看匹配依据。")
+                    .ui_hint()
+                    .text_color(warning_color)
+            },
+        )
+        .into_element(),
+        when(
+            move || missing_source,
+            || {
+                text("有规则限制来源端口，请在更多条件中补充后再试算。")
+                    .ui_hint()
+                    .text_color(warning_color)
+            },
+        )
+        .into_element(),
     ])
 }
 
 fn certainty_badge(certainty: ExplainCertainty) -> impl IntoElement {
     let (label, color) = match certainty {
-        ExplainCertainty::Definitive => ("确定", success_color()),
+        ExplainCertainty::Definitive => ("给定条件下确定", success_color()),
         ExplainCertainty::Assumption => ("含假设前提", warning_color()),
     };
     view()
@@ -823,26 +1162,13 @@ fn certainty_badge(certainty: ExplainCertainty) -> impl IntoElement {
 
 fn explain_trace(
     report: &ExplainReport,
-    mode: RoutingMode,
     draft: Rc<DraftSnapshot>,
     nav: Nav,
     indices: &[usize],
-) -> impl IntoElement {
-    let mut rows: Vec<AnyElement> = vec![
-        view()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(micro_label_zh("规则轨迹"))
-            .child(
-                text("按从上到下匹配，首条命中即生效")
-                    .text_xs()
-                    .text_color(move || theme().muted_foreground),
-            )
-            .into_element(),
-    ];
-    match mode {
+    open: Signal<bool>,
+) -> AnyElement {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    match draft.mode {
         RoutingMode::Global => {
             let outbound = report.decision.outbound.clone();
             let draft = Rc::clone(&draft);
@@ -889,17 +1215,41 @@ fn explain_trace(
             );
         }
         RoutingMode::Rules => {
-            for rule in &report.rules {
-                rows.push(rule_trace_row(
-                    rule,
-                    Rc::clone(&draft),
-                    nav,
-                    indices.get(rule.index).copied(),
-                ));
-            }
+            let rules = report.rules.clone();
+            let indices = indices.to_vec();
+            rows.push(
+                dynamic(move || {
+                    let expanded = open.get();
+                    let mut trace = view().gap_1().test_id("explain-trace");
+                    if !expanded {
+                        let visited = rules.iter().filter(|rule| rule.evaluated).count();
+                        trace = trace.child(micro_label_zh(format!(
+                            "已评估 {visited}/{} 条规则",
+                            rules.len()
+                        )));
+                    }
+                    trace.children(rules.iter().filter(|rule| expanded || rule.matched).map(
+                        |rule| {
+                            rule_trace_row(
+                                rule,
+                                Rc::clone(&draft),
+                                nav,
+                                indices.get(rule.index).copied(),
+                            )
+                        },
+                    ))
+                })
+                .into_element(),
+            );
         }
     }
-    setting_card(rows)
+    view()
+        .ml_2()
+        .border_l_1()
+        .border_color(|| theme().border)
+        .pl_3()
+        .children(rows)
+        .into_element()
 }
 
 fn rule_trace_row(
@@ -910,6 +1260,17 @@ fn rule_trace_row(
 ) -> AnyElement {
     let matched = rule.matched;
     let target = rule.target.clone();
+    let summary = index
+        .and_then(|i| draft.rules.rules.get(i))
+        .map(|entry| {
+            let mut label = super::rule_title(entry);
+            if !entry.pattern.is_empty() && !entry.conditions.is_empty() {
+                label.push_str(" · ");
+                label.push_str(&super::advanced::conditions_summary(&entry.conditions));
+            }
+            label
+        })
+        .unwrap_or_else(|| rule.summary.clone());
     let verdict = if matched {
         ("命中".to_owned(), success_color())
     } else if !rule.evaluated {
@@ -927,9 +1288,26 @@ fn rule_trace_row(
         .items_center()
         .gap_2()
         .px_2()
-        .py_2()
+        .py_1()
         .rounded(move || px(radius_tile()))
         .bg(move || crate::ui::surface::selection_fill(matched))
+        .child(crate::ui::icon_dynamic(
+            if matched {
+                crate::ui::IconName::Check
+            } else if rule.evaluated {
+                crate::ui::IconName::Clear
+            } else {
+                crate::ui::IconName::Ellipsis
+            },
+            14.0,
+            move || {
+                if matched {
+                    success_color()
+                } else {
+                    theme().muted_foreground
+                }
+            },
+        ))
         .child(
             text(index.map_or_else(|| "—".into(), |i| format!("#{}", i + 1)))
                 .text_xs()
@@ -938,23 +1316,31 @@ fn rule_trace_row(
                 .w(px(28.0)),
         )
         .child(
-            text(rule.summary.clone())
+            text(summary)
                 .text_sm()
                 .font_family(mono_family)
                 .flex_1()
                 .min_w_0()
+                .truncate()
                 .text_color(move || theme().foreground),
         )
         .child(
             text(move || outbound_display(&target, &draft, nav.sharing()))
                 .text_xs()
+                .max_w(px(144.0))
+                .truncate()
                 .px_2()
                 .py_1()
                 .rounded(move || px(radius_tile()))
                 .bg(move || theme().muted)
                 .text_color(move || theme().foreground),
         )
-        .child(text(verdict.0).text_xs().text_color(verdict.1))
+        .child(
+            text(verdict.0)
+                .text_xs()
+                .min_w(px(84.0))
+                .text_color(verdict.1),
+        )
         .into_element()
 }
 
@@ -985,7 +1371,7 @@ fn explain_premises(report: &ExplainReport) -> impl IntoElement {
     let evidence_addresses = evidence.addresses_text();
     let (dns_label, dns_hint) = match dns_mode.as_str() {
         "resolve" => ("允许解析", "允许按草稿 DNS 设置查询，实际结果以报告为准"),
-        "no-resolve" => ("未解析", "纯模拟：IP 维度按空集评估，可能因此带假设"),
+        "no-resolve" => ("未解析", "不解析域名，直接输入的 IP 仍可命中"),
         _ => ("解析模式未知", "请核对内核报告中的 DNS 模式与查询结果"),
     };
     let sniffing = &report.premises.sniffing;
@@ -1184,6 +1570,14 @@ fn outbound_detail(
     draft: &DraftSnapshot,
     private: bool,
 ) -> String {
+    if tag == xrz_model::PROXY_OUTBOUND_TAG
+        && let Some(id) = &draft.current
+    {
+        return format!(
+            "跟随当前节点 · {}",
+            super::outlet_label(&draft.nodes, id, private)
+        );
+    }
     if let Some(label) = fixed_outbound_label(tag, draft, private) {
         let base = format!("固定出口：{label} · 出站 tag {tag}");
         return match outbound_type {
@@ -1202,7 +1596,7 @@ fn outbound_detail(
     }
 }
 
-fn dimension_label(dim: &str) -> &'static str {
+pub(super) fn dimension_label(dim: &str) -> &'static str {
     match dim {
         "domain" => "域名",
         "ip" => "IP",
@@ -1225,7 +1619,7 @@ pub(super) fn explain_assembled(job: ExplainJob<'_>) -> Result<ExplainOutcome, S
         .map_err(|error| format!("无法写入临时配置文件：{}", xrz_core::io_reason(&error)))?;
     let kernel =
         locate_kernel(job.data_dir).map_err(|error| crate::kernel_error::describe(&error))?;
-    Ok(explain_route_cancellable(
+    Ok(replay_with_inputs(
         &kernel,
         temp.path(),
         ExplainRequest {
@@ -1234,7 +1628,7 @@ pub(super) fn explain_assembled(job: ExplainJob<'_>) -> Result<ExplainOutcome, S
             resolve: job.resolve,
         },
         EXPLAIN_TIMEOUT,
-        job.protocol.map(RuleProtocol::as_config_str),
+        job.inputs,
         Some(job.cancel),
     ))
 }
@@ -1354,6 +1748,7 @@ mod tests {
         let mut prefs = RoutingPrefs::default();
         prefs.rules[0].fixed_node_id = Some("node-fixed".to_owned());
         let draft = DraftSnapshot {
+            current: Some("node-current".into()),
             mode: RoutingMode::Rules,
             route: String::new(),
             dns: String::new(),
