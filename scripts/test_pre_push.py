@@ -59,6 +59,9 @@ class PushScopeTests(unittest.TestCase):
         for path in [
             "KERNEL_VERSION",
             "scripts/release.py",
+            "scripts/candidate.py",
+            "scripts/package_time.py",
+            "scripts/windows_zip.py",
             "scripts/linux_bundle.py",
             "scripts/geo_assets.py",
             "resources/geo/geosite.dat",

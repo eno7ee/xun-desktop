@@ -18,7 +18,7 @@ def zip_info(name, mode=0o644):
     return info
 
 
-class CandidateTests(unittest.TestCase):
+class CandidateFixture:
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -26,25 +26,6 @@ class CandidateTests(unittest.TestCase):
         root_patch = patch.object(release, "ROOT", self.root)
         root_patch.start()
         self.addCleanup(root_patch.stop)
-
-    def test_preflight_rejects_wrong_version_tag_and_kernel(self):
-        (self.root / "nsh.json").write_text('{"name":"App","id":"app","version":"1.2.3"}')
-        manifest = self.root / "crates/xrz-app/Cargo.toml"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text('[package]\nversion="1.2.3"')
-        kernel = self.root / "KERNEL_VERSION"
-        kernel.write_text("0.4.0\n")
-        self.assertEqual(release.preflight(self.root, "v1.2.3"), "1.2.3")
-        for tag in ("v1.2.4", "v1.2.3-beta", "vfoo"):
-            with self.assertRaises(ValueError):
-                release.preflight(self.root, tag)
-        kernel.write_text("latest")
-        with self.assertRaisesRegex(ValueError, "KERNEL_VERSION"):
-            release.preflight(self.root, "")
-        kernel.write_text("0.4.0")
-        manifest.write_text('[package]\nversion="2.0.0"')
-        with self.assertRaisesRegex(ValueError, "versions differ"):
-            release.preflight(self.root, "v1.2.3")
 
     def mac_members(self):
         return [
@@ -74,7 +55,7 @@ class CandidateTests(unittest.TestCase):
                 for info in archive.infolist()
             ]
 
-    def fixture(self):
+    def fixture(self, *, windows_notice=b"data", mac_notice=b"data"):
         for arch in ("x86_64", "aarch64"):
             folder = self.root / f"xun-desktop-linux-{arch}"
             folder.mkdir()
@@ -91,8 +72,8 @@ class CandidateTests(unittest.TestCase):
             folder = self.root / f"xun-desktop-{target}"
             folder.mkdir()
             stem = f"xun-desktop-1.2.3-{target}-{arch}"
-            for name in (stem + suffix, readme):
-                (folder / name).write_bytes(b"data")
+            (folder / (stem + suffix)).write_bytes(b"data")
+            (folder / readme).write_bytes(windows_notice if target == "windows" else mac_notice)
             members = (["XUN Desktop/XUN Desktop.exe", "XUN Desktop/bin/xun.exe",
                         "XUN Desktop/LICENSE.txt", "XUN Desktop/Geist-OFL.txt",
                         "XUN Desktop/nsh/app.json", "XUN Desktop/README.txt"] if target == "windows" else
@@ -100,10 +81,31 @@ class CandidateTests(unittest.TestCase):
             with zipfile.ZipFile(folder / (stem + ".zip"), "w") as archive:
                 for member in members:
                     if target == "windows":
-                        archive.writestr(member, b"data")
+                        archive.writestr(member, windows_notice if member.endswith("/README.txt") else b"data")
                     else:
                         name, data, mode = member
                         archive.writestr(zip_info(name, mode), data)
+
+
+class CandidateTests(CandidateFixture, unittest.TestCase):
+    def test_preflight_rejects_wrong_version_tag_and_kernel(self):
+        (self.root / "nsh.json").write_text('{"name":"App","id":"app","version":"1.2.3"}')
+        manifest = self.root / "crates/xrz-app/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('[package]\nversion="1.2.3"')
+        kernel = self.root / "KERNEL_VERSION"
+        kernel.write_text("0.4.0\n")
+        self.assertEqual(release.preflight(self.root, "v1.2.3"), "1.2.3")
+        for tag in ("v1.2.4", "v1.2.3-beta", "vfoo"):
+            with self.assertRaises(ValueError):
+                release.preflight(self.root, tag)
+        kernel.write_text("latest")
+        with self.assertRaisesRegex(ValueError, "KERNEL_VERSION"):
+            release.preflight(self.root, "")
+        kernel.write_text("0.4.0")
+        manifest.write_text('[package]\nversion="2.0.0"')
+        with self.assertRaisesRegex(ValueError, "versions differ"):
+            release.preflight(self.root, "v1.2.3")
 
     def test_verify_is_read_only_and_rejects_mixed_builds(self):
         self.fixture()

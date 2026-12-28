@@ -37,7 +37,11 @@ Windows 的 `windows_registry` 测试会改动当前用户的代理设置，只�
 
 从同一次构建下载并解包四个 artifact，保留各自目录名，在其父目录之外执行 `python3 -B scripts/release.py --verify ARTIFACTS`。记录提交、运行链接、系统与架构、文件摘要。预检不写候选目录、不访问发布接口。不同构建即使版本相同也不能混用。按[签名与公证规则](release/signing.md)对照随包说明与实际签名，再验证应用对内核和资源的使用。
 
-若 macOS 任务没有执行任何步骤，先核对 Actions 注释是否明确显示托管 ARM64 容量不足，单独记录排队时间。获授权后可只重跑未分配机器的任务排查；保留运行 ID、尝试序号和提交。诊断包不替代完整验收，不切换 Intel 架构或跳过门禁。
+**重复验收同一批包**：在与远程 `main` 一致的干净检出中，用具有 Actions 和仓库读取权限的 GitHub CLI 执行 `python3 -B scripts/candidate.py RUN_ID --out ARTIFACTS`。目标目录必须尚不存在，父目录必须存在。仅接受 24 小时内首次手动运行的完整签名候选。脚本逐份核对 GitHub 摘要、解包并执行上述预检，复查来源后才保留结果。保存命令输出中的 artifact ID 和摘要。后续本地检查可重复使用这个目录。原生签名与公证仍须实测；此命令不触发工作流，标签发布仍全量构建。
+
+若 macOS 任务没有执行任何步骤，可用 `python3 -B scripts/candidate.py RUN_ID --diagnose-macos` 核对当前 `main` 近 24 小时首次手动运行的托管 ARM64 容量注释，单独记录排队时间。获授权后可只重跑未分配机器的任务排查；保留运行 ID、尝试序号和提交。诊断包不替代完整验收，不切换 Intel 架构或跳过门禁。
+
+**归档复验**：使用相同工具版本、相同输入文件及权限，固定 `SOURCE_DATE_EPOCH` 为同一提交的 `git log -1 --format=%ct`。Linux 将第一轮 `.nsh/linux-release/` 移至独立目录，再次打包，在第二轮输出目录用 `sha256sum -c 第一轮目录/SHA256SUMS-linux.txt` 核对四个包。Windows 在两份相同的签名后 `bundle` 目录上分别执行 `bash scripts/windows-archive.sh`，比较最终 ZIP 的 SHA-256。记录编译输入、工具和时间基准；签名后不得修改程序字节。
 
 | 平台 | 原生验收 |
 | --- | --- |

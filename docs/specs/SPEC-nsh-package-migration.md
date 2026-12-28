@@ -37,6 +37,11 @@
 | Linux（NSH 原始输出） | `XUN Desktop/` | `XUNDesktop` | `XUN Desktop.tar.gz` |
 | macOS | `XUN Desktop.app/` | `Contents/MacOS/XUNDesktop` | 无（发布 job 用 `ditto` 生成 `xun-desktop-{version}-macos-{arch}.zip`） |
 
+## 归档可复现性
+
+- Linux 四种发行包与 Windows 最终 ZIP 使用同一个时间基准：`SOURCE_DATE_EPOCH`，默认取检出提交的提交时间。Linux 只调整临时目录的时间与归档元数据；Windows 按路径排序、使用 UTC 时间写 ZIP，不改动签名后的文件。macOS 保留原生签名、公证、装订与 `ditto` 流程。
+- 对同一批已验证输入、相同工具版本和时间基准，重复封装并核对原始 SHA-256。不同编译输出、签名时间戳、工具链或独立解析的 NSH 锁文件仍可能造成差异。不得修改已生成的二进制或忽略差异以通过验收。
+
 ## Linux 发布契约
 
 - CI 以 Ubuntu 24.04 为基线，检查应用与 XUN 的 ELF 架构和 glibc 符号版本，任一高于 2.39 时阻止发布。开发机构建的 DEB 依赖随实际符号需求提高。

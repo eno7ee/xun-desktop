@@ -63,7 +63,7 @@ class LinuxReleaseTests(unittest.TestCase):
         with patch.object(linux, "run") as run:
             with self.assertRaisesRegex(ValueError, "runtime checksum"):
                 linux.portable(self.root, {}, self.exe, self.root, self.root,
-                               linux.ARCHITECTURES["aarch64"])
+                               linux.ARCHITECTURES["aarch64"], 1700000000)
             run.assert_not_called()
 
     def stage_with_geo(self, geo_present):
