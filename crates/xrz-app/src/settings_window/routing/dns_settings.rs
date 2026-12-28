@@ -32,7 +32,6 @@ pub(super) fn preset_row(dns: Signal<DnsPrefs>, toasts: Toasts) -> impl IntoElem
                     match prefs.add_server(address.to_owned(), Vec::new(), false) {
                         Ok(()) => {
                             dns.set(prefs);
-                            toasts.info(format!("已添加 DNS 预设：{address}"));
                         }
                         Err(reason) if reason.contains("已存在") => {
                             toasts.info(format!("{name} 预设已在列表中"));
@@ -51,7 +50,7 @@ pub(super) fn preset_row(dns: Signal<DnsPrefs>, toasts: Toasts) -> impl IntoElem
             .items_center()
             .gap_2()
             .children(buttons),
-        "加入草稿 · 不发起查询",
+        "",
     )
 }
 
@@ -67,15 +66,20 @@ pub(super) fn cache_row(dns: Signal<DnsPrefs>) -> impl IntoElement {
     setting_row_dynamic_hint(
         "DNS 缓存",
         toggle,
-        text(move || {
-            if empty() {
-                "系统解析 · 缓存设置不生效"
-            } else {
-                "不清空当前缓存"
-            }
-        })
-        .ui_hint()
-        .text_color(|| theme().muted_foreground)
+        when(
+            move || empty() || dns.with(|p| p.disable_cache),
+            move || {
+                text(move || {
+                    if empty() {
+                        "添加服务器或 Hosts 后生效"
+                    } else {
+                        "不清空当前缓存"
+                    }
+                })
+                .ui_hint()
+                .text_color(|| theme().muted_foreground)
+            },
+        )
         .into_element(),
     )
 }
@@ -105,21 +109,24 @@ pub(super) fn hosts_section(dns: Signal<DnsPrefs>, open_host: EditHost) -> impl 
                                 .ui_section()
                                 .text_color(|| theme().foreground),
                         )
-                        .child(
-                            text(move || {
-                                dns.with(|prefs| {
-                                    match (prefs.hosts.is_empty(), prefs.servers.is_empty()) {
-                                        (true, _) => "域名映射到 IP",
-                                        (false, true) => "仅静态映射 · 无上游",
-                                        (false, false) => "优先匹配 · 未命中再查上游",
-                                    }
+                        .child(when(
+                            move || dns.with(|p| !p.hosts.is_empty()),
+                            move || {
+                                text(move || {
+                                    dns.with(|prefs| {
+                                        if prefs.servers.is_empty() {
+                                            "仅静态映射 · 无上游"
+                                        } else {
+                                            "优先匹配 · 未命中再查上游"
+                                        }
+                                    })
                                 })
-                            })
-                            .ui_hint()
-                            .text_color(|| theme().muted_foreground),
-                        ),
+                                .ui_hint()
+                                .text_color(|| theme().muted_foreground)
+                            },
+                        )),
                 )
-                .child(crate::ui::add_button("添加 Hosts", add_host)),
+                .child(crate::ui::add_button("添加映射", add_host)),
         )
         .child(dynamic(move || {
             let prefs = dns.get();

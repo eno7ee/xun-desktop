@@ -1,4 +1,6 @@
 mod receipt;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod stability_tests;
 use receipt::fact_latency;
 use std::rc::Rc;
 
@@ -7,15 +9,15 @@ use nsh_core::prelude::*;
 
 use crate::data::DataStore;
 use crate::nav::Nav;
-use crate::session::{KernelSession, Phase};
+use crate::session::{KernelSession, Phase, PortIssue};
 use crate::switch::SwitchFlow;
 use crate::ui::accent::{accent_primary, accent_primary_foreground, accent_primary_hover};
 use crate::ui::compact_height as compact;
 use crate::ui::toast::clipboard_feedback;
 use crate::ui::{
     CONTENT_INSET, IconName, SWITCH_GROUP, Toasts, Typography, VisualRole, card, compact_button,
-    default_button, info_label, info_row, keyboard_focus, mono_family, motion, primary_button,
-    primary_focus, radius_tile, role_color, section_button, switch_thumb_color,
+    compact_icon_button, default_button, info_label, info_row, keyboard_focus, mono_family, motion,
+    primary_button, primary_focus, radius_tile, role_color, section_button, switch_thumb_color,
     switch_thumb_unavailable_color, switch_track_color, switch_track_focus_color,
     switch_track_hover_color, warning_color,
 };
@@ -33,6 +35,8 @@ const SWITCH_W: f32 = 100.0;
 const SWITCH_H: f32 = 54.0;
 const SWITCH_KNOB: f32 = 46.0;
 const SWITCH_INSET: f32 = 4.0;
+const COMPACT_STATUS_WIDTH: f32 = 168.0;
+pub(super) const FEEDBACK_HEIGHT: f32 = 72.0;
 
 pub(super) fn band_pad() -> f32 {
     if compact() { COMPACT_PAD } else { BAND_PAD }
@@ -67,7 +71,17 @@ pub fn stage(
     split: Memo<bool>,
 ) -> impl IntoElement {
     let viewport = signal(0.0);
-    let content = signal(0.0);
+    let measured = signal(0.0);
+    let feedback_overflow = signal(0.0);
+    let collapsed_height = signal(0.0);
+    effect(move || {
+        let height = measured.get() - feedback_overflow.get();
+        if !stats_open.get_untracked().unwrap_or(false) {
+            collapsed_height.set(height);
+        }
+    });
+    let main = stage_main(open_import, stats_open, split, feedback_overflow)
+        .on_layout(move |frame: &Bounds<Points>| measured.set(frame.size.height.0));
     view()
         .test_id("console-stage")
         .h_full()
@@ -86,15 +100,9 @@ pub fn stage(
                         .min_h(move || px(viewport.get()))
                         .flex_col()
                         .items_center()
-                        .pt(move || px(stage_top_pad(viewport.get(), content.get())))
+                        .pt(move || px(stage_top_pad(viewport.get(), collapsed_height.get())))
                         .pb(px(8.0))
-                        .child(stage_main(open_import, stats_open, split).on_layout(
-                            move |frame: &Bounds<Points>| {
-                                if !stats_open.get_untracked().unwrap_or(false) {
-                                    content.set(frame.size.height.0);
-                                }
-                            },
-                        )),
+                        .child(main),
                 ),
         )
         .child(
@@ -112,6 +120,7 @@ fn stage_main(
     open_import: Rc<dyn Fn()>,
     stats_open: Signal<Option<bool>>,
     split: Memo<bool>,
+    feedback_overflow: Signal<f32>,
 ) -> View {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
@@ -136,7 +145,7 @@ fn stage_main(
                 .test_id("console-connection-card")
                 .w_full()
                 .flex_col()
-                .child(state_band())
+                .child(state_band(feedback_overflow))
                 .child(
                     when(move || needs_first_node.get(), {
                         let open_import = open_import.clone();
@@ -177,53 +186,67 @@ fn stage_main(
         ))
 }
 
-fn state_band() -> impl IntoElement {
+fn feedback_height() -> f32 {
+    if compact() {
+        crate::ui::COMPACT_CONTROL_HEIGHT
+    } else {
+        FEEDBACK_HEIGHT
+    }
+}
+
+fn state_band(overflow: Signal<f32>) -> impl IntoElement {
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
-    let band = view()
+    #[cfg(not(target_arch = "wasm32"))]
+    let missing = {
+        let updater = use_context::<crate::updater::Updater>().expect("Updater");
+        let phase = session.clone();
+        computed(move || {
+            !phase.phase().may_have_process()
+                && matches!(
+                    updater.installed(),
+                    crate::updater::InstalledKernel::Missing
+                )
+        })
+    };
+    #[cfg(target_arch = "wasm32")]
+    let missing = computed(|| false);
+    let phase = session.clone();
+    let failed = computed(move || {
+        !missing.get() && matches!(phase.phase(), Phase::Failed(..) | Phase::StopUnconfirmed(_))
+    });
+    let feedback = feedback_slot(session.clone(), move || failed.get() || missing.get())
+        .on_layout(move |frame: &Bounds<Points>| {
+            overflow.set((frame.size.height.0 - feedback_height()).max(0.0));
+        })
+        .child(when(move || failed.get(), failure_actions));
+    #[cfg(not(target_arch = "wasm32"))]
+    let feedback = feedback.child(when(move || missing.get(), kernel_missing_guidance));
+    view()
         .test_id("console-state-band")
         .flex_shrink(0.0)
         .w_full()
         .flex_col()
-        .gap_2()
         .px(px(CONTENT_INSET))
-        .py(move || px(if compact() { 2.0 } else { 10.0 }))
-        .child(state_block(session.clone(), data.clone()))
-        .child(when(
-            move || {
-                matches!(
-                    session.phase(),
-                    Phase::Failed(_, Some(_)) | Phase::StopUnconfirmed(_)
-                )
-            },
-            fail_line,
-        ));
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let updater =
-            use_context::<crate::updater::Updater>().expect("Updater context 由 App 提供");
-        band.child(when(
-            move || {
-                matches!(
-                    updater.installed(),
-                    crate::updater::InstalledKernel::Missing
-                )
-            },
-            kernel_missing_guidance,
-        ))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        band
-    }
+        .py(move || px(if compact() { 0.0 } else { 4.0 }))
+        .child(state_block(session, data, feedback))
 }
 
-pub(super) fn state_block(session: KernelSession, data: DataStore) -> impl IntoElement {
-    let strip_session = session.clone();
-    let step_session = session.clone();
+pub(super) fn private_state_block(session: KernelSession, data: DataStore) -> impl IntoElement {
+    let phase = session.clone();
+    let retry = session.clone();
+    let unconfirmed = computed(move || matches!(phase.phase(), Phase::StopUnconfirmed(_)));
+    let feedback = feedback_slot(session.clone(), move || unconfirmed.get()).child(when(
+        move || unconfirmed.get(),
+        move || view().items_center().child(retry_stop(retry.clone())),
+    ));
+    state_block(session, data, feedback)
+}
+
+fn state_block(session: KernelSession, data: DataStore, feedback: View) -> impl IntoElement {
     view()
         .test_id("console-state-block")
-        .gap(|| px(if compact() { 4.0 } else { 8.0 }))
+        .gap_1()
         .flex_col()
         .child(
             view()
@@ -248,65 +271,74 @@ pub(super) fn state_block(session: KernelSession, data: DataStore) -> impl IntoE
                     view()
                         .flex_row()
                         .items_center()
+                        .min_w(|| px(if compact() { COMPACT_STATUS_WIDTH } else { 0.0 }))
                         .gap_2()
                         .child(crate::ui::micro_label_zh("内核"))
-                        .child(phase_word(session.clone())),
+                        .child(phase_word(session)),
                 ),
         )
+        .child(feedback)
+}
+
+fn feedback_slot(session: KernelSession, has_actions: impl Fn() -> bool + 'static) -> View {
+    let strip = session.clone();
+    let phase = session.clone();
+    let with_actions = computed(move || phase.phase() == Phase::Starting || has_actions());
+    let phase = session.clone();
+    view()
+        .test_id("console-state-feedback")
+        .min_h(|| px(feedback_height()))
+        .justify_center()
+        .items_center()
+        .gap_1()
         .child(when(
-            move || !compact() && matches!(session.phase(), Phase::Starting | Phase::Running),
+            || !compact(),
             move || {
                 view()
                     .w_full()
                     .max_w(px(280.0))
-                    .self_center()
                     .flex_row()
-                    .child(super::signal_strip::strip(strip_session.clone()))
+                    .child(super::signal_strip::strip(strip.clone(), with_actions))
             },
         ))
-        .child(dynamic(move || {
-            if matches!(step_session.phase(), Phase::StopUnconfirmed(_)) {
-                let retry = step_session.clone();
-                let ready = retry.clone();
+        .child(when(
+            move || phase.phase() == Phase::Starting && phase.start_step().is_some(),
+            move || {
+                let step = session.clone();
+                let installing = session.clone();
+                let cancel = session.clone();
                 view()
                     .flex_row()
-                    .justify_center()
-                    .child(
-                        compact_button(
-                            "重试停止内核",
-                            move || !ready.is_exiting() && ready.install_stage().is_none(),
-                            move || retry.stop_kernel(),
-                        )
-                        .test_id("retry-kernel-stop"),
-                    )
-                    .into_element()
-            } else if step_session.phase() == Phase::Starting
-                && let Some(step) = step_session.start_step()
-            {
-                let cancel_session = step_session.clone();
-                view()
-                    .flex_row()
-                    .justify_center()
+                    .flex_wrap()
                     .items_center()
+                    .justify_center()
                     .gap_2()
                     .child(
-                        text(step.label())
+                        text(move || step.start_step().map_or("", |s| s.label()))
                             .test_id("console-start-step")
                             .text_xs()
                             .text_color(move || theme().muted_foreground),
                     )
-                    .when(step_session.install_stage().is_none(), |v| {
-                        v.child(compact_button(
-                            "取消启动",
-                            || true,
-                            move || cancel_session.cancel_start(),
-                        ))
-                    })
-                    .into_element()
-            } else {
-                view().into_element()
-            }
-        }))
+                    .child(when(
+                        move || installing.install_stage().is_none(),
+                        move || {
+                            let cancel = cancel.clone();
+                            compact_button("取消启动", || true, move || cancel.cancel_start())
+                                .test_id("cancel-kernel-start")
+                        },
+                    ))
+            },
+        ))
+}
+
+fn retry_stop(session: KernelSession) -> impl IntoElement {
+    let ready = session.clone();
+    compact_button(
+        "重试停止内核",
+        move || !ready.is_exiting() && ready.install_stage().is_none(),
+        move || session.stop_kernel(),
+    )
+    .test_id("retry-kernel-stop")
 }
 
 fn profile_surface(stats_open: Signal<Option<bool>>) -> impl IntoElement {
@@ -323,11 +355,11 @@ fn collapsible_section(
     head_id: &'static str,
     label: &'static str,
     override_open: Signal<Option<bool>>,
-    default_open: impl Fn() -> bool + Copy + 'static,
     summary: impl Fn() -> AnyElement + Copy + 'static,
+    action: impl Fn() -> AnyElement + 'static,
     body: impl Fn() -> AnyElement + 'static,
 ) -> impl IntoElement {
-    let open = move || override_open.get().unwrap_or_else(default_open);
+    let open = move || override_open.get().unwrap_or(false);
     let hint = move || {
         SharedString::from(format!(
             "{label}分区，当前{}",
@@ -339,20 +371,28 @@ fn collapsible_section(
         .w_full()
         .flex_col()
         .child(
-            section_button(|| 0.0)
-                .test_id(head_id)
-                .accessibility_label(move || Some(hint()))
-                .expanded(move || Some(open()))
-                .on_press(move || {
-                    let next = !open();
-                    override_open.set(Some(next));
-                })
-                .child(info_row(
-                    info_label(label)
-                        .test_id("console-ports-label")
-                        .child(disclosure_indicator(open)),
-                    when(move || !open(), summary),
-                )),
+            view()
+                .flex_row()
+                .items_center()
+                .child(
+                    section_button(|| 0.0)
+                        .flex_1()
+                        .min_w_0()
+                        .test_id(head_id)
+                        .accessibility_label(move || Some(hint()))
+                        .expanded(move || Some(open()))
+                        .on_press(move || {
+                            let next = !open();
+                            override_open.set(Some(next));
+                        })
+                        .child(info_row(
+                            info_label(label)
+                                .test_id("console-ports-label")
+                                .child(disclosure_indicator(open)),
+                            when(move || !open(), summary),
+                        )),
+                )
+                .child(when(move || !open(), action)),
         )
         .child(nsh_base::collapsible().open(open).content(body()))
 }
@@ -406,15 +446,21 @@ fn kernel_missing_guidance() -> impl IntoElement {
         .items_center()
         .gap_2()
         .child(
-            text("启动前需要安装内核")
+            text("未安装内核")
                 .text_sm()
                 .text_color(move || theme().muted_foreground),
         )
-        .child(kernel_maintenance_button(crate::ConnectionMenu::Install))
+        .child(
+            kernel_maintenance_button(crate::ConnectionMenu::Install)
+                .flex_row_reverse()
+                .child(crate::ui::icon_dynamic(IconName::Kernel, 16.0, || {
+                    theme().muted_foreground
+                })),
+        )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn kernel_maintenance_button(kind: crate::ConnectionMenu) -> impl IntoElement {
+fn kernel_maintenance_button(kind: crate::ConnectionMenu) -> nsh_base::ButtonElement {
     let nav = use_context::<Nav>().expect("Nav");
     let session = use_context::<KernelSession>().expect("KernelSession");
     let flow = use_context::<SwitchFlow>().expect("SwitchFlow");
@@ -616,52 +662,44 @@ fn stage_phase_color(phase: &Phase) -> AdaptiveColor {
     }
 }
 
-fn fail_line() -> impl IntoElement {
+fn failure_actions() -> impl IntoElement {
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
-    let for_phase = session.clone();
-    view()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .child(
-            text(move || match for_phase.phase() {
-                Phase::Failed(_, Some(message)) | Phase::StopUnconfirmed(message) => message,
-                _ => String::new(),
-            })
-            .test_id("console-fail-line")
-            .text_sm()
-            .max_w(px(420.0))
-            .text_center()
-            .text_color(move || role_color(VisualRole::Destructive)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .justify_center()
-                .gap_2()
-                .child(dynamic(move || {
-                    let Some(issue) = session.port_issue() else {
-                        return view().into_element();
-                    };
-                    let label = match issue {
-                        crate::session::PortIssue::Socks(_) => "检查 SOCKS5 端口…",
-                        crate::session::PortIssue::Http(_) => "检查 HTTP 端口…",
-                        crate::session::PortIssue::Unknown => "检查入站端口…",
-                    };
-                    compact_button(label, || true, move || nav.repair_port(issue))
-                        .test_id("repair-port")
-                        .into_element()
-                }))
-                .child(default_button(
-                    "查看诊断…",
-                    || true,
-                    move || {
-                        nav.open_settings_at(crate::nav::SettingsSection::Diagnostics);
-                    },
-                )),
-        )
+    let data = use_context::<DataStore>().expect("DataStore");
+    dynamic(move || {
+        let mut row = view()
+            .test_id("console-failure-actions")
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap_2();
+        let retry = matches!(session.phase(), Phase::StopUnconfirmed(_));
+        let issue = session.port_issue_for(&data.settings());
+        if retry {
+            row = row
+                .child(crate::ui::meta_text("进程可能仍在运行"))
+                .child(retry_stop(session.clone()));
+        } else if let Some(issue) = issue {
+            let label = match issue {
+                PortIssue::Socks(_) => "检查 SOCKS5 端口…",
+                PortIssue::Http(_) => "检查 HTTP 端口…",
+                PortIssue::Unknown => "检查入站端口…",
+            };
+            row = row.child(
+                compact_icon_button(label, IconName::Plug, false, move || nav.repair_port(issue))
+                    .test_id("repair-port"),
+            );
+        }
+        row.child(compact_icon_button(
+            "查看诊断…",
+            IconName::Logs,
+            retry || issue.is_some(),
+            move || {
+                nav.open_settings_at(crate::nav::SettingsSection::Diagnostics);
+            },
+        ))
+    })
 }
 
 fn node_identity() -> impl IntoElement {
@@ -978,6 +1016,7 @@ fn copy_address_chip(address: String, toasts: &Toasts) -> impl IntoElement {
 
 fn facts_group(stats_open: Signal<Option<bool>>) -> impl IntoElement {
     let ports = local_ports();
+    let nav = use_context::<Nav>().expect("Nav");
     view()
         .test_id("console-facts")
         .w_full()
@@ -990,8 +1029,8 @@ fn facts_group(stats_open: Signal<Option<bool>>) -> impl IntoElement {
             "console-section-stats-head",
             "本地端口",
             stats_open,
-            || false,
             move || port_summary(ports),
+            move || port_edit(ports, nav),
             move || fact_ports(ports),
         ))
 }
@@ -1043,16 +1082,15 @@ impl Listener {
 struct LocalPorts {
     socks: (u16, Listener),
     http: (u16, Listener),
-    unidentified_failure: bool,
+    issue: Option<PortIssue>,
 }
 
 fn local_ports() -> Memo<LocalPorts> {
-    use crate::session::PortIssue;
     let session = use_context::<KernelSession>().expect("KernelSession");
     let data = use_context::<DataStore>().expect("DataStore");
     computed(move || {
         let settings = data.settings();
-        let issue = session.port_issue();
+        let issue = session.port_issue_for(&settings);
         let phase = session.phase();
         let endpoint = |configured, live: Option<u16>, failure| {
             if matches!(phase, Phase::Stopping | Phase::StopUnconfirmed(_)) {
@@ -1076,9 +1114,41 @@ fn local_ports() -> Memo<LocalPorts> {
                 session.http_port(),
                 PortIssue::Http(settings.http_port),
             ),
-            unidentified_failure: issue == Some(PortIssue::Unknown),
+            issue,
         }
     })
+}
+
+fn port_edit(ports: Memo<LocalPorts>, nav: Nav) -> AnyElement {
+    dynamic(move || {
+        let issue = ports.get().issue?;
+        let label = match issue {
+            PortIssue::Http(_) => "修改 HTTP 端口",
+            PortIssue::Socks(_) => "修改 SOCKS5 端口",
+            PortIssue::Unknown => return None,
+        };
+        Some(
+            crate::ui::small_action(move || nav.repair_port(issue))
+                .test_id("edit-failed-port")
+                .accessibility_label(label)
+                .tooltip(crate::ui::reading_tooltip(label.to_owned()))
+                .flex_shrink_0()
+                .mr(px(CONTENT_INSET))
+                .size(|| {
+                    px(if compact() {
+                        24.0
+                    } else {
+                        crate::ui::COMPACT_CONTROL_HEIGHT
+                    })
+                })
+                .items_center()
+                .justify_center()
+                .child(crate::ui::icon_dynamic(IconName::Edit, 16.0, || {
+                    theme().muted_foreground
+                })),
+        )
+    })
+    .into_element()
 }
 
 fn port_summary(ports: Memo<LocalPorts>) -> AnyElement {
@@ -1086,14 +1156,19 @@ fn port_summary(ports: Memo<LocalPorts>) -> AnyElement {
         let ports = ports.get();
         let states = [ports.socks.1, ports.http.1];
         let (status, label) = if states.contains(&Listener::Unknown) {
-            (Listener::Unknown, Listener::Unknown.label())
-        } else if ports.unidentified_failure || states.contains(&Listener::Failed) {
-            (Listener::Failed, "端口异常")
+            (Listener::Unknown, Listener::Unknown.label().to_owned())
+        } else if let Some(issue) = ports.issue {
+            let label = match issue {
+                PortIssue::Http(port) => format!("HTTP {port} 绑定失败"),
+                PortIssue::Socks(port) => format!("SOCKS5 {port} 绑定失败"),
+                PortIssue::Unknown => "绑定失败".to_owned(),
+            };
+            (Listener::Failed, label)
         } else {
             match states.iter().filter(|s| **s == Listener::Listening).count() {
-                2 => (Listener::Listening, "2 个监听中"),
-                1 => (Listener::Listening, "1 个监听中"),
-                _ => (Listener::Inactive, "未监听"),
+                2 => (Listener::Listening, "2 个监听中".to_owned()),
+                1 => (Listener::Listening, "1 个监听中".to_owned()),
+                _ => (Listener::Inactive, "未监听".to_owned()),
             }
         };
         view()
@@ -1229,7 +1304,7 @@ fn kernel_meta() -> impl IntoElement {
                             }
                         })
                         .test_id("console-kernel-meta")
-                        .text_size(px(crate::ui::TYPE_MICRO))
+                        .text_xs()
                         .font_family(mono_family)
                         .letter_spacing(px(0.2))
                         .text_color(move || theme().muted_foreground)
@@ -1249,7 +1324,7 @@ fn kernel_meta() -> impl IntoElement {
                         let line = session.clone();
                         text(move || format!("已运行 {}", uptime_text(line.uptime_secs())))
                             .test_id("console-kernel-uptime")
-                            .text_size(px(crate::ui::TYPE_MICRO))
+                            .text_xs()
                             .font_family(mono_family)
                             .letter_spacing(px(0.2))
                             .text_color(move || theme().muted_foreground)
@@ -1507,7 +1582,7 @@ mod section_keyboard_tests {
             });
             view()
                 .flex_col()
-                .child(state_band())
+                .child(state_band(signal(0.)))
                 .child(port_summary(local_ports()))
                 .child(receipt::layer_readings(&report, &phase, || false))
         })
@@ -1539,8 +1614,8 @@ mod section_keyboard_tests {
                 "section-head",
                 "测试",
                 signal(None),
-                || false,
                 || text("摘要").into_element(),
+                || view().into_element(),
                 || text("内容").into_element(),
             ))
         })

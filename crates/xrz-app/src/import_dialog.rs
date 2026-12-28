@@ -674,6 +674,7 @@ fn link_tab_body(
     session: EditSession,
     clipboard_toasts: Toasts,
 ) -> impl IntoElement {
+    let qr_toasts = clipboard_toasts.clone();
     view()
         .flex_1()
         .min_h_0()
@@ -700,6 +701,14 @@ fn link_tab_body(
                     .accessibility_label("从剪贴板粘贴")
                     .test_id("import-clipboard"),
                 )
+                .child(
+                    crate::ui::compact_button(
+                        "从二维码导入…",
+                        move || !session.saving(),
+                        move || import_from_qr_file(session, qr_toasts.clone()),
+                    )
+                    .test_id("import-qr"),
+                )
                 .child(when(
                     move || session.clipboard_notice.get().is_some(),
                     move || {
@@ -715,7 +724,7 @@ fn link_tab_body(
             view().child(
                 text_field(
                     session.paste,
-                    "vless://…（每行一条，逐行预览）",
+                    "vless://…（每行一条）",
                     "节点链接（每行一条）",
                 )
                 .test_id("paste-input")
@@ -1078,7 +1087,6 @@ fn dialog_footer(
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
     let probes = use_context::<crate::probes::ProbeService>().expect("ProbeService");
     let data_for_validate = data.clone();
-    let qr_toasts = toasts.clone();
     let validatable = computed(move || {
         link_state
             .get()
@@ -1108,18 +1116,6 @@ fn dialog_footer(
                     .text_color(move || theme().muted_foreground)
             },
         )))
-        .child(when(
-            move || session.showing_links(),
-            move || {
-                let qr_toasts = qr_toasts.clone();
-                crate::ui::compact_button(
-                    move || "从二维码导入…".to_owned(),
-                    move || !session.saving(),
-                    move || import_from_qr_file(session, qr_toasts.clone()),
-                )
-                .test_id("import-qr")
-            },
-        ))
         .child(default_button("取消", || true, move || session.cancel()))
         .child(when(
             move || session.showing_links(),
@@ -1228,7 +1224,7 @@ fn validate_unavailable_reason(state: &LinkState) -> Option<&'static str> {
         return None;
     }
     if state.single().is_none() {
-        return Some("可直接批量导入；配置校验仅支持单条");
+        return Some("配置校验仅支持单条");
     }
     Some("链接解析失败 · 修正后可校验")
 }

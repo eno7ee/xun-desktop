@@ -384,6 +384,7 @@ fn validate_candidate(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigSave {
     Saved,
+    NextStart,
     Restarting(Rc<ConfigTransaction>),
 }
 
@@ -391,7 +392,6 @@ pub fn apply_kernel_config(
     data: &DataStore,
     session: &KernelSession,
     flow: &SwitchFlow,
-    toasts: &Toasts,
     values: KernelConfigValues,
 ) -> Result<ConfigSave, String> {
     if flow.configuration_busy(session) {
@@ -405,9 +405,12 @@ pub fn apply_kernel_config(
     values.routing.validate_node_refs(data.nodes().as_slice())?;
     data.set_kernel_config(&values)?;
     if plan_config_apply(&session.phase(), flow.pending().is_some()) == ConfigApply::SaveOnly {
+        session.ports_saved(
+            (previous.socks_port, previous.http_port),
+            (values.socks_port, values.http_port),
+        );
         flow.record_config_change(&previous, &values);
-        toasts.info("设置已保存，下次连接生效");
-        return Ok(ConfigSave::Saved);
+        return Ok(ConfigSave::NextStart);
     }
     let transaction = Rc::new(ConfigTransaction::new(previous, values));
     let intent = SwitchIntent::Config {

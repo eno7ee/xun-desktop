@@ -1726,6 +1726,7 @@ fn favorite_filter_keeps_recovery_menu_below_six_nodes_and_after_closing_search(
     app.answer_dialog(nsh_testing::DialogAnswer::Press("删除".into()))
         .unwrap();
     app.wait_for_within("text:节点 · 0/5", timeout).unwrap();
+    app.wait_for_within("text:暂无收藏节点", timeout).unwrap();
     assert_eq!(store.load_nodes().len(), 5);
     assert_eq!(app.screen().count("id:node-list-mode").unwrap(), 1);
     assert_eq!(app.screen().count("id:search").unwrap(), 0);

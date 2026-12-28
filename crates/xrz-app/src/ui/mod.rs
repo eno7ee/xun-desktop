@@ -20,7 +20,9 @@ mod typography;
 #[cfg(test)]
 mod theme_contrast;
 
-pub(crate) use buttons::{add_button, detail_button, quiet_button, small_action};
+pub(crate) use buttons::{
+    add_button, compact_icon_button, detail_button, disclosure_button, quiet_button, small_action,
+};
 pub use buttons::{
     compact_button, default_button, default_button_dynamic, destructive_button, primary_button,
     primary_button_dynamic, section_button, static_button,

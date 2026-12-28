@@ -279,7 +279,7 @@ fn rule_conditions_markers_quality_and_import_preview_stay_complete() {
     assert_eq!(saved.routing.rules[0].pattern, "full:example.org");
     assert!(!saved.routing.rules[1].enabled);
 
-    app.press("规则操作").unwrap();
+    app.press("更多").unwrap();
     app.press("导入规则…").unwrap();
     settle(&mut app, "id:rule-import-input");
     let import_json = r#"{
@@ -349,7 +349,7 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
     app.wait_for_within("text:/阿里 DNS 预设已在列表中/", Duration::from_secs(10))
         .unwrap();
 
-    app.press("添加 Hosts").unwrap();
+    app.press("添加映射").unwrap();
     settle(&mut app, "id:dns-host-domain");
     app.type_text("id:dns-host-domain", "local.test").unwrap();
     app.type_text("id:dns-host-ips", "192.0.2.9, 2001:db8::9")
@@ -358,7 +358,7 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
     app.wait_for_within("text:local.test", Duration::from_secs(10))
         .unwrap();
 
-    app.press("添加 Hosts").unwrap();
+    app.press("添加映射").unwrap();
     settle(&mut app, "id:dns-host-domain");
     app.type_text("id:dns-host-domain", "alt.test").unwrap();
     app.type_text("id:dns-host-ips", "192.0.2.10").unwrap();
@@ -379,7 +379,7 @@ fn dns_controls_parse_lists_manage_hosts_cache_and_presets() {
     app.wait_for_within("text:/192\\.0\\.2\\.11/", Duration::from_secs(10))
         .unwrap();
 
-    app.press("添加 Hosts").unwrap();
+    app.press("添加映射").unwrap();
     settle(&mut app, "id:dns-host-domain");
     app.type_text("id:dns-host-domain", "drop.test").unwrap();
     app.type_text("id:dns-host-ips", "192.0.2.12").unwrap();

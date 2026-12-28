@@ -55,16 +55,7 @@ pub(super) fn preset_block(
 
         let proxy_toasts = toasts.clone();
         let block = view()
-            .test_id("routing-presets")
             .gap_3()
-            .pt_3()
-            .pb_4()
-            .child(crate::ui::hairline())
-            .child(
-                text("快速添加预设")
-                    .ui_section()
-                    .text_color(|| theme().foreground),
-            )
             .child(
                 view()
                     .flex_row()

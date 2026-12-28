@@ -252,6 +252,11 @@ pub(crate) fn node_list(
     query: String,
 ) -> impl IntoElement {
     let mode = memory.mode.get();
+    let empty_label = match mode {
+        ListMode::Favorites if query.is_empty() => Some("暂无收藏节点"),
+        ListMode::Untested => Some("没有符合条件的未检测节点"),
+        _ => None,
+    };
     let first = (mode == ListMode::All)
         .then(|| memory.first(&query))
         .flatten()
@@ -289,8 +294,8 @@ pub(crate) fn node_list(
     })
     .keys(move || filtered.with(|f| f.iter().map(|n| n.id.clone()).collect::<Vec<_>>()))
     .estimated_item_size(px(NODE_ROW_H))
-    .empty(if mode == ListMode::Untested {
-        text("没有符合条件的未检测节点")
+    .empty(if let Some(label) = empty_label {
+        text(label)
             .ui_hint()
             .px_3()
             .py_2()
@@ -387,14 +392,11 @@ pub(crate) fn node_row(node: Memo<Option<Node>>) -> impl IntoElement {
         let session = session.clone();
         computed(move || {
             if batch.is_some_and(BatchSelection::is_active) {
-                Some("点击更改勾选状态".to_owned())
+                Some("切换选择".to_owned())
             } else if let Some(reason) = blocker.get() {
                 Some(reason.to_owned())
             } else if !is_current.get() && session.phase() == Phase::Running {
-                Some(format!(
-                    "点击切换到该节点 · {}",
-                    switch::RUNTIME_SWITCH_COST
-                ))
+                Some(switch::RUNTIME_SWITCH_COST.to_owned())
             } else {
                 None
             }

@@ -121,6 +121,8 @@ fn preset_conflict_preview_cancel_and_confirm_keep_existing_rule() {
     let dir = preset("preset-conflict", settings.clone());
     let mut app = start_app();
     let wait = Duration::from_secs(6);
+    app.wait_for_within("从预设添加", wait).unwrap();
+    app.press("从预设添加").unwrap();
     app.wait_for_within("局域网直连", wait).unwrap();
     app.wait_for_within("id:routing-presets >> text:冲突", wait)
         .unwrap();
@@ -407,6 +409,19 @@ fn presets_follow_the_rule_instead_of_the_window_bottom() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("routing-layout", Settings::default());
     let mut app = start_app();
+    app.wait_for_within("从预设添加", Duration::from_secs(5))
+        .unwrap();
+    for hidden in [
+        "id:routing-fallback",
+        "id:routing-draft-status",
+        "首条命中",
+        "局域网直连",
+        "text:/嗅探关闭/",
+    ] {
+        assert_eq!(app.screen().count(hidden), Ok(0), "{hidden}");
+    }
+    assert_eq!(app.screen().count("text:代理 · 跟随当前节点"), Ok(1));
+    app.press("从预设添加").unwrap();
     for (width, height) in [(900., 760.), (450., 480.), (900., 940.)] {
         app.set_viewport(nsh_core::Size::new(
             nsh_core::Points(width),
@@ -430,8 +445,10 @@ fn presets_follow_the_rule_instead_of_the_window_bottom() {
         };
         let row = bounds("routing-rule-row");
         let presets = bounds("routing-presets");
-        let fallback = bounds("routing-fallback");
-        for (before, after) in [(row, fallback), (fallback, presets)] {
+        let strategy = bounds("routing-strategy");
+        assert!(strategy.origin.y.0 + strategy.size.height.0 <= row.origin.y.0 + 1.);
+        {
+            let (before, after) = (row, presets);
             let gap = after.origin.y.0 - before.origin.y.0 - before.size.height.0;
             assert!((-1.0..=16.0).contains(&gap), "{before:?} {after:?}");
         }
@@ -464,6 +481,7 @@ fn preset_notification_aligns_with_header_and_clears_save_in_settings() {
     app.wait_for_within("id:settings-nav-item-routing", Duration::from_secs(10))
         .unwrap();
     app.press("id:settings-nav-item-routing").unwrap();
+    app.press("从预设添加").unwrap();
     app.wait_for_within("局域网直连", Duration::from_secs(10))
         .unwrap();
     app.set_environment("放大设置文字", |env| env.font_scale = 1.5)
@@ -506,11 +524,30 @@ fn empty_rules_and_long_lists_keep_presets_reachable() {
     let seed = settings.routing.rules.pop().unwrap();
     let _dir = preset("routing-empty", settings.clone());
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(5))
+    app.wait_for_within("从预设添加", Duration::from_secs(5))
         .unwrap();
+    app.wait_for_within("局域网直连", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(app.screen().count("尚无规则"), Ok(1));
     add_lan(&mut app);
     app.wait_for_within("text:geoip:private", Duration::from_secs(5))
         .unwrap();
+    let wait = Duration::from_secs(5);
+    app.press("从预设添加").unwrap();
+    app.wait_for_gone("局域网直连", wait).unwrap();
+    app.wait_for_within("首条命中", wait).unwrap();
+    for status in ["已启用 1/1", "尚无规则"] {
+        assert_eq!(app.screen().count("局域网直连"), Ok(0));
+        app.press("id:routing-rule-row >> nth=0 >> label:更多操作")
+            .unwrap();
+        app.wait_for_within("删除规则", wait).unwrap();
+        app.press("删除规则").unwrap();
+        app.wait_for_within(status, wait).unwrap();
+        app.wait_for_gone("删除规则", wait).unwrap();
+        assert_eq!(app.screen().count("首条命中"), Ok(0));
+    }
+    app.wait_for_within("局域网直连", wait).unwrap();
+    assert_eq!(app.screen().count("id:routing-rule-row"), Ok(0));
     drop(app);
     for index in 0..50 {
         let mut rule = seed.clone();
@@ -531,18 +568,71 @@ fn empty_rules_and_long_lists_keep_presets_reachable() {
 }
 
 #[test]
+fn dns_empty_preferences_survive_disclosure_and_server_changes() {
+    let _guard = EnvGuard::acquire();
+    let dir = preset("dns-disclosure", Settings::default());
+    let mut app = start_app();
+    let wait = Duration::from_secs(5);
+    app.wait_for_within("DNS", wait).unwrap();
+    app.press("DNS").unwrap();
+    let advanced = "role:button[高级设置与运行对照]";
+    app.press(advanced).unwrap();
+    app.press("label:DNS 缓存：禁用").unwrap();
+    app.wait_for_within("text:/缓存开关不生效/", wait).unwrap();
+    app.press(advanced).unwrap();
+    app.wait_for_gone("DNS 缓存", wait).unwrap();
+    app.press("阿里 DNS").unwrap();
+    app.wait_for_within("不清空当前缓存", wait).unwrap();
+    assert_eq!(app.screen().count("查询策略"), Ok(1));
+    assert_eq!(app.screen().count("DNS 缓存"), Ok(1));
+    app.press(advanced).unwrap();
+    app.wait_for_within("text:/双栈查询，IPv4 优先/", wait)
+        .unwrap();
+    app.press("放弃更改").unwrap();
+    app.wait_for_gone("查询策略", wait).unwrap();
+    assert_eq!(app.screen().count("DNS 缓存"), Ok(1));
+    assert_eq!(app.screen().count("text:/缓存开关不生效/"), Ok(0));
+    assert_eq!(Store::new(&dir.0).load_settings(), Settings::default());
+}
+
+#[test]
 fn nav_opens_rules_and_dns_sections() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("routing-nav", Settings::default());
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:geoip:private", Duration::from_secs(10))
         .unwrap();
 
     app.press("DNS").unwrap();
+    app.wait_for_within("text:使用系统解析", Duration::from_secs(5))
+        .unwrap();
+    for hidden in [
+        "查询策略",
+        "DNS 缓存",
+        "路由匹配",
+        "直连拨号",
+        "id:dns-draft-fact",
+        "域名映射到 IP",
+    ] {
+        assert_eq!(app.screen().count(hidden), Ok(0), "{hidden}");
+    }
+    let advanced_y = |app: &Headless| {
+        app.screen()
+            .layout_nodes()
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some("dns-advanced"))
+            .unwrap()
+            .bounds
+            .origin
+            .y
+    };
+    let anchor = advanced_y(&app);
+    app.press("高级设置与运行对照").unwrap();
     app.wait_for_within("text:路由匹配", Duration::from_secs(10))
         .unwrap();
+    assert_eq!(advanced_y(&app), anchor);
     app.wait_for_within("text:直连拨号", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:系统 DNS · 不改变系统设置", Duration::from_secs(10))
@@ -698,7 +788,7 @@ fn adding_rule_then_saving_persists_it() {
     let _guard = EnvGuard::acquire();
     let dir = preset("routing-add", Settings::default());
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
 
     app.press("添加规则").unwrap();
@@ -922,7 +1012,7 @@ fn invalid_port_rule_stays_in_dialog_and_saves_nothing() {
     let _guard = EnvGuard::acquire();
     let dir = preset("routing-invalid", Settings::default());
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
 
     app.press("添加规则").unwrap();
@@ -948,10 +1038,10 @@ fn dns_server_add_duplicate_and_save() {
     let _guard = EnvGuard::acquire();
     let dir = preset("routing-dns", Settings::default());
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("DNS").unwrap();
-    app.wait_for_within("text:/当前草稿 DNS：使用系统解析/", Duration::from_secs(10))
+    app.wait_for_within("text:使用系统解析", Duration::from_secs(10))
         .unwrap();
 
     app.press("添加服务器").unwrap();
@@ -1023,9 +1113,9 @@ fn preset_buttons_follow_geo_asset_sections() {
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
-
+    app.press("从预设添加").unwrap();
     app.press("id:routing-geo-toggle").unwrap();
     app.wait_for_within("text:/缺少 geosite:openai/", Duration::from_secs(10))
         .unwrap();
@@ -1099,8 +1189,9 @@ fn geo_download_success_refreshes_presets_without_rereading_on_progress_and_keep
     let _downloader = GeoDownloaderGuard;
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
+    app.press("从预设添加").unwrap();
     app.press("专项代理").unwrap();
     assert_eq!(app.screen().enabled("AIGC"), Ok(false));
 
@@ -1154,8 +1245,9 @@ fn geo_partial_promotion_refreshes_preset_availability_in_place() {
     let _downloader = GeoDownloaderGuard;
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
+    app.press("从预设添加").unwrap();
     app.press("专项代理").unwrap();
     assert_eq!(app.screen().enabled("AIGC"), Ok(false));
 
@@ -1340,7 +1432,7 @@ fn editing_during_explain_invalidates_the_old_request_across_tabs() {
     .unwrap();
     guard.set_kernel(&kernel);
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.type_text("id:explain-target", "example.com:443")
@@ -1427,7 +1519,7 @@ fn explain_renders_assumption_and_passes_resolve_flag() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
@@ -1448,11 +1540,8 @@ fn explain_renders_assumption_and_passes_resolve_flag() {
         .unwrap();
     app.wait_for_within("id:explain-evidence", Duration::from_secs(10))
         .unwrap();
-    app.wait_for_within(
-        "text:草稿重放 · 预计路径 · 非实际流量",
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    app.wait_for_within("text:草稿模拟 · 非实际流量", Duration::from_secs(10))
+        .unwrap();
     app.wait_for_within(
         "text:/允许真实 DNS 查询：否（no-resolve）/",
         Duration::from_secs(10),
@@ -1525,7 +1614,7 @@ fn explain_shows_default_route_when_no_rule_matches() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
@@ -1587,7 +1676,7 @@ fn explain_without_node_offers_node_page() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("routing-explain-no-node", Settings::default());
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
@@ -1620,7 +1709,7 @@ fn explain_invalid_target_does_not_spawn_kernel() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
@@ -1658,7 +1747,7 @@ fn explain_cancel_reports_cancelled_and_keeps_retry_paths() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.type_text("id:explain-target", "example.com:443")
@@ -1706,7 +1795,7 @@ fn explain_failure_retries_and_keeps_logs_entry() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.type_text("id:explain-target", "example.com:443")
@@ -1767,7 +1856,7 @@ fn explain_uses_actual_default_outbound_domain_strategy_and_snapshot_facts() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.type_text("id:explain-target", "example.com:443")
@@ -1775,8 +1864,11 @@ fn explain_uses_actual_default_outbound_domain_strategy_and_snapshot_facts() {
     app.press("开始试算").unwrap();
     app.wait_for_within("text:/走缺省出站（直连）/", Duration::from_secs(10))
         .unwrap();
+    let tag = "text:出站 tag direct · 类型 freedom";
+    assert_eq!(app.screen().count(tag), Ok(0));
     assert_eq!(app.screen().count("id:explain-snapshot"), Ok(0));
     app.press("匹配依据与运行对照").unwrap();
+    app.wait_for_within(tag, Duration::from_secs(5)).unwrap();
     app.wait_for_within(
         "text:/当前草稿没有启用的规则：全部流量走缺省出站（直连）/",
         Duration::from_secs(10),
@@ -1859,7 +1951,7 @@ fn explain_global_mode_uses_actual_strategy_and_does_not_claim_rules_disabled() 
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.type_text("id:explain-target", "example.com:443")
@@ -1915,7 +2007,7 @@ fn explain_direct_mode_marks_builtin_rule_without_user_number() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.type_text("id:explain-target", "example.com:443")
@@ -1976,7 +2068,7 @@ fn explain_failure_view_logs_opens_diagnostics_section() {
     app.wait_for_within("id:settings-nav-item-routing", Duration::from_secs(10))
         .unwrap();
     app.press("id:settings-nav-item-routing").unwrap();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
@@ -2087,7 +2179,7 @@ fn explain_protocol_replay_only_under_rules_sniffing_tcp_and_passes_protocol() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
@@ -2169,7 +2261,7 @@ fn explain_hides_protocol_replay_when_sniffing_is_off() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
@@ -2205,7 +2297,7 @@ fn explain_renders_sniffing_assumption_boundary_not_measured() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
@@ -2276,7 +2368,7 @@ fn explain_renders_fixed_outbound_node_name_without_leaking_secrets() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("分流试算").unwrap();
     app.wait_for_within("id:explain-target", Duration::from_secs(10))
@@ -2430,11 +2522,11 @@ fn rule_save_restart_then_explain_matches() {
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     wait_port(ports[0], "自动连接后 SOCKS 端口应可连");
 
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("添加规则").unwrap();
     app.wait_for_within("匹配目标", Duration::from_secs(10))
@@ -2452,6 +2544,7 @@ fn rule_save_restart_then_explain_matches() {
     .unwrap();
     app.wait_for_within("text:分流规则已保存", Duration::from_secs(5))
         .unwrap();
+    app.press("label:查看运行对照").unwrap();
     app.wait_for_within("id:routing-running-fact", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:/当前内核规则：2 条/", Duration::from_secs(10))
@@ -2459,6 +2552,7 @@ fn rule_save_restart_then_explain_matches() {
     app.wait_for_within("text:/已生效 · 启动配置一致/", Duration::from_secs(10))
         .unwrap();
     app.press("DNS").unwrap();
+    app.press("高级设置与运行对照").unwrap();
     app.wait_for_within("id:dns-kernel-fact", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within(
@@ -2521,12 +2615,23 @@ fn running_snapshot_facts_show_hosts_cache_default_outbound_and_domain_strategy(
 
     let mut app = start_app();
     wait_port(ports[0], "自动连接后 SOCKS 端口应可连");
+    app.press("label:查看运行对照").unwrap();
     app.wait_for_within(
         "text:/当前内核规则：1 条 · 缺省走直连/",
         Duration::from_secs(20),
     )
     .unwrap();
     app.press("DNS").unwrap();
+    let difference = "草稿与运行中的 DNS 配置不同";
+    assert_eq!(app.screen().count(difference), Ok(0));
+    app.press("label:DNS 缓存：内核默认").unwrap();
+    app.wait_for_within(difference, Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(app.screen().count("id:dns-kernel-fact"), Ok(0));
+    app.press("放弃更改").unwrap();
+    app.wait_for_gone(difference, Duration::from_secs(5))
+        .unwrap();
+    app.press("高级设置与运行对照").unwrap();
     app.wait_for_within("id:dns-kernel-fact", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within(
@@ -2583,7 +2688,7 @@ fn rejected_rule_keeps_draft_and_reports_reason() {
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir.0) };
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     wait_port(ports[0], "自动连接后 SOCKS 端口应可连");
     app.wait_for_within("保存并重启内核", Duration::from_secs(10))
@@ -2592,7 +2697,7 @@ fn rejected_rule_keeps_draft_and_reports_reason() {
     let before = std::fs::read(&pidfile).unwrap();
     let live_config = std::fs::read(dir.0.join("config.json")).unwrap();
 
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("添加规则").unwrap();
     app.wait_for_within("匹配目标", Duration::from_secs(10))
@@ -2685,6 +2790,10 @@ fn dns_plan_shows_priority_separately_from_server_number() {
     ] {
         app.clear("id:dns-diag-target").unwrap();
         app.type_text("id:dns-diag-target", domain).unwrap();
+        if first == 2 {
+            assert_eq!(app.screen().count("id:dns-plan-row"), Ok(0));
+            app.press("预计解析顺序").unwrap();
+        }
         app.wait_for_within(&format!("完整草稿预计解析顺序 · {domain}"), wait)
             .unwrap();
         assert_eq!(app.screen().count("id:dns-plan-row"), Ok(2), "{domain}");
@@ -2746,7 +2855,7 @@ fn dns_diagnostic_plans_draft_and_queries_only_when_explicit() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("解析测试").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
@@ -2758,14 +2867,17 @@ fn dns_diagnostic_plans_draft_and_queries_only_when_explicit() {
     app.wait_for_within("label:下次测试范围", timeout).unwrap();
     app.wait_for_within("text:真实 DNS 查询 · 回车也会执行", timeout)
         .unwrap();
-    app.wait_for_within("暂无运行快照", timeout).unwrap();
+    assert_eq!(app.screen().count("暂无运行快照"), Ok(0));
     assert_eq!(app.screen().count("id:dns-diag-running-fact"), Ok(0));
     assert_eq!(app.screen().count("text:/完整草稿预计解析顺序/"), Ok(0));
+    app.press("role:button[查看配置对照]").unwrap();
     app.wait_for_within("text:/Hosts 1 条/", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:/缓存已禁用/", Duration::from_secs(10))
         .unwrap();
     app.type_text("id:dns-diag-target", "example.com").unwrap();
+    app.press("role:button[收起配置对照]").unwrap();
+    app.press("预计解析顺序").unwrap();
     app.wait_for_within("完整草稿预计解析顺序 · example.com", timeout)
         .unwrap();
     app.wait_for_within("本地预览 · 不查询 · 与所选范围无关", timeout)
@@ -2797,7 +2909,7 @@ fn dns_diagnostic_plans_draft_and_queries_only_when_explicit() {
     app.press("role:button[收起配置对照]").unwrap();
     app.wait_for_gone("id:dns-diag-running-fact", timeout)
         .unwrap();
-    app.wait_for_within("暂无运行快照", timeout).unwrap();
+    assert_eq!(app.screen().count("暂无运行快照"), Ok(0));
     let version_deadline = Instant::now() + Duration::from_secs(5);
     while !version_log.exists() {
         assert!(
@@ -3026,14 +3138,14 @@ fn dns_diagnostic_does_not_run_kernel_for_system_resolution() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("解析测试").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
         .unwrap();
     app.type_text("id:dns-diag-target", "example.com").unwrap();
     app.wait_for_within(
-        "text:/草稿未配置 DNS 服务器与 Hosts：使用系统解析/",
+        "text:/使用系统解析，测试不代查系统解析器/",
         Duration::from_secs(10),
     )
     .unwrap();
@@ -3083,7 +3195,7 @@ fn dns_diagnostic_hosts_only_does_not_claim_upstream_query() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("DNS").unwrap();
     app.wait_for_within(
@@ -3092,12 +3204,14 @@ fn dns_diagnostic_hosts_only_does_not_claim_upstream_query() {
     )
     .unwrap();
     assert!(!app.screen().matches("text:/其他域名仍按上游/").unwrap());
+    assert_eq!(app.screen().count("查询策略"), Ok(0));
+    assert_eq!(app.screen().count("DNS 缓存"), Ok(1));
     app.press("解析测试").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
         .unwrap();
     app.type_text("id:dns-diag-target", "local.test").unwrap();
     app.wait_for_within(
-        "text:/草稿未配置上游服务器：仅 Hosts 映射可返回地址/",
+        "text:/仅 Hosts 映射可返回地址，无上游服务器/",
         Duration::from_secs(10),
     )
     .unwrap();
@@ -3159,7 +3273,7 @@ fn dns_diagnostic_failure_retries_and_keeps_logs_entry() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("解析测试").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
@@ -3205,7 +3319,7 @@ fn dns_diagnostic_cancel_reports_cancelled_and_keeps_retry_paths() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("解析测试").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
@@ -3304,7 +3418,7 @@ fn dns_diagnostic_receipts_clear_when_dns_draft_changes() {
     guard.set_kernel(&kernel);
 
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
     app.press("解析测试").unwrap();
     app.wait_for_within("id:dns-diag-target", Duration::from_secs(10))
@@ -3325,6 +3439,7 @@ fn dns_diagnostic_receipts_clear_when_dns_draft_changes() {
     app.press("DNS").unwrap();
     app.press("label:DNS 缓存：禁用").unwrap();
     app.press("解析测试").unwrap();
+    app.press("role:button[查看配置对照]").unwrap();
     app.wait_for_within("text:/缓存已禁用/", Duration::from_secs(5))
         .unwrap();
     assert!(!app.screen().matches("id:dns-diag-evidence").unwrap());
@@ -3350,8 +3465,8 @@ fn fixed_outlet_export_offers_no_copy_or_file_action() {
     Store::new(&dir.0).save_nodes(&[fixed]).unwrap();
     let mut app = start_app();
     let timeout = Duration::from_secs(5);
-    app.wait_for_within("规则操作", timeout).unwrap();
-    app.press("规则操作").unwrap();
+    app.wait_for_within("更多", timeout).unwrap();
+    app.press("更多").unwrap();
     app.wait_for_within("导出规则…", timeout).unwrap();
     app.press("导出规则…").unwrap();
     app.wait_for_within("id:rule-export-error", timeout)
@@ -3370,11 +3485,11 @@ fn rule_import_preview_applies_to_draft_and_export_shows_versions() {
     let original_id = default.routing.rules[0].id.clone();
     let dir = preset("routing-import-export", default.clone());
     let mut app = start_app();
-    app.wait_for_within("快速添加预设", Duration::from_secs(10))
+    app.wait_for_within("从预设添加", Duration::from_secs(10))
         .unwrap();
-    app.wait_for_within("规则操作", Duration::from_secs(10))
+    app.wait_for_within("更多", Duration::from_secs(10))
         .unwrap();
-    app.press("规则操作").unwrap();
+    app.press("更多").unwrap();
     app.wait_for_within("导入规则…", Duration::from_secs(10))
         .unwrap();
     app.press("导入规则…").unwrap();
@@ -3436,7 +3551,7 @@ fn rule_import_preview_applies_to_draft_and_export_shows_versions() {
 
     app.wait_for_gone("设置未保存", Duration::from_secs(10))
         .unwrap();
-    app.press("规则操作").unwrap();
+    app.press("更多").unwrap();
     app.wait_for_within("导出规则…", Duration::from_secs(10))
         .unwrap();
     app.press("导出规则…").unwrap();
@@ -3547,7 +3662,7 @@ fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_previ
     app.wait_for_gone("id:settings-form-card", Duration::from_secs(5))
         .unwrap();
 
-    app.press("规则操作").unwrap();
+    app.press("更多").unwrap();
     app.wait_for_within("导入规则…", Duration::from_secs(5))
         .unwrap();
     app.press("导入规则…").unwrap();

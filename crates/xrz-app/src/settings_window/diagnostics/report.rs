@@ -1,5 +1,6 @@
 use super::Tab;
 use super::snapshot::{Check, Snapshot, Sources, Status};
+use crate::session::{KernelSession, Phase};
 use crate::settings_window::shared::{
     dialog_footer, fact_line, form_dialog, section_scroll, setting_group,
 };
@@ -235,9 +236,34 @@ fn reading(check: &Check, recent: bool) -> View {
         )
 }
 
+fn current_failure(session: KernelSession) -> impl IntoElement {
+    dynamic(move || {
+        let phase = session.phase();
+        let title = phase.label();
+        let reason = match phase {
+            Phase::Failed(_, Some(reason)) | Phase::StopUnconfirmed(reason) => reason,
+            _ => return None,
+        };
+        Some(setting_group(
+            title,
+            "",
+            vec![
+                text(reason)
+                    .test_id("diagnostic-kernel-failure")
+                    .ui_label()
+                    .text_color(|| theme().foreground)
+                    .select_text()
+                    .into_element(),
+            ],
+        ))
+    })
+}
+
 pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
     let snapshot = computed(move || source.capture());
+    let session = use_context::<KernelSession>().expect("KernelSession");
     section_scroll(vec![
+        current_failure(session).into_element(),
         setting_group(
             "所选节点",
             "上次检测",
@@ -290,14 +316,21 @@ pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
                     snapshot.with(|s| s.session.system_proxy)
                 })
                 .into_element(),
-                fact_line(IconName::Logs, "保留日志", move || {
-                    snapshot.with(|s| {
-                        format!(
-                            "错误 {} · 警告 {}",
-                            s.session.error_logs, s.session.warning_logs
-                        )
-                    })
-                })
+                when(
+                    move || {
+                        snapshot.with(|s| s.session.error_logs > 0 || s.session.warning_logs > 0)
+                    },
+                    move || {
+                        fact_line(IconName::Logs, "保留日志", move || {
+                            snapshot.with(|s| {
+                                format!(
+                                    "错误 {} · 警告 {}",
+                                    s.session.error_logs, s.session.warning_logs
+                                )
+                            })
+                        })
+                    },
+                )
                 .into_element(),
                 ui::hairline().into_element(),
                 view()
@@ -307,6 +340,9 @@ pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
                     .child(ui::compact_button(
                         move || {
                             snapshot.with(|s| {
+                                if s.session.failure_events == 0 {
+                                    return format!("事件 {}", s.session.retained_events);
+                                }
                                 format!(
                                     "事件 {} · 失败 {}",
                                     s.session.retained_events, s.session.failure_events
@@ -319,6 +355,9 @@ pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
                     .child(ui::compact_button(
                         move || {
                             snapshot.with(|s| {
+                                if s.session.dropped_logs == 0 {
+                                    return format!("日志 {} 行", s.session.retained_logs);
+                                }
                                 format!(
                                     "日志 {} 行 · 丢弃 {}",
                                     s.session.retained_logs, s.session.dropped_logs
@@ -360,6 +399,46 @@ pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn long_reason() -> String {
+        format!("{}最后一行", "启动配置不可用\n".repeat(40))
+    }
+
+    #[component]
+    fn FailureFixture() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").content(|| {
+            let session = KernelSession::start();
+            session.fail(&long_reason());
+            scroll()
+                .test_id("failure-scroll")
+                .flex_1()
+                .child(current_failure(session))
+        })
+    }
+
+    #[test]
+    fn full_reason_can_be_read_to_the_last_line_at_large_type() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+        let mut config = EngineConfig::new(Root::of::<FailureFixture>());
+        config.environment.font_scale = 1.4;
+        config.viewport = Size::new(Points(560.), Points(480.));
+        let mut app = Headless::start(config).map_err(|err| err.to_string())?;
+        let detail = "id:diagnostic-kernel-failure";
+        app.wait_for(detail)?;
+        assert_eq!(app.screen().match_texts(detail)?, [long_reason()]);
+        app.scroll("id:failure-scroll", px(10000.0))?;
+        app.settle();
+        let nodes = app.screen().layout_nodes();
+        let bounds = nodes
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some("diagnostic-kernel-failure"))
+            .unwrap()
+            .bounds;
+        assert!(bounds.origin.y.0 < 0.);
+        assert!((0.0..=480.0).contains(&(bounds.origin.y.0 + bounds.size.height.0)));
+        Ok(())
+    }
 
     #[test]
     fn diagnostic_symbols_distinguish_results_and_mute_old_readings() {

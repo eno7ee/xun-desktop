@@ -28,10 +28,6 @@ pub(super) fn running_config(_session: &KernelSession) -> Option<serde_json::Val
     None
 }
 
-pub(super) fn running_dns_fact(session: &KernelSession) -> Option<String> {
-    running_config(session).map(|config| dns_fact_from_config(&config))
-}
-
 pub(super) fn running_rules_fact(session: &KernelSession) -> Option<String> {
     running_config(session).map(|config| rules_fact_from_config(&config))
 }
@@ -43,7 +39,7 @@ pub(super) fn draft_dns_fact(prefs: &DnsPrefs) -> String {
         if prefs.disable_cache {
             return "当前草稿 DNS：使用系统解析（无服务器与 Hosts；缓存开关不生效）".to_owned();
         }
-        return "当前草稿 DNS：使用系统解析（不写 dns 块）".to_owned();
+        return "当前草稿 DNS：使用系统解析".to_owned();
     }
     let mut parts = Vec::new();
     if servers > 0 {
@@ -670,10 +666,7 @@ mod tests {
     #[test]
     fn draft_facts_include_hosts_and_cache_while_keeping_defaults() {
         let empty = DnsPrefs::default();
-        assert_eq!(
-            draft_dns_fact(&empty),
-            "当前草稿 DNS：使用系统解析（不写 dns 块）"
-        );
+        assert_eq!(draft_dns_fact(&empty), "当前草稿 DNS：使用系统解析");
         let mut prefs = DnsPrefs::default();
         prefs
             .add_server("udp://1.1.1.1:53", Vec::new(), false)

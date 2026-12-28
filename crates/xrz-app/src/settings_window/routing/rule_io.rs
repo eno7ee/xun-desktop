@@ -42,7 +42,7 @@ impl TransferState {
         let import = menu_text("导入规则…").on_select(move || self.open_import());
         let export = menu_text("导出规则…").on_select(move || self.export_open.set(true));
         menu_popup(menu().align(Align::End).offset(px(4.0)), None)
-            .trigger(compact_button("规则操作", || true, || {}))
+            .trigger(compact_button("更多", || true, || {}))
             .child(import)
             .child(export)
     }

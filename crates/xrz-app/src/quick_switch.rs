@@ -468,7 +468,7 @@ fn switch_row(
         if let Some(reason) = tip_flow.switch_blocker(&tip_session) {
             base.push_str(&format!("\n{reason}"));
         } else if tip_session.phase() == Phase::Running && !is_current {
-            base.push_str(&format!("\n点击切换到该节点 · {RUNTIME_SWITCH_COST}"));
+            base.push_str(&format!("\n{RUNTIME_SWITCH_COST}"));
         }
         base
     };

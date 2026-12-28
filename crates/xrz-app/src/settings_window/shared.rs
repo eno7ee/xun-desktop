@@ -228,7 +228,7 @@ pub(super) fn save_parsed<T>(
             error.set(None);
             let mut values = data.kernel_config();
             let label = edit(&mut values, parsed);
-            match switch::apply_kernel_config(data, session, flow, toasts, values) {
+            match switch::apply_kernel_config(data, session, flow, values) {
                 Ok(result) => receipt.complete(label, result),
                 Err(message) => toasts.failure("设置保存失败", message),
             }
@@ -422,9 +422,10 @@ pub(super) fn save_bar_with_summary(
             saved.clear();
         } else if let Some((label, result)) = completion {
             match result {
-                ConfigSave::Saved => saved.show(label),
+                ConfigSave::Saved => saved.show((label, false)),
+                ConfigSave::NextStart => saved.show((label, true)),
                 ConfigSave::Restarting(_) if applying.get() => return,
-                ConfigSave::Restarting(tx) if tx.committed() => saved.show(label),
+                ConfigSave::Restarting(tx) if tx.committed() => saved.show((label, false)),
                 ConfigSave::Restarting(_) => {}
             }
         }
@@ -441,7 +442,7 @@ pub(super) fn save_bar_with_summary(
         } else if dirty.get() {
             Some((format!("{scope}未保存"), false))
         } else {
-            saved.with(|label| label.copied().map(|label| (format!("{label}已保存"), true)))
+            saved.with(|value| value.map(|(label, _)| (format!("{label}已保存"), true)))
         }
     });
     let error_block = when(
@@ -491,7 +492,11 @@ pub(super) fn save_bar_with_summary(
                                     .text_xs()
                                     .text_color(|| theme().muted_foreground)
                             }
-                        })),
+                        }))
+                        .child(when(
+                            move || saved.with(|value| matches!(value, Some((_, true)))),
+                            || meta_text("下次连接生效"),
+                        )),
                 )
             },
         ))

@@ -812,6 +812,16 @@ pub(crate) enum PortIssue {
     Unknown,
 }
 
+impl PortIssue {
+    fn matches_ports(self, socks: u16, http: u16) -> bool {
+        match self {
+            Self::Socks(port) => port == socks,
+            Self::Http(port) => port == http,
+            Self::Unknown => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartDiagnosis {
     Inactive,
@@ -1405,10 +1415,27 @@ impl KernelSession {
         }
     }
 
-    pub(crate) fn port_issue(&self) -> Option<PortIssue> {
+    fn port_issue(&self) -> Option<PortIssue> {
         match self.diagnosis.get() {
             StartDiagnosis::Failed(issue) => Some(issue),
             _ => None,
+        }
+    }
+
+    pub(crate) fn port_issue_for(&self, settings: &xrz_model::Settings) -> Option<PortIssue> {
+        self.port_issue()
+            .filter(|issue| issue.matches_ports(settings.socks_port, settings.http_port))
+    }
+
+    pub(crate) fn ports_saved(&self, before: (u16, u16), after: (u16, u16)) {
+        if before != after
+            && let Some(issue) = self.port_issue()
+            && issue.matches_ports(before.0, before.1)
+            && !issue.matches_ports(after.0, after.1)
+            && matches!(self.phase(), Phase::Failed(FailureOrigin::Start, _))
+        {
+            self.diagnosis.set(StartDiagnosis::Inactive);
+            self.phase.set(Phase::Stopped);
         }
     }
 
@@ -2567,6 +2594,49 @@ mod ports_tests {
         assert_eq!(session.install_outcome(), Some(restored));
         session.clear_install_outcome();
         assert_eq!(session.install_outcome(), None);
+    }
+
+    #[test]
+    fn only_saving_the_failed_port_retires_its_diagnosis_and_preserves_logs() {
+        for (port, unrelated, changed) in [
+            (8080, (8080, 9091), (8081, 9091)),
+            (9090, (8081, 9090), (8081, 9091)),
+        ] {
+            let (_runtime, session) = bare_session();
+            let line = format!("listen tcp 127.0.0.1:{port}: bind: address already in use");
+            session.queue_ports(8080, 9090);
+            session.apply(KernelEvent::StateChanged(Phase::Starting));
+            session.apply(KernelEvent::Logs {
+                lines: vec![line.clone()],
+                dropped_total: 0,
+            });
+            session.apply(KernelEvent::StartFailed("绑定失败".into()));
+            let issue = session.port_issue().unwrap();
+            let generation = session.start_generation();
+            session.ports_saved((8080, 9090), unrelated);
+            assert_eq!(session.phase(), Phase::failed_start("绑定失败"));
+            assert_eq!(session.port_issue(), Some(issue));
+            session.ports_saved(unrelated, changed);
+            assert_eq!(session.phase(), Phase::Stopped);
+            assert_eq!(session.port_issue(), None);
+            assert_eq!(session.start_generation(), generation);
+            assert_eq!(*session.log_lines(), [line]);
+        }
+    }
+
+    #[test]
+    fn saving_ports_cannot_resolve_an_unidentified_bind_failure() {
+        let (_runtime, session) = bare_session();
+        session.queue_ports(8080, 9090);
+        session.apply(KernelEvent::StateChanged(Phase::Starting));
+        session.apply(KernelEvent::Logs {
+            lines: vec!["bind: address already in use".into()],
+            dropped_total: 0,
+        });
+        session.apply(KernelEvent::StartFailed("绑定失败".into()));
+        session.ports_saved((8080, 9090), (8081, 9091));
+        assert_eq!(session.phase(), Phase::failed_start("绑定失败"));
+        assert_eq!(session.port_issue(), Some(PortIssue::Unknown));
     }
 
     #[test]

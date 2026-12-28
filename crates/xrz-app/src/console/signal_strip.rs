@@ -11,13 +11,14 @@ const PITCH: f32 = 5.0;
 const ROWS_PER_SIDE: i32 = 4;
 const HEIGHT: f32 = 50.0;
 
-pub(super) fn strip(session: KernelSession) -> impl IntoElement {
+pub(super) fn strip(session: KernelSession, with_actions: Memo<bool>) -> impl IntoElement {
     let width = signal(0.0);
     let traffic = session.clone();
     let band = view()
         .test_id("console-signal-strip")
         .w_full()
         .h(px(HEIGHT))
+        .flex_shrink_0()
         .relative()
         .overflow_hidden()
         .pointer_events(PointerEvents::None)
@@ -100,7 +101,19 @@ pub(super) fn strip(session: KernelSession) -> impl IntoElement {
                     )
             },
         ));
-    view().flex_1().min_w_0().child(band)
+    view()
+        .flex_1()
+        .min_w_0()
+        .h(move || {
+            px(if with_actions.get() {
+                super::stage::FEEDBACK_HEIGHT - crate::ui::COMPACT_CONTROL_HEIGHT - 4.0
+            } else {
+                HEIGHT
+            })
+        })
+        .justify_center()
+        .overflow_hidden()
+        .child(band)
 }
 
 fn dot(paint: Painter, column: usize, row: i32, radius: f32) -> Painter {

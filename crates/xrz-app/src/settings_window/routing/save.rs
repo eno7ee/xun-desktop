@@ -125,15 +125,12 @@ pub(super) fn save_actions(
                         data.set_kernel_config(&values)?;
                         draft.unverified.set(!verified);
                         flow.record_config_change(&previous, &values);
-                        toasts.info(if verified {
-                            "规则草稿已保存 · 切回规则档位后生效"
-                        } else {
-                            "设置已保存 · 缺少节点或内核，尚未校验"
-                        });
+                        if !verified {
+                            toasts.info("缺少节点或内核，尚未校验");
+                        }
                         Ok(switch::ConfigSave::Saved)
                     } else {
-                        let result =
-                            switch::apply_kernel_config(&data, &session, &flow, &toasts, values)?;
+                        let result = switch::apply_kernel_config(&data, &session, &flow, values)?;
                         draft.unverified.set(false);
                         Ok(result)
                     }

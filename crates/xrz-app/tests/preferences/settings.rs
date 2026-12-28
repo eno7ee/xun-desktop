@@ -97,8 +97,14 @@ fn network_ports_save_without_kernel_applies_on_next_connect() {
     app.type_text("id:http-port", &http_port.to_string())
         .unwrap();
     app.press("保存端口").unwrap();
-    app.wait_for_within("text:/设置已保存/", Duration::from_secs(10))
-        .expect("未运行时保存应提示下次连接生效");
+    app.wait_for_within("text:HTTP 端口已保存", Duration::from_secs(10))
+        .expect("未运行时保存应在端口组内反馈");
+    app.wait_for_within(
+        "id:settings-save >> text:下次连接生效",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(app.screen().count("id:notification-toast"), Ok(0));
 
     let settings = xrz_model::Store::new(&data_dir).load_settings();
     assert_eq!(settings.http_port, http_port, "新端口应落盘");
@@ -417,13 +423,29 @@ fn kernel_section_saves_geo_dir() {
         .unwrap();
 
     let geo_dir = dir.join("geo");
-    std::fs::create_dir_all(&geo_dir).expect("建 geo 目录");
-    app.clear("id:geo-dir").unwrap();
     app.type_text("id:geo-dir", &geo_dir.display().to_string())
         .unwrap();
     app.press("保存").unwrap();
-    app.wait_for_within("text:/设置已保存/", Duration::from_secs(10))
+    let missing = "text:/geo 资产目录不存在/";
+    app.wait_for_within(
+        "id:settings-save >> text:/geo 资产目录不存在/",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(app.screen().count(missing), Ok(1));
+    assert_eq!(
+        xrz_model::Store::new(&dir).load_settings().geo_asset_dir,
+        None
+    );
+    std::fs::create_dir_all(&geo_dir).expect("建 geo 目录");
+    app.clear("id:geo-dir").unwrap();
+    app.wait_for_gone(missing, Duration::from_secs(5)).unwrap();
+    app.type_text("id:geo-dir", &geo_dir.display().to_string())
         .unwrap();
+    app.press("保存").unwrap();
+    app.wait_for_within("text:资产目录已保存", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(app.screen().count("id:notification-toast"), Ok(0));
     assert_eq!(
         xrz_model::Store::new(&dir)
             .load_settings()
@@ -490,6 +512,10 @@ fn maintenance_is_unique_to_kernel_and_about_keeps_app_updates_and_license() {
     )));
     app.press("role:button[关闭通知]").unwrap();
     app.wait_for_gone("text:/已发送复制请求/", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(app.screen().count("在线安装校验"), Ok(0));
+    app.press("软件信息与字体许可").unwrap();
+    app.wait_for_within("在线安装校验", Duration::from_secs(5))
         .unwrap();
     app.press("role:button[查看字体许可…]").unwrap();
     app.wait_for_within("text:字体许可", Duration::from_secs(5))
@@ -773,6 +799,10 @@ fn kernel_token_dialog_saves_to_settings() {
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
     let mut app = start_section!(xrz_app::settings_window::SectionKernelHost);
+    app.wait_for_within("内核更新凭据", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(app.screen().count("label:GitHub token"), Ok(0));
+    app.press("内核更新凭据").unwrap();
     app.wait_for_within("GitHub token", Duration::from_secs(10))
         .unwrap();
     app.press("label:GitHub token").unwrap();
@@ -815,8 +845,9 @@ fn diagnostics_section_saves_log_level() {
     app.press("label:记录级别：警告")
         .expect("日志级别应有分段按钮");
     app.press("保存").unwrap();
-    app.wait_for_within("text:/设置已保存/", Duration::from_secs(10))
+    app.wait_for_within("text:记录级别已保存", Duration::from_secs(10))
         .unwrap();
+    assert_eq!(app.screen().count("id:notification-toast"), Ok(0));
     assert_eq!(
         xrz_model::Store::new(&dir).load_settings().log_level,
         xrz_model::LogLevel::Warning,
@@ -928,11 +959,15 @@ fn general_switches_save_immediately() {
         "默认不开自动连接"
     );
 
+    let scope = "text:/系统代理单独开启/";
+    assert_eq!(app.screen().count(scope), Ok(0));
     app.press("label:打开应用时启动内核").unwrap();
     wait_settings(&dir, "开启后应即时落盘", |s| s.auto_connect);
+    app.wait_for_within(scope, Duration::from_secs(5)).unwrap();
 
     app.press("label:打开应用时启动内核").unwrap();
     wait_settings(&dir, "关闭后也应即时落盘", |s| !s.auto_connect);
+    app.wait_for_gone(scope, Duration::from_secs(5)).unwrap();
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
@@ -1264,16 +1299,44 @@ fn configuration_write_failure_retires_the_previous_port_repair() {
     let mut app = start_app();
     app.wait_for_within("id:repair-port", Duration::from_secs(12))
         .unwrap();
-    app.wait_for("text:端口异常").unwrap();
+    let binding = format!("text:HTTP {port} 绑定失败");
+    app.wait_for(&binding).unwrap();
+    assert!(app.screen().enabled("id:edit-failed-port").unwrap());
 
     let config = dir.join("config.json");
     std::fs::remove_file(&config).unwrap();
     std::fs::create_dir(&config).unwrap();
     app.press("id:console-bigswitch").unwrap();
-    app.wait_for_within("text:/写入配置失败/", Duration::from_secs(5))
+    app.wait_for_within("启动失败", Duration::from_secs(5))
         .unwrap();
     assert_eq!(app.screen().count("id:repair-port").unwrap(), 0);
-    assert_eq!(app.screen().count("text:端口异常").unwrap(), 0);
+    assert_eq!(app.screen().count(&binding).unwrap(), 0);
+    assert_eq!(app.screen().count("id:edit-failed-port").unwrap(), 0);
+    assert_eq!(app.screen().count("text:/写入配置失败/").unwrap(), 0);
+    app.press("role:button[查看诊断…]").unwrap();
+    app.wait_for_within("text:/写入配置失败/", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        app.screen().count("id:diagnostic-kernel-failure").unwrap(),
+        1
+    );
+    app.press("role:button[预览报告…]").unwrap();
+    app.wait_for_within("id:diagnostic-preview", Duration::from_secs(5))
+        .unwrap();
+    for json in [false, true] {
+        if json {
+            app.press("label:报告格式：JSON").unwrap();
+        }
+        let report = app.screen().match_texts("id:diagnostic-preview").unwrap();
+        assert_eq!(report.len(), 1);
+        assert!(report[0].contains("启动失败"));
+        assert!(!report[0].contains("写入配置失败"));
+        assert!(!report[0].contains("config.json"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&report[0]).is_ok(),
+            json
+        );
+    }
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1281,12 +1344,12 @@ fn configuration_write_failure_retires_the_previous_port_repair() {
 #[test]
 #[cfg(unix)]
 fn occupied_http_port_opens_the_failed_field_and_returns_to_retry() {
-    let _guard = EnvGuard::acquire();
+    let guard = EnvGuard::acquire();
     let Some(kernel) = common::kernel_bin() else {
         eprintln!("SKIP: 未找到内核二进制，跳过端口修复验证");
         return;
     };
-    unsafe { std::env::set_var("XC_KERNEL_BIN", &kernel) };
+    guard.set_kernel(&kernel);
     let (dir, _) = common::preset_data_dir("port-recovery", &["本地测试"]);
     let store = xrz_model::Store::new(&dir);
     let port = store.load_settings().http_port;
@@ -1297,14 +1360,27 @@ fn occupied_http_port_opens_the_failed_field_and_returns_to_retry() {
         .unwrap();
     app.wait_for_within("检查 HTTP 端口…", Duration::from_secs(2))
         .unwrap();
-    app.wait_for_within("text:端口异常", Duration::from_secs(2))
+    let binding = format!("text:HTTP {port} 绑定失败");
+    app.wait_for_within(&binding, Duration::from_secs(2))
         .unwrap();
+    app.press("role:button[修改 HTTP 端口]").unwrap();
+    let hint = format!("text:上次启动时，{port} 绑定失败");
+    app.wait_for_within(&hint, Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        app.screen().input_text("id:http-port").unwrap(),
+        Some(port.to_string().as_str())
+    );
+    app.press("返回控制台").unwrap();
+    app.wait_for_within(&binding, Duration::from_secs(5))
+        .unwrap();
+    assert!(app.screen().shows("启动失败"));
     app.press("id:console-section-stats-head").unwrap();
     app.wait_for_within(
         &format!("role:button[复制 HTTP 地址 127.0.0.1:{port}，绑定失败]"),
         Duration::from_secs(2),
     )
     .unwrap();
+    assert_eq!(app.screen().count("id:edit-failed-port").unwrap(), 0);
     app.press("id:repair-port").unwrap();
     app.wait_for_within("id:http-port", Duration::from_secs(5))
         .unwrap();
@@ -1312,19 +1388,61 @@ fn occupied_http_port_opens_the_failed_field_and_returns_to_retry() {
     app.press_key("backspace").unwrap();
     assert_eq!(app.screen().input_text("id:http-port").unwrap(), Some(""));
     assert!(!app.screen().enabled("返回控制台").unwrap());
+    assert!(app.screen().matches(&hint).unwrap());
     let replacement = common::free_ports(1)[0];
     app.type_text("id:http-port", &replacement.to_string())
         .unwrap();
+    let settings = store.settings_path();
+    let backup = dir.join("settings-before-repair.json");
+    std::fs::rename(&settings, &backup).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    app.press("保存端口").unwrap();
+    app.wait_for_within("role:button[查看记录…]", Duration::from_secs(2))
+        .unwrap();
+    app.press("role:button[查看记录…]").unwrap();
+    app.wait_for_within("text:设置保存失败", Duration::from_secs(2))
+        .unwrap();
+    app.wait_for_within("text:/保存设置失败：.+/", Duration::from_secs(2))
+        .unwrap();
+    app.press("role:button[关闭]").unwrap();
+    app.wait_for_gone("id:error-record-card", Duration::from_secs(2))
+        .unwrap();
+    assert!(app.screen().shows("启动失败"));
+    assert!(app.screen().shows("端口未保存"));
+    assert!(app.screen().matches(&hint).unwrap());
+    assert!(!app.screen().enabled("返回控制台").unwrap());
+    assert!(!app.screen().shows("HTTP 端口已保存"));
+    assert_eq!(
+        app.screen().input_text("id:http-port").unwrap(),
+        Some(replacement.to_string().as_str())
+    );
+    std::fs::remove_dir(&settings).unwrap();
+    std::fs::rename(&backup, &settings).unwrap();
+    assert_eq!(store.load_settings().http_port, port);
     app.press("保存端口").unwrap();
     app.wait_for_within("text:HTTP 端口已保存", Duration::from_secs(2))
         .unwrap();
     assert_eq!(store.load_settings().http_port, replacement);
+    assert!(!app.screen().matches(&hint).unwrap());
     app.press("返回控制台").unwrap();
-    app.wait_for_within("id:console-fail-line", Duration::from_secs(5))
+    app.wait_for_within("已停止", Duration::from_secs(5))
         .unwrap();
+    assert_eq!(app.screen().count("id:repair-port").unwrap(), 0);
+    assert_eq!(app.screen().count("id:console-failure-actions").unwrap(), 0);
+    assert!(
+        app.screen()
+            .matches(&format!(
+                "role:button[复制 HTTP 地址 127.0.0.1:{replacement}，未监听]"
+            ))
+            .unwrap()
+    );
     app.press("id:console-bigswitch").unwrap();
     app.wait_for_within("运行中", Duration::from_secs(12))
         .unwrap();
+    app.press("id:console-bigswitch").unwrap();
+    app.wait_for_within("已停止", Duration::from_secs(12))
+        .unwrap();
+    drop(app);
     drop(address);
     std::fs::remove_dir_all(dir).unwrap();
 }

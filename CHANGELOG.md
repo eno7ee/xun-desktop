@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1-preview.2
+
+- Windows x64 unsigned preview (build 7). The portable ZIP includes XUN 0.7.0.
+- Keep console controls in place while the core starts, stops or reports an error. Open the affected port directly, save a replacement and retry when ready.
+- Review the full startup error locally in Diagnostics. Redacted reports omit the original error text.
+- See the default route and matching rule at a glance. Expand presets, DNS details and running configuration comparisons when needed.
+- See when saved settings take effect beside the save button. Clipboard and QR code import now sit together above the link field.
+
 ## 0.2.1-preview.1
 
 - Windows x64 unsigned preview (build 6). The portable ZIP includes XUN 0.7.0.
