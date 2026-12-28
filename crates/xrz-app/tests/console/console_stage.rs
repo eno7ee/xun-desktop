@@ -63,13 +63,20 @@ fn rejected_restart_keeps_the_live_kernel_and_allows_retry() {
 fn routing_segments_select_exactly_one_mode_without_starting_kernel() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = common::preset_data_dir("routing-segments", &["香港 01"]);
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::manual_ui(Root::of::<xrz_app::App>());
     app.wait_for_within("id:console-routing-segments", Duration::from_secs(5))
         .unwrap();
     use xrz_model::RoutingMode;
     let modes = [RoutingMode::Global, RoutingMode::Direct, RoutingMode::Rules];
     for mode in modes {
-        app.press(&format!("label:分流：{}", mode.label())).unwrap();
+        let target = format!("label:分流：{}", mode.label());
+        assert!(app.screen().enabled(&target).unwrap(), "{target}");
+        assert_eq!(
+            app.screen().accessibility_state(&target).unwrap().checked,
+            Some(nsh_core::Checked::False),
+            "{target}"
+        );
+        app.press(&target).unwrap();
         let caption = match mode {
             RoutingMode::Rules => "text:/条规则/",
             other => other.detail(),

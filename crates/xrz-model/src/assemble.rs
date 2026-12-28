@@ -92,6 +92,42 @@ pub fn assemble_with_nodes(
     settings: &Settings,
     nodes: &[Node],
 ) -> Result<AssembledConfig, AssembleError> {
+    let mut config = traffic_config(node, settings, nodes)?;
+    let api_port = if settings.api_port != 0 {
+        settings.api_port
+    } else {
+        probe_free_port().map_err(AssembleError::PortProbe)?
+    };
+    let api_addr = format!("127.0.0.1:{api_port}");
+    let token = random_token();
+    config["api"] = json!({ "listen": api_addr, "token": token });
+    Ok(AssembledConfig {
+        json: config,
+        socks_port: settings.socks_port,
+        http_port: settings.http_port,
+        api_addr,
+        token,
+        log_level: settings.log_level,
+    })
+}
+
+pub fn traffic_matches_launch(
+    node: Option<&Node>,
+    settings: &Settings,
+    nodes: &[Node],
+    launch: &Value,
+) -> Result<bool, AssembleError> {
+    let expected = traffic_config(node, settings, nodes)?;
+    Ok(["inbounds", "outbounds", "routing", "dns"]
+        .into_iter()
+        .all(|key| launch.get(key) == expected.get(key)))
+}
+
+fn traffic_config(
+    node: Option<&Node>,
+    settings: &Settings,
+    nodes: &[Node],
+) -> Result<Value, AssembleError> {
     let node = node.ok_or(AssembleError::NoNode)?;
 
     validate_local_ports(settings.socks_port, settings.http_port)
@@ -116,13 +152,6 @@ pub fn assemble_with_nodes(
 
     let socks_port = settings.socks_port;
     let http_port = settings.http_port;
-    let api_port = if settings.api_port != 0 {
-        settings.api_port
-    } else {
-        probe_free_port().map_err(AssembleError::PortProbe)?
-    };
-    let api_addr = format!("127.0.0.1:{api_port}");
-    let token = random_token();
 
     let proxy = assemble_outbound(node)?;
     let direct = json!({
@@ -164,7 +193,6 @@ pub fn assemble_with_nodes(
             },
         ],
         "outbounds": outbounds,
-        "api": { "listen": api_addr, "token": token },
     });
     if rules_mode
         && settings.routing.sniffing
@@ -195,14 +223,7 @@ pub fn assemble_with_nodes(
         config["dns"] = assemble_dns(&settings.dns);
     }
 
-    Ok(AssembledConfig {
-        json: config,
-        socks_port,
-        http_port,
-        api_addr,
-        token,
-        log_level: settings.log_level,
-    })
+    Ok(config)
 }
 
 fn combine_port_specs(specs: &[String]) -> Option<String> {

@@ -18,6 +18,19 @@ pub enum DomainStrategy {
 }
 
 impl DomainStrategy {
+    pub fn combination_warning(self, conditions: &RuleConditions) -> Option<&'static str> {
+        if conditions.domains.is_empty() || conditions.ips.is_empty() {
+            return None;
+        }
+        match self {
+            Self::AsIs => {
+                Some("域名与 IP 需同时命中。当前不解析域名，请拆成两条规则或检查高级策略。")
+            }
+            Self::IpIfNonMatch => Some("域名与 IP 需同时命中。首轮有其他规则命中时不会解析域名。"),
+            Self::IpOnDemand => None,
+        }
+    }
+
     pub fn as_config_str(self) -> &'static str {
         match self {
             Self::AsIs => "AsIs",
@@ -463,6 +476,7 @@ pub enum RuleQualitySeverity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleQualityCode {
+    DomainStrategy,
     EmptyMatcher,
     InvalidPattern,
     Duplicate,
@@ -475,6 +489,7 @@ pub struct RuleQualityIssue {
     pub index: usize,
     pub severity: RuleQualitySeverity,
     pub code: RuleQualityCode,
+    pub shadowed_by: Option<usize>,
     pub message: String,
 }
 
@@ -849,6 +864,7 @@ impl RoutingPrefs {
                     index,
                     severity: RuleQualitySeverity::Error,
                     code,
+                    shadowed_by: None,
                     message: reason.clone(),
                 });
             }
@@ -859,12 +875,23 @@ impl RoutingPrefs {
                         index,
                         severity: RuleQualitySeverity::Warning,
                         code: RuleQualityCode::UnknownInbound,
+                        shadowed_by: None,
                         message: format!("入站 tag 不存在于当前本地入站：{tag}"),
                     });
                 }
             }
             if !rule.enabled || validation.is_err() {
                 continue;
+            }
+            if let Some(message) = self.domain_strategy.combination_warning(&resolved) {
+                issues.push(RuleQualityIssue {
+                    rule_id: rule.id.clone(),
+                    index,
+                    severity: RuleQualitySeverity::Warning,
+                    code: RuleQualityCode::DomainStrategy,
+                    shadowed_by: None,
+                    message: message.to_owned(),
+                });
             }
             let prepared = PreparedRule::from_conditions(&resolved);
             if let Some((previous, first_index)) = accepted
@@ -887,6 +914,7 @@ impl RoutingPrefs {
                     index,
                     severity: RuleQualitySeverity::Warning,
                     code: RuleQualityCode::Duplicate,
+                    shadowed_by: Some(*first_index),
                     message,
                 });
             } else {
@@ -901,27 +929,48 @@ impl RoutingPrefs {
         (result.added.len(), result.skipped)
     }
 
+    pub fn preset_states(&self) -> HashMap<&'static str, PresetState> {
+        let mut first = HashMap::new();
+        for rule in &self.rules {
+            first.entry(rule_identity(rule)).or_insert(rule);
+        }
+        RULE_PRESETS
+            .iter()
+            .map(|preset| {
+                let mut matched = 0;
+                for item in preset.rules {
+                    if let Some(rule) = first.get(&item.identity()) {
+                        if item.conflicts(rule) {
+                            return (preset.id, PresetState::Conflict);
+                        }
+                        matched += 1;
+                    }
+                }
+                let state = if matched == 0 {
+                    PresetState::Absent
+                } else if matched == preset.rules.len() {
+                    PresetState::Complete
+                } else {
+                    PresetState::Partial
+                };
+                (preset.id, state)
+            })
+            .collect()
+    }
+
     pub fn insert_preset(&mut self, preset: &RulePreset) -> PresetInsertion {
         let mut added: Vec<RoutingRule> = Vec::new();
         let mut skipped = 0;
         let mut conflicts = Vec::new();
         for item in preset.rules {
-            let identity = rule_identity(&RoutingRule {
-                id: String::new(),
-                kind: item.kind,
-                pattern: item.pattern.to_owned(),
-                action: item.action,
-                enabled: true,
-                conditions: RuleConditions::default(),
-                fixed_node_id: None,
-            });
+            let identity = item.identity();
             if let Some((index, rule)) = self
                 .rules
                 .iter()
                 .enumerate()
                 .find(|(_, rule)| rule_identity(rule) == identity)
             {
-                if rule.action != item.action || !rule.enabled || rule.fixed_node_id.is_some() {
+                if item.conflicts(rule) {
                     conflicts.push(index);
                 }
                 skipped += 1;
@@ -1985,6 +2034,10 @@ fn current_is_expression(current: &str) -> bool {
 }
 
 pub fn split_pattern_list(input: &str) -> Vec<String> {
+    split_patterns(input, true)
+}
+
+fn split_patterns(input: &str, commas: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut depth = 0i32;
@@ -2022,7 +2075,7 @@ pub fn split_pattern_list(input: &str) -> Vec<String> {
                 depth = (depth - 1).max(0);
                 current.push(ch);
             }
-            ',' | '，' if depth == 0 && !current_is_expression(&current) => {
+            ',' | '，' if commas && depth == 0 && !current_is_expression(&current) => {
                 flush(&mut current, &mut out, &mut depth);
             }
             ';' | '；' if depth == 0 => {
@@ -2033,6 +2086,96 @@ pub fn split_pattern_list(input: &str) -> Vec<String> {
     }
     flush(&mut current, &mut out, &mut depth);
     out
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DomainMatch {
+    Suffix,
+    Exact,
+    Keyword,
+    Regex,
+    Category,
+    Raw,
+}
+
+impl DomainMatch {
+    pub const ALL: [Self; 6] = [
+        Self::Suffix,
+        Self::Exact,
+        Self::Keyword,
+        Self::Regex,
+        Self::Category,
+        Self::Raw,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Suffix => "域名及子域名",
+            Self::Exact => "精确域名",
+            Self::Keyword => "包含关键词",
+            Self::Regex => "正则表达式",
+            Self::Category => "域名分类",
+            Self::Raw => "原始表达式",
+        }
+    }
+
+    pub fn expression(self, input: &str) -> String {
+        let prefix = match self {
+            Self::Suffix => "domain:",
+            Self::Exact => "full:",
+            Self::Keyword => "keyword:",
+            Self::Regex => "regexp:",
+            Self::Category => "geosite:",
+            Self::Raw => return input.to_owned(),
+        };
+        let input = input.trim();
+        if input.is_empty() {
+            return String::new();
+        }
+        let prefixed = |value: &str| {
+            if matches!(domain_pattern_kind(value), DomainPatternKind::Bare(_)) {
+                format!("{prefix}{value}")
+            } else {
+                value.to_owned()
+            }
+        };
+        let values = split_patterns(input, !matches!(self, Self::Keyword | Self::Regex));
+        values
+            .iter()
+            .map(|s| prefixed(s))
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
+    pub fn switch_input(self, next: Self, input: &str) -> Result<String, &'static str> {
+        if self == next || input.trim().is_empty() {
+            return Ok(input.to_owned());
+        }
+        let current = self.expression(input);
+        if next == Self::Raw {
+            return Ok(current);
+        }
+        let plain = split_pattern_list(&current)
+            .into_iter()
+            .map(|v| match domain_pattern_kind(&v) {
+                DomainPatternKind::Full(s)
+                | DomainPatternKind::Domain(s)
+                | DomainPatternKind::Keyword(s)
+                | DomainPatternKind::Regexp(s)
+                | DomainPatternKind::GeoSite(s)
+                | DomainPatternKind::Bare(s) => s.to_owned(),
+            })
+            .collect::<Vec<_>>();
+        let input = plain.join("; ");
+        if plain
+            .iter()
+            .any(|v| v.is_empty() || !matches!(domain_pattern_kind(v), DomainPatternKind::Bare(_)))
+            || plain.len() != split_pattern_list(&next.expression(&input)).len()
+        {
+            return Err("切换方式会改变原表达式的分组，请先修改匹配内容。");
+        }
+        Ok(input)
+    }
 }
 
 pub fn parse_domain_list(input: &str) -> Vec<String> {
@@ -2728,6 +2871,32 @@ pub struct PresetRule {
     pub action: RuleAction,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetState {
+    Absent,
+    Partial,
+    Complete,
+    Conflict,
+}
+
+impl PresetRule {
+    fn identity(&self) -> RuleIdentity {
+        rule_identity(&RoutingRule {
+            id: String::new(),
+            kind: self.kind,
+            pattern: self.pattern.to_owned(),
+            action: self.action,
+            enabled: true,
+            conditions: RuleConditions::default(),
+            fixed_node_id: None,
+        })
+    }
+
+    fn conflicts(&self, rule: &RoutingRule) -> bool {
+        rule.action != self.action || !rule.enabled || rule.fixed_node_id.is_some()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetInsertion {
     pub added: std::ops::Range<usize>,
@@ -2894,6 +3063,48 @@ fn default_true() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn domain_editor_preserves_explicit_and_legacy_expressions() {
+        assert_eq!(DomainMatch::Raw.expression("example.test"), "example.test");
+        assert_eq!(
+            DomainMatch::Suffix.expression("one.test,two.test;full:three.test;geosite:cn"),
+            "domain:one.test;domain:two.test;full:three.test;geosite:cn"
+        );
+        assert_eq!(
+            DomainMatch::Exact.expression("api.example.test"),
+            "full:api.example.test"
+        );
+        assert_eq!(
+            DomainMatch::Keyword.expression("one,two;three,four"),
+            "keyword:one,two;keyword:three,four"
+        );
+        assert_eq!(
+            DomainMatch::Regex.expression(r"^(a,b){1,2}$;test,abc"),
+            r"regexp:^(a,b){1,2}$;regexp:test,abc"
+        );
+        assert_eq!(DomainMatch::Category.expression("cn"), "geosite:cn");
+        assert_eq!(
+            DomainMatch::Raw
+                .switch_input(DomainMatch::Exact, "domain:x.test")
+                .unwrap(),
+            "x.test"
+        );
+        assert_eq!(
+            DomainMatch::Exact
+                .switch_input(DomainMatch::Raw, "x.test")
+                .unwrap(),
+            "full:x.test"
+        );
+        assert!(
+            DomainMatch::Keyword
+                .switch_input(DomainMatch::Suffix, "a,b")
+                .is_err()
+        );
+        for matcher in DomainMatch::ALL {
+            assert!(matcher.expression("").is_empty());
+        }
+    }
 
     #[test]
     fn default_is_conservative_and_geo_free() {
@@ -3799,6 +4010,27 @@ mod tests {
                 .is_err()
         );
         assert!(dns.replace_server(1, "  ", Vec::new(), false).is_err());
+    }
+
+    #[test]
+    fn preset_status_uses_the_same_first_match_as_preview() {
+        use super::PresetState::{Absent, Complete, Conflict, Partial};
+        let mut prefs = RoutingPrefs::default();
+        let lan = &super::RULE_PRESETS[0];
+        assert_eq!(prefs.preset_states()[lan.id], Partial);
+        assert_eq!(prefs.preset_states()["github-proxy"], Absent);
+        prefs.insert_preset(lan);
+        assert_eq!(prefs.preset_states()[lan.id], Complete);
+        let mut first = prefs.rules[0].clone();
+        first.id = "first".into();
+        first.enabled = false;
+        prefs.rules.insert(0, first);
+        assert_eq!(prefs.preset_states()[lan.id], Conflict);
+        assert_eq!(prefs.insert_preset(lan).conflicts, [0]);
+        prefs.rules[0].enabled = true;
+        prefs.rules[0].action = RuleAction::Proxy;
+        assert_eq!(prefs.preset_states()[lan.id], Conflict);
+        assert_eq!(prefs.quality_issues()[0].shadowed_by, Some(0));
     }
 
     #[test]

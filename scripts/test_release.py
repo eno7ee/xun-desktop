@@ -88,6 +88,60 @@ class CandidateFixture:
 
 
 class CandidateTests(CandidateFixture, unittest.TestCase):
+    def test_preview_tag_and_version_must_agree(self):
+        release.validate_version("0.2.1-preview.1", "v0.2.1-preview.1")
+        for suffix in ("preview", "preview.0", "preview.01", "preview.1.2", "rc.1", "preview.1+build"):
+            version = f"0.2.1-{suffix}"
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                release.validate_version(version, f"v{version}")
+        for tag in ("v0.2.1", "v0.2.1-preview.2"):
+            with self.assertRaises(ValueError):
+                release.validate_version("0.2.1-preview.1", tag)
+
+    def test_preview_publishes_only_verified_windows_files_and_is_never_latest(self):
+        version = "1.2.3-preview.1"
+        tag = "v" + version
+        self.fixture(windows_notice=f"{tag} · Windows x64 未签名预览版".encode())
+        folder = self.root / "xun-desktop-windows"
+        for path in folder.glob("xun-desktop-*"):
+            path.rename(folder / path.name.replace("1.2.3", version))
+        with self.assertRaises(ValueError):
+            release.collect_preview(folder, "1.2.3")
+        extra = folder / "FAST-BUILD.txt"
+        extra.write_text("test")
+        with self.assertRaises(ValueError):
+            release.collect_preview(folder, version)
+        extra.unlink()
+        assets = release.collect_preview(folder, version)
+        self.assertEqual(len(assets), 4)
+        checksums = assets["SHA256SUMS-windows.txt"].read_text().splitlines()
+        self.assertEqual(checksums, [f"{release.digest(assets[name])}  {name}"
+                                     for name in sorted(assets) if name != "SHA256SUMS-windows.txt"])
+        sha = "a" * 40
+        draft = {"draft": True, "tag_name": tag, "prerelease": True,
+                 "assets": [{"name": name, "state": "uploaded", "size": path.stat().st_size,
+                             "digest": "sha256:" + release.digest(path)} for name, path in assets.items()]}
+        for flag in (True, False):
+            responses = [sha, sha, "", "", "123", json.dumps(dict(draft, prerelease=flag)), sha, sha, "ok"]
+            with patch.object(release, "gh", side_effect=responses) as gh:
+                if flag:
+                    release.publish(tag, sha, assets)
+                    self.assertIn("--prerelease", gh.call_args_list[3].args)
+                    self.assertIn("make_latest=false", gh.call_args.args)
+                    self.assertIn("prerelease=true", gh.call_args.args)
+                else:
+                    with self.assertRaisesRegex(ValueError, "channel"):
+                        release.publish(tag, sha, assets)
+                    self.assertFalse(any("PATCH" in call.args for call in gh.call_args_list))
+
+    def test_preview_rejects_unmarked_artifacts(self):
+        self.fixture()
+        folder = self.root / "xun-desktop-windows"
+        for path in folder.glob("xun-desktop-*"):
+            path.rename(folder / path.name.replace("1.2.3", "1.2.3-preview.1"))
+        with self.assertRaisesRegex(ValueError, "unsigned preview notice"):
+            release.collect_preview(folder, "1.2.3-preview.1")
+
     def test_preflight_rejects_wrong_version_tag_and_kernel(self):
         (self.root / "nsh.json").write_text('{"name":"App","id":"app","version":"1.2.3"}')
         manifest = self.root / "crates/xrz-app/Cargo.toml"

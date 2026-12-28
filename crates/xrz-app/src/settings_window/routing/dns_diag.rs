@@ -17,9 +17,9 @@ use crate::nav::Nav;
 use crate::session::KernelSession;
 use crate::settings_window::shared::{setting_card, setting_row, setting_row_dynamic_hint};
 use crate::ui::{
-    IconName, Typography, default_button, default_button_dynamic, destructive_button,
-    destructive_color, detail_button, icon_dynamic, keyboard_focus, micro_label_zh, mono_family,
-    radius_tile, warning_color,
+    IconName, Typography, default_button, destructive_button, destructive_color, detail_button,
+    icon_dynamic, keyboard_focus, micro_label_zh, mono_family, primary_button_dynamic, radius_tile,
+    warning_color,
 };
 
 use super::evidence::{self, DiagnosticError, DnsEvidence};
@@ -36,6 +36,9 @@ enum State {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, PartialEq)]
 struct Outcome {
+    selected: Option<usize>,
+    server_count: usize,
+    cache_disabled: bool,
     target: String,
     strategy: QueryStrategy,
     scope: String,
@@ -96,17 +99,34 @@ impl Panel {
         };
         let data_inputs = data.clone();
         let session_inputs = session.clone();
+        let previous_servers = stored(dns.get_untracked().servers);
         let inputs = computed(move || {
             let geo = data_inputs.settings().geo_asset_dir.clone();
             let running = session_inputs.as_ref().and_then(evidence::running_config);
             (dns.get(), geo, running)
         });
         effect(move || {
-            let (_, _, running) = inputs.get();
+            let (prefs, _, running) = inputs.get();
+            if let Some(index) = panel.selected.get_untracked() {
+                let next = previous_servers.with(|servers| {
+                    servers.get(index).and_then(|server| {
+                        prefs
+                            .servers
+                            .iter()
+                            .position(|s| s.address == server.address)
+                    })
+                });
+                panel.selected.set(next);
+            }
+            previous_servers.replace(prefs.servers);
             panel.running.set(running);
             panel.invalidate();
         });
         panel
+    }
+
+    pub(super) fn select_server(self, index: usize) {
+        self.selected.set(Some(index));
     }
 
     pub(super) fn panel(
@@ -133,17 +153,23 @@ impl Panel {
             } else if running() {
                 "诊断中…"
             } else {
-                "诊断解析"
+                "开始测试"
             }
         };
+        let submitted = stored(false);
         let target_input = crate::ui::tech_input(self.target, "目标域名", move |text: &str| {
             self.target.set(text.to_owned());
             self.invalidate();
         })
+        .submit_behavior(SubmitBehavior::Submit)
         .on_submit(move |_: &str| {
             if configured.get() {
+                submitted.replace(true);
                 submit_run()
             }
+        })
+        .on_blur(move || {
+            submitted.replace(false);
         })
         .test_id("dns-diag-target")
         .placeholder("example.com");
@@ -155,7 +181,6 @@ impl Panel {
         let dns_for_trigger = self.dns;
         let selected_for_value = self.selected;
         let selected_for_trigger = self.selected;
-        let selected_for_change = self.selected;
         let scope_select = nsh_base::select()
             .w_full()
             .items(move || {
@@ -189,9 +214,9 @@ impl Panel {
                         value.parse::<usize>().ok()
                     }
                 });
-                selected_for_change.set(next);
+                self.selected.set(next);
             })
-            .accessibility_label("诊断范围")
+            .accessibility_label("下次测试范围")
             .cover(false)
             .offset(px(4.0))
             .trigger(
@@ -238,19 +263,15 @@ impl Panel {
             .flex_col()
             .gap_3()
             .child(setting_card(vec![
-                setting_row("目标域名", target_input, "不含协议、端口或路径").into_element(),
-                setting_row("诊断范围", scope_select, "").into_element(),
-                text(move || plan_dns.with(|dns| scope_preview(dns, self.selected.get())))
-                    .test_id("dns-diag-scope-preview")
-                    .text_sm()
-                    .text_color(move || theme().foreground)
-                    .into_element(),
+                setting_row("目标域名", target_input, "").into_element(),
+                setting_row("下次测试范围", scope_select, "").into_element(),
                 when(
-                    move || plan_dns.with(|dns| !dns.servers.is_empty()),
-                    || {
-                        text("仅用 DNS 草稿 · 诊断解析、回车或重试可能发起真实 DNS 查询")
-                            .text_sm()
-                            .text_color(warning_color)
+                    move || self.selected.get().is_some() || !configured.get(),
+                    move || {
+                        text(move || plan_dns.with(|dns| scope_preview(dns, self.selected.get())))
+                            .test_id("dns-diag-scope-preview")
+                            .text_xs()
+                            .text_color(move || theme().muted_foreground)
                     },
                 )
                 .into_element(),
@@ -260,6 +281,14 @@ impl Panel {
                     .items_center()
                     .justify_end()
                     .gap_3()
+                    .child(when(
+                        move || plan_dns.with(|dns| !dns.servers.is_empty()),
+                        || {
+                            text("真实 DNS 查询 · 回车也会执行")
+                                .text_xs()
+                                .text_color(warning_color)
+                        },
+                    ))
                     .child(when(running, || {
                         micro_label_zh(format!("最多 {DIAG_BUDGET_SECS} 秒"))
                     }))
@@ -267,7 +296,7 @@ impl Panel {
                         let cancel = Rc::clone(&cancel);
                         destructive_button("取消诊断", || true, move || cancel())
                     }))
-                    .child(default_button_dynamic(run_label, move || !running(), {
+                    .child(primary_button_dynamic(run_label, move || !running(), {
                         let run = Rc::clone(&run);
                         move || {
                             if configured.get() {
@@ -284,7 +313,9 @@ impl Panel {
                 State::Failed(failure) => {
                     failure_card(failure, nav, Rc::clone(&retry)).into_element()
                 }
-                State::Done(outcome) => done_card(outcome, nav, Rc::clone(&retry)),
+                State::Done(outcome) => {
+                    super::result_panel(done_card(outcome, nav, Rc::clone(&retry)), submitted)
+                }
             }))
             .child(dynamic(move || {
                 let list = outcomes.get();
@@ -364,7 +395,7 @@ impl Panel {
             .into_element()
     }
 
-    fn invalidate(self) {
+    pub(super) fn invalidate(self) {
         if !matches!(self.state.get_untracked(), State::Idle) {
             self.cancel_flag.get().store(true, Ordering::Relaxed);
             self.state.set(State::Idle);
@@ -483,6 +514,9 @@ impl Panel {
                                             && outcome.report.is_some() =>
                                     {
                                         let done = Rc::new(Outcome {
+                                            selected,
+                                            server_count: dns.servers.len(),
+                                            cache_disabled: dns.disable_cache,
                                             target,
                                             strategy,
                                             scope: scope.clone(),
@@ -938,6 +972,19 @@ fn dns_result_card(report: &ExplainReport, outcome: &Outcome) -> impl IntoElemen
         )
         .into_element(),
     );
+    if let Some(toasts) = use_context::<crate::ui::Toasts>() {
+        let mut snapshot = super::report::snapshot(report, None);
+        snapshot["dns"]["hosts_match"] = serde_json::json!(outcome.hosts_match);
+        snapshot["dns"]["query_strategy"] = serde_json::json!(outcome.strategy);
+        snapshot["dns"]["scope"] = serde_json::json!({
+            "kind": if outcome.selected.is_some() { "single" } else if outcome.server_count == 0 { "hosts_only" } else { "all" },
+            "draft_server":outcome.selected.map(|index| index + 1),
+            "draft_server_count":outcome.server_count,
+            "hosts_configured":outcome.has_hosts,
+            "cache_disabled":outcome.cache_disabled,
+        });
+        rows.push(super::report::actions(snapshot, toasts).into_element());
+    }
     view()
         .test_id("dns-diag-evidence")
         .flex_col()

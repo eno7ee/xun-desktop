@@ -50,7 +50,7 @@ def manifest_version():
 
 
 def expected_fixed_version(text):
-    parts = text.split('.')
+    parts = re.sub(r'-preview\.[1-9][0-9]*\Z', '', text).split('.')
     if not all(part.isdigit() for part in parts) or len(parts) > 4:
         raise CheckError(f'version {text!r} is not numeric')
     numbers = [int(part) for part in parts] + [0, 0, 0, 0]
@@ -182,7 +182,7 @@ def check(data, version, product_name, binary_name, ignore_build=False, *, file_
     if product_version != want:
         raise CheckError(f'product version {fmt(product_version)} != app version {fmt(want)}')
     for text in ('VS_VERSION_INFO', product_name, version, f'{binary_name}.exe'):
-        if text.encode('utf-16-le') not in blob:
+        if (text + '\0').encode('utf-16-le') not in blob:
             raise CheckError(f'VERSIONINFO lacks {text!r}')
     return (
         f"icon images {len(icons)}, icon groups {len(groups)}, "

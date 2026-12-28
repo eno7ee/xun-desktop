@@ -1,4 +1,4 @@
-# 同次双平台检查成功后才打包；只有 publish 可以写 Release。
+# 同次双平台检查成功后才打包；正式版和 Windows 预览版分别核验与发布。
 name: ci
 
 on:
@@ -49,6 +49,8 @@ jobs:
   linux:
     name: 快门（lint + test + wasm）
     runs-on: ubuntu-24.04
+    outputs:
+      windows_preview: ${{ steps.preflight.outputs.windows_preview }}
     timeout-minutes: 25
     env:
       # Linux 集成测试静态链接同一套 UI 依赖；不在每个测试程序中复制调试行表。
@@ -58,12 +60,16 @@ jobs:
         with:
           persist-credentials: false
       - name: 发布版本与构建范围预检
+        id: preflight
         env:
           RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           EMPTY: ${{ github.event_name == 'workflow_dispatch' && inputs.linux == 'none' && !inputs.windows && !inputs.macos }}
         run: |
           if [ "$EMPTY" = true ]; then echo '::error::至少选择一个构建平台'; exit 1; fi
           python3 -B scripts/release.py --tag "$RELEASE_TAG"
+          if [[ "$RELEASE_TAG" == v*-preview.* ]]; then
+            echo "windows_preview=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: 工作流检查
         run: |
           archive="$RUNNER_TEMP/actionlint.tar.gz"
@@ -173,7 +179,7 @@ jobs:
     name: linux ${{ matrix.arch }}（DEB + RPM + AppImage + tar.gz）
     needs: [linux, windows]
     if: >-
-      success() &&
+      success() && needs.linux.outputs.windows_preview != 'true' &&
       ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
        (github.event_name == 'workflow_dispatch' && inputs.linux != 'none'))
     strategy:
@@ -254,21 +260,19 @@ jobs:
     timeout-minutes: 45
     env:
       TEST_ARTIFACT: ${{ github.event_name == 'workflow_dispatch' && (inputs.windows_test || inputs.fast) }}
+      WINDOWS_PREVIEW: ${{ github.event_name == 'push' && needs.linux.outputs.windows_preview == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: 检查签名凭据
-        # 证书是条件配置：dispatch 没有 secret 时跳过签名但如实标注；tag
-        # 是发布动作，缺证书直接判红。有 secret 时必须签成功并验签，
-        # 不允许「配了证书却悄悄产出未签名 exe」。手动测试包跳过本步，
-        # 不读取凭据、不签名。
-        if: env.TEST_ARTIFACT != 'true'
+        # 正式版必须签名。手动测试包和 Windows 预览标签不读取签名凭据。
+        if: env.TEST_ARTIFACT != 'true' && env.WINDOWS_PREVIEW != 'true'
         id: win_sign
         shell: bash
         env:
-          CERT: ${{ env.TEST_ARTIFACT != 'true' && secrets.WINDOWS_CERT_PFX_B64 || '' }}
-          CERT_PASSWORD: ${{ env.TEST_ARTIFACT != 'true' && secrets.WINDOWS_CERT_PASSWORD || '' }}
+          CERT: ${{ env.TEST_ARTIFACT != 'true' && env.WINDOWS_PREVIEW != 'true' && secrets.WINDOWS_CERT_PFX_B64 || '' }}
+          CERT_PASSWORD: ${{ env.TEST_ARTIFACT != 'true' && env.WINDOWS_PREVIEW != 'true' && secrets.WINDOWS_CERT_PASSWORD || '' }}
         run: |
           present=false
           if [ -n "$CERT" ]; then present=true; fi
@@ -353,7 +357,11 @@ jobs:
         env:
           SIGNED: ${{ steps.win_sign.outputs.present }}
         run: |
-          if [ "$TEST_ARTIFACT" = "true" ]; then
+          if [ "$WINDOWS_PREVIEW" = "true" ]; then
+            printf '%s\n' \
+              "$GITHUB_REF_NAME · Windows x64 未签名预览版。Windows 可能显示「未知发布者」。" \
+              >> "bundle/XUN Desktop/README.txt"
+          elif [ "$TEST_ARTIFACT" = "true" ]; then
             printf '%s\n' \
               '本产物为手动构建的测试包，不用于发布，未做代码签名。' \
               >> "bundle/XUN Desktop/README.txt"
@@ -387,7 +395,7 @@ jobs:
     # nsh package 从生成的 workspace 冷构建，公证还要等待，保留余量。
     timeout-minutes: 60
     if: >-
-      success() &&
+      success() && needs.linux.outputs.windows_preview != 'true' &&
       ((github.event_name == 'workflow_dispatch' && inputs.macos) ||
        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     steps:
@@ -513,6 +521,28 @@ jobs:
           retention-days: 14
           # 同 windows：空产物大声失败。
           if-no-files-found: error
+
+  publish-preview:
+    environment: release
+    name: 校验并发布 Windows 未签名预览版
+    needs: [linux, windows, windows-bundle]
+    if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.linux.outputs.windows_preview == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xun-desktop-windows
+          path: artifacts
+      - name: 核对预览包与远端预发布草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py --tag "$GITHUB_REF_NAME" --publish-preview artifacts
 
   publish:
     environment: release

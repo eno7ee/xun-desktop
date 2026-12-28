@@ -54,8 +54,8 @@ def sha(path):
 
 
 def validate_version(version, tag):
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError(f"expected a numeric Linux release version, got {version!r}")
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-preview\.[1-9][0-9]*)?", version):
+        raise ValueError(f"invalid release version: {version!r}")
     if tag and tag != f"v{version}":
         raise ValueError(f"release tag {tag} does not match v{version}")
 
@@ -186,6 +186,7 @@ def stamp_tree(root, epoch):
 
 def make_deb(root, expected, version, work, out, glibc, arch, epoch):
     archive = out / f"xun-desktop-{version}-linux-{arch.name}.deb"
+    version = version.replace("-preview.", "~preview.")
     control = root / "DEBIAN"
     control.mkdir()
     (control / "control").write_text(f"""Package: xun-desktop
@@ -209,6 +210,8 @@ Description: XUN Desktop client with the XUN kernel
 
 
 def make_rpm(root, expected, version, work, out, arch, epoch):
+    archive = out / f"xun-desktop-{version}-linux-{arch.name}.rpm"
+    version = version.replace("-preview.", "~preview.")
     stamp_tree(root, epoch)
     top = work / "rpm"
     top.mkdir()
@@ -246,7 +249,6 @@ cp -a "$XRZ_ROOT/usr" "%{{buildroot}}/"
     run("rpmbuild", "-bb", "--target", arch.name, "--define", f"_topdir {top}", "--define", "_binary_payload w6.zstdio", spec,
         env={**os.environ, "XRZ_ROOT": str(root), "SOURCE_DATE_EPOCH": str(epoch)})
     name = f"xun-desktop-{version}-1.{arch.name}.rpm"
-    archive = out / f"xun-desktop-{version}-linux-{arch.name}.rpm"
     shutil.copyfile(top / "RPMS" / arch.name / name, archive)
     if output("rpm", "-qp", "--qf", "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm", archive) != name:
         raise ValueError("invalid RPM metadata")

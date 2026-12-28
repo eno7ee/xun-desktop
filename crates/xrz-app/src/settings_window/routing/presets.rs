@@ -1,12 +1,11 @@
 use super::navigator;
 use crate::data::DataStore;
 use crate::nav::{Nav, SettingsSection};
-use crate::ui::{
-    IconName, Toasts, Typography, compact_button, icon, micro_label_zh, radius_tile, warning_color,
-};
+use crate::ui::{IconName, Toasts, Typography, compact_button, icon, radius_tile, warning_color};
 use nsh_base::{theme, tooltip};
 use nsh_core::prelude::*;
 use std::rc::Rc;
+use xrz_model::routing::PresetState;
 use xrz_model::{GeoAssets, GeoFile, RULE_PRESETS, RulePreset};
 
 pub(super) fn preset_block(
@@ -22,11 +21,14 @@ pub(super) fn preset_block(
         .expect("SettingsDrafts")
         .kernel;
     let expanded = signal(false);
+    let specialized = signal(false);
+    let states = computed(move || browser.rules.with(xrz_model::RoutingPrefs::preset_states));
     dynamic(move || {
         let assets = geo.get();
         let mut missing: Vec<(String, Vec<String>)> = Vec::new();
         let mut unknown = false;
-        let mut buttons: Vec<AnyElement> = Vec::new();
+        let mut buttons = Vec::new();
+        let mut proxy = Vec::new();
         for preset in RULE_PRESETS {
             let gaps = preset_missing(preset, &assets);
             unknown |= preset_unknown(preset, &assets);
@@ -34,22 +36,24 @@ pub(super) fn preset_block(
             if blocked {
                 missing.push((preset.name.to_owned(), gaps));
             }
-            let toasts = toasts.clone();
-            buttons.push(
-                view()
-                    .accessibility_description(preset.summary)
-                    .tooltip(tooltip().child(text(preset.summary).text_xs()))
-                    .child(compact_button(
-                        preset.name,
-                        move || !blocked,
-                        move || {
-                            browser.preview(preset, &toasts);
-                        },
-                    ))
-                    .into_element(),
-            );
+            if preset
+                .rules
+                .iter()
+                .all(|item| item.action == xrz_model::RuleAction::Proxy)
+            {
+                proxy.push((preset, blocked));
+            } else {
+                buttons.push(preset_button(
+                    preset,
+                    blocked,
+                    states,
+                    browser,
+                    toasts.clone(),
+                ));
+            }
         }
 
+        let proxy_toasts = toasts.clone();
         let block = view()
             .test_id("routing-presets")
             .gap_3()
@@ -57,33 +61,56 @@ pub(super) fn preset_block(
             .pb_4()
             .child(crate::ui::hairline())
             .child(
-                view()
-                    .gap_1()
-                    .child(
-                        text("快速添加预设")
-                            .ui_section()
-                            .text_color(|| theme().foreground),
-                    )
-                    .child(crate::ui::meta_text("先预览位置与冲突 · 自动跳过重复项")),
+                text("快速添加预设")
+                    .ui_section()
+                    .text_color(|| theme().foreground),
             )
             .child(
                 view()
                     .flex_row()
                     .flex_wrap()
                     .gap_2()
-                    .justify_between()
-                    .children(buttons),
+                    .children(buttons)
+                    .child(
+                        compact_button(
+                            "专项代理",
+                            || true,
+                            move || specialized.update(|open| *open = !*open),
+                        )
+                        .expanded(move || Some(specialized.get()))
+                        .child(dynamic(move || {
+                            icon(
+                                if specialized.get() {
+                                    IconName::ChevronUp
+                                } else {
+                                    IconName::ChevronDown
+                                },
+                                14.0,
+                                theme().muted_foreground,
+                            )
+                        })),
+                    ),
             )
-            .child(micro_label_zh(
-                "屏蔽广告会拒绝匹配的连接，可能影响部分应用。",
-            ));
+            .child(when(specialized, move || {
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .flex_wrap()
+                    .children(proxy.iter().map(|&(preset, blocked)| {
+                        preset_button(preset, blocked, states, browser, proxy_toasts.clone())
+                    }))
+            }));
         if missing.is_empty() && !unknown {
             return block.into_element();
         }
         let status = if unknown && !missing.is_empty() {
             format!("{} 个预设缺少分类，其他分类尚未全部核验。", missing.len())
         } else if missing.is_empty() {
-            "无法读取 geo 分类，保存时将由内核校验。".to_owned()
+            format!(
+                "域名库：{} · IP 库：{}",
+                assets.status(GeoFile::GeoSite),
+                assets.status(GeoFile::GeoIp)
+            )
         } else {
             format!("缺少 geo 分类，{} 个预设暂不可用。", missing.len())
         };
@@ -103,6 +130,7 @@ pub(super) fn preset_block(
                             .mx_0()
                             .px_0()
                             .test_id("routing-geo-toggle")
+                            .expanded(move || Some(expanded.get()))
                             .on_press(move || expanded.set(!expanded.get_untracked()))
                             .child(text(status).text_sm().flex_1().min_w_0().text_color(
                                 move || {
@@ -159,11 +187,6 @@ pub(super) fn preset_block(
                                     })
                                     .collect::<Vec<_>>(),
                             )
-                            .when(unknown && blocked, |v| {
-                                v.child(crate::ui::meta_text(
-                                    "无法读取的分类将在保存时由内核校验。",
-                                ))
-                            })
                             .child(
                                 view()
                                     .flex_row()
@@ -186,6 +209,49 @@ pub(super) fn preset_block(
     })
 }
 
+fn preset_button(
+    preset: &'static RulePreset,
+    blocked: bool,
+    states: Memo<std::collections::HashMap<&'static str, PresetState>>,
+    browser: navigator::Browser,
+    toasts: Toasts,
+) -> impl IntoElement {
+    let state = move || states.with(|map| map[preset.id]);
+    let status = move || match state() {
+        PresetState::Absent => "",
+        PresetState::Complete => "已添加",
+        PresetState::Partial => "部分添加",
+        PresetState::Conflict => "冲突",
+    };
+    view()
+        .tooltip(tooltip().child(text(preset.summary).text_xs()))
+        .child(
+            compact_button(
+                preset.name,
+                move || !blocked,
+                move || browser.preview(preset, &toasts),
+            )
+            .accessibility_label(preset.name)
+            .accessibility_description(move || format!("{} {}", status(), preset.summary))
+            .child(when(
+                move || state() == PresetState::Complete,
+                || crate::ui::icon_dynamic(IconName::Check, 14.0, crate::ui::success_color),
+            ))
+            .child(when(
+                move || matches!(state(), PresetState::Conflict | PresetState::Partial),
+                move || {
+                    text(status).text_xs().text_color(move || {
+                        if state() == PresetState::Conflict {
+                            warning_color()
+                        } else {
+                            theme().muted_foreground
+                        }
+                    })
+                },
+            )),
+        )
+}
+
 pub(super) fn preset_missing(preset: &RulePreset, geo: &GeoAssets) -> Vec<String> {
     preset
         .rules
@@ -196,6 +262,27 @@ pub(super) fn preset_missing(preset: &RulePreset, geo: &GeoAssets) -> Vec<String
         .collect()
 }
 
+pub(super) fn preset_evidence(preset: &RulePreset, geo: &GeoAssets) -> String {
+    let needs = preset
+        .rules
+        .iter()
+        .filter_map(|r| geo_tag(r.pattern))
+        .map(|(file, tag)| {
+            let state = match geo.contains(file, tag) {
+                Some(true) => "可用",
+                Some(false) => "缺少分类",
+                None => geo.status(file),
+            };
+            format!("{}:{tag} {state}", file_prefix(file))
+        })
+        .collect::<Vec<_>>();
+    if needs.is_empty() {
+        "无需 Geo 资源".to_owned()
+    } else {
+        needs.join(" · ")
+    }
+}
+
 fn preset_unknown(preset: &RulePreset, geo: &GeoAssets) -> bool {
     preset
         .rules
@@ -204,7 +291,7 @@ fn preset_unknown(preset: &RulePreset, geo: &GeoAssets) -> bool {
         .any(|(file, tag)| geo.contains(file, tag).is_none())
 }
 
-fn geo_tag(pattern: &str) -> Option<(GeoFile, &str)> {
+pub(super) fn geo_tag(pattern: &str) -> Option<(GeoFile, &str)> {
     if let Some(tag) = pattern.strip_prefix("geosite:") {
         return Some((GeoFile::GeoSite, tag));
     }

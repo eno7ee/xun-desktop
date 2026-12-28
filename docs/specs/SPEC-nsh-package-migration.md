@@ -76,7 +76,7 @@
 
 - 预览 job 在 Linux 与 Windows runner 上产出预期目录与归档，结构检查通过。
 - [Windows 发布资源](../verification.md#windows-与-macos)的图标组须覆盖全部图标，VERSIONINFO 的产品名、版本与可执行体名与 `nsh.json` 一致；签名后再核对归档。
-- 预览包内不含 `xun`；正式包内核只由发布流程显式放入：Linux、Windows 为 `bin/`，macOS 为 `.app/Contents/Helpers/xun`。
+- 独立 NSH 预览工作流的包内不含 `xun`。发布流程显式注入内核：Linux、Windows 为 `bin/`，macOS 为 `.app/Contents/Helpers/xun`。Windows 预发布标签也使用完整 ZIP 与内核；数字文件版本为 `X.Y.Z.build`，产品版本字符串保留 `-preview.N`。
 - macOS 发布运行另行授权，按[专项验收](SPEC-macos-app-bundle.md#验收)核对签名与公证装订。
 - 未在对应平台真机验收前，不声称产物可用或迁移完成。
 

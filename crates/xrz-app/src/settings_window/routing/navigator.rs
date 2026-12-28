@@ -41,7 +41,10 @@ enum Filter {
 
 #[derive(Clone, Copy)]
 pub(super) struct Browser {
-    rules: Signal<RoutingPrefs>,
+    explain: super::explain::Panel,
+    pub(super) rules: Signal<RoutingPrefs>,
+    pub(super) narrow: Signal<bool>,
+    geo: Memo<Rc<GeoAssets>>,
     jump: Jump,
     selected: Signal<Option<String>>,
     pending_focus: Signal<Option<String>>,
@@ -56,13 +59,77 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    pub(super) fn row_warning(self, index: usize) -> String {
+        use xrz_model::RuleQualityCode;
+        self.rules.with(|prefs| {
+            let Some(rule) = prefs.rules.get(index) else {
+                return String::new();
+            };
+            let mut warnings = Vec::new();
+            for issue in self
+                .issues
+                .get()
+                .iter()
+                .filter(|issue| issue.index == index)
+            {
+                let label = match issue.code {
+                    RuleQualityCode::Duplicate => {
+                        if let Some(i) = issue.shadowed_by {
+                            let previous = &prefs.rules[i];
+                            let conflict = previous.action != rule.action
+                                || previous.fixed_node_id != rule.fixed_node_id;
+                            warnings.push(format!(
+                                "{} #{} 遮蔽",
+                                if conflict {
+                                    "出口冲突 · 被"
+                                } else {
+                                    "被"
+                                },
+                                i + 1
+                            ));
+                        }
+                        continue;
+                    }
+                    RuleQualityCode::UnknownInbound => "未知入站",
+                    RuleQualityCode::DomainStrategy => "检查解析策略",
+                    RuleQualityCode::EmptyMatcher | RuleQualityCode::InvalidPattern => "条件无效",
+                };
+                if !warnings.iter().any(|s| s == label) {
+                    warnings.push(label.to_owned());
+                }
+            }
+            let conditions = rule.resolved_conditions();
+            let geo = self.geo.get();
+            for pattern in conditions.domains.iter().chain(&conditions.ips) {
+                if let Some((file, tag)) = super::presets::geo_tag(pattern) {
+                    match geo.contains(file, tag) {
+                        Some(true) => continue,
+                        Some(false) => warnings.push(format!("缺少 {pattern}")),
+                        None => {
+                            warnings.push(format!("{} · {}", file.file_name(), geo.status(file)))
+                        }
+                    }
+                    break;
+                }
+            }
+            warnings.join(" · ")
+        })
+    }
+
+    pub(super) fn trial(self, rule: &RoutingRule) {
+        self.explain.prefill(rule);
+        self.jump.tab.set(Tab::Explain);
+    }
+
     pub(super) fn new(
-        rules: Signal<RoutingPrefs>,
+        draft: super::RoutingDraft,
         data: DataStore,
         nav: Nav,
         jump: Jump,
         list: ElementRef,
+        geo: Memo<Rc<GeoAssets>>,
     ) -> Self {
+        let rules = draft.rules;
         let query = signal(String::new());
         let filter = signal(Filter::All);
         let issues = computed(move || rules.with(|prefs| Rc::new(prefs.quality_issues())));
@@ -117,6 +184,9 @@ impl Browser {
             })
         });
         let browser = Self {
+            narrow: signal(false),
+            geo,
+            explain: draft.explain,
             rules,
             jump,
             query,
@@ -370,6 +440,50 @@ impl Browser {
                     ))
                     .text_sm(),
                 );
+                body = body
+                    .child(
+                        text(format!("默认出口：{}", original.default_outbound.label())).text_xs(),
+                    )
+                    .child(
+                        text(move || super::presets::preset_evidence(preset, &geo.get())).text_xs(),
+                    );
+                if original.domain_strategy == xrz_model::DomainStrategy::AsIs
+                    && preset
+                        .rules
+                        .iter()
+                        .any(|r| r.kind == xrz_model::RuleKind::Ip)
+                {
+                    body = body.child(
+                        text("当前仅匹配 IP 字面量")
+                            .text_xs()
+                            .text_color(warning_color),
+                    );
+                }
+                if preset.rules.iter().all(|r| {
+                    matches!(
+                        (r.action, original.default_outbound),
+                        (
+                            xrz_model::RuleAction::Proxy,
+                            xrz_model::DefaultOutbound::Proxy
+                        ) | (
+                            xrz_model::RuleAction::Direct,
+                            xrz_model::DefaultOutbound::Direct
+                        )
+                    )
+                }) {
+                    body = body.child(text("动作与默认出口相同").text_xs());
+                }
+                if preset
+                    .rules
+                    .iter()
+                    .any(|r| r.action == xrz_model::RuleAction::Block)
+                {
+                    body = body.child(
+                        text("拦截匹配连接，部分应用可能受影响")
+                            .text_xs()
+                            .text_color(warning_color),
+                    );
+                }
                 for index in result.added {
                     let rule = &draft.rules[index];
                     body = body.child(
@@ -423,7 +537,7 @@ impl Browser {
                         || true,
                         move || self.preview_open.set(false),
                     ))
-                    .child(default_button(
+                    .child(crate::ui::primary_button(
                         "加入草稿",
                         move || added > 0 && preset_missing(preset, &geo.get()).is_empty(),
                         move || {

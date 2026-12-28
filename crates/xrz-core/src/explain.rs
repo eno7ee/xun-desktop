@@ -117,7 +117,45 @@ pub fn explain_route_cancellable(
     protocol: Option<&str>,
     cancel: Option<&AtomicBool>,
 ) -> ExplainOutcome {
-    let command = build_command(kernel, config_path, request, protocol);
+    replay_with_inputs(
+        kernel,
+        config_path,
+        request,
+        timeout,
+        ReplayInputs {
+            protocol,
+            ..Default::default()
+        },
+        cancel,
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ReplayInputs<'a> {
+    pub protocol: Option<&'a str>,
+    pub inbound: Option<&'a str>,
+    pub source_port: Option<u16>,
+    pub sniff_domain: Option<&'a str>,
+}
+
+pub fn replay_with_inputs(
+    kernel: &Path,
+    config_path: &Path,
+    request: ExplainRequest<'_>,
+    timeout: Duration,
+    inputs: ReplayInputs<'_>,
+    cancel: Option<&AtomicBool>,
+) -> ExplainOutcome {
+    let mut command = build_command(kernel, config_path, request, inputs.protocol);
+    if let Some(tag) = inputs.inbound {
+        command.arg("--inbound").arg(tag);
+    }
+    if let Some(port) = inputs.source_port {
+        command.arg("--source").arg(format!("127.0.0.1:{port}"));
+    }
+    if let Some(domain) = inputs.sniff_domain {
+        command.arg("--sniff-domain").arg(domain);
+    }
 
     let captured = match capture::run_cancellable(command, timeout, cancel) {
         Ok(captured) => captured,

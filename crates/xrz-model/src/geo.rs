@@ -20,8 +20,17 @@ impl GeoFile {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GeoAssets {
-    geosite: Option<BTreeSet<String>>,
-    geoip: Option<BTreeSet<String>>,
+    geosite: Sections,
+    geoip: Sections,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Sections {
+    #[default]
+    Unchecked,
+    Missing,
+    Unreadable,
+    Known(BTreeSet<String>),
 }
 
 impl GeoAssets {
@@ -32,26 +41,44 @@ impl GeoAssets {
         }
     }
 
-    pub fn contains(&self, file: GeoFile, name: &str) -> Option<bool> {
-        let set = match file {
+    fn sections(&self, file: GeoFile) -> &Sections {
+        match file {
             GeoFile::GeoSite => &self.geosite,
             GeoFile::GeoIp => &self.geoip,
-        };
-        set.as_ref()
-            .map(|set| set.contains(name) || set.contains(&name.to_ascii_uppercase()))
+        }
+    }
+
+    pub fn status(&self, file: GeoFile) -> &'static str {
+        match self.sections(file) {
+            Sections::Unchecked => "尚未核验",
+            Sections::Missing => "缺少资源",
+            Sections::Unreadable => "读取失败",
+            Sections::Known(_) => "已读取",
+        }
+    }
+
+    pub fn contains(&self, file: GeoFile, name: &str) -> Option<bool> {
+        match self.sections(file) {
+            Sections::Known(set) => {
+                Some(set.contains(name) || set.contains(&name.to_ascii_uppercase()))
+            }
+            _ => None,
+        }
     }
 
     pub fn readable(&self, file: GeoFile) -> bool {
-        match file {
-            GeoFile::GeoSite => self.geosite.is_some(),
-            GeoFile::GeoIp => self.geoip.is_some(),
-        }
+        matches!(self.sections(file), Sections::Known(_))
     }
 }
 
-fn read_file(path: std::path::PathBuf) -> Option<BTreeSet<String>> {
-    let bytes = std::fs::read(path).ok()?;
-    read_sections(&bytes)
+fn read_file(path: std::path::PathBuf) -> Sections {
+    match std::fs::read(path) {
+        Ok(bytes) => read_sections(&bytes)
+            .filter(|set| !set.is_empty())
+            .map_or(Sections::Unreadable, Sections::Known),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Sections::Missing,
+        Err(_) => Sections::Unreadable,
+    }
 }
 
 fn read_sections(bytes: &[u8]) -> Option<BTreeSet<String>> {
@@ -283,6 +310,8 @@ mod tests {
         assert_eq!(assets.contains(GeoFile::GeoSite, "cn"), None);
         assert_eq!(assets.contains(GeoFile::GeoIp, "cn"), None);
         assert!(!assets.readable(GeoFile::GeoSite));
+        assert_eq!(assets.status(GeoFile::GeoSite), "缺少资源");
+        assert_eq!(GeoAssets::default().status(GeoFile::GeoSite), "尚未核验");
     }
 
     #[test]

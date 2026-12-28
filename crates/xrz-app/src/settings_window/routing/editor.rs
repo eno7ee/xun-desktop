@@ -4,13 +4,13 @@ use super::{
 };
 use crate::data::DataStore;
 use crate::ui::{
-    Typography, compact_button, destructive_color, detail_button, micro_label_zh, mono_family,
+    Typography, compact_button, destructive_color, detail_button, micro_label_zh,
     primary_button_dynamic, radio_chip, warning_color,
 };
 use nsh_base::{radio_group, theme};
 use nsh_core::prelude::*;
 use std::rc::Rc;
-use xrz_model::routing::parse_domain_list;
+use xrz_model::routing::{DomainMatch, parse_domain_list};
 use xrz_model::{
     RoutingMode, RoutingPrefs, RuleAction, RuleConditions, RuleKind, RuleNetwork, RuleProtocol,
 };
@@ -69,7 +69,11 @@ fn merge_primary_conditions(
     conditions
 }
 
-pub(super) fn rule_dialog_state(rules: Signal<RoutingPrefs>, data: DataStore) -> RuleDialogState {
+pub(super) fn rule_dialog_state(
+    rules: Signal<RoutingPrefs>,
+    data: DataStore,
+    jump: super::navigator::Jump,
+) -> RuleDialogState {
     let rule_open = signal(false);
     let rule_editing = signal(None::<String>);
     let rule_copying = signal(false);
@@ -94,6 +98,8 @@ pub(super) fn rule_dialog_state(rules: Signal<RoutingPrefs>, data: DataStore) ->
         editing: rule_editing,
         copying: rule_copying,
         kind: rule_kind,
+        matcher: signal(DomainMatch::Suffix),
+        extra_matcher: signal(DomainMatch::Suffix),
         pattern: rule_pattern,
         action: rule_action,
         error: rule_error,
@@ -167,6 +173,12 @@ pub(super) fn rule_dialog_state(rules: Signal<RoutingPrefs>, data: DataStore) ->
                 Some(node_id),
             ),
         };
+        dialog.matcher.set(if editing.is_some() || copying {
+            DomainMatch::Raw
+        } else {
+            DomainMatch::Suffix
+        });
+        dialog.extra_matcher.set(dialog.matcher.get_untracked());
         rule_editing.set(editing);
         rule_copying.set(copying);
         rule_kind.set(kind);
@@ -191,7 +203,7 @@ pub(super) fn rule_dialog_state(rules: Signal<RoutingPrefs>, data: DataStore) ->
 
     let submit_rule = Rc::new(move || {
         let kind = rule_kind.get();
-        let pattern = rule_pattern.get();
+        let pattern = dialog.expression();
         let action = rule_action.get();
         let editing = rule_editing.get();
         let conditions = dialog.conditions();
@@ -216,7 +228,7 @@ pub(super) fn rule_dialog_state(rules: Signal<RoutingPrefs>, data: DataStore) ->
                 match draft.replace_rule_with_conditions(&id, kind, pattern, conditions, action) {
                     Ok(()) => {
                         set_rule_fixed_node(&mut draft, &id, fixed_node);
-                        Ok(())
+                        Ok(id)
                     }
                     Err(reason) => Err(reason),
                 }
@@ -228,20 +240,21 @@ pub(super) fn rule_dialog_state(rules: Signal<RoutingPrefs>, data: DataStore) ->
                 ) {
                     Ok(id) => {
                         set_rule_fixed_node(&mut draft, &id, fixed_node);
-                        Ok(())
+                        Ok(id)
                     }
                     Err(reason) => Err(reason),
                 }
             }
         };
         match result {
-            Ok(()) => {
+            Ok(id) => {
                 if sniffing_consent && uses_protocol {
                     draft.sniffing = true;
                 }
                 rules.set(draft);
                 rule_error.set(None);
                 rule_open.set(false);
+                jump.locate(id);
             }
             Err(reason) => rule_error.set(Some(reason)),
         }
@@ -266,6 +279,8 @@ pub(super) struct RuleDialog {
     editing: Signal<Option<String>>,
     copying: Signal<bool>,
     kind: Signal<RuleKind>,
+    matcher: Signal<DomainMatch>,
+    extra_matcher: Signal<DomainMatch>,
     pattern: Signal<String>,
     action: Signal<RuleAction>,
     error: Signal<Option<String>>,
@@ -285,6 +300,15 @@ pub(super) struct RuleDialog {
 }
 
 impl RuleDialog {
+    fn expression(self) -> String {
+        let pattern = self.pattern.get();
+        if self.kind.get() == RuleKind::Domain {
+            self.matcher.get().expression(&pattern)
+        } else {
+            pattern
+        }
+    }
+
     fn conditions(self) -> RuleConditions {
         let loaded = self.loaded_conditions.get();
         let initial = self.initial_text.get();
@@ -298,7 +322,11 @@ impl RuleDialog {
             })
         };
         RuleConditions {
-            domains: values(self.domains, initial.domains, loaded.domains),
+            domains: if self.extra_matcher.get() != DomainMatch::Raw {
+                parse_domain_list(&self.extra_matcher.get().expression(&self.domains.get()))
+            } else {
+                values(self.domains, initial.domains, loaded.domains)
+            },
             ips: values(self.ips, initial.ips, loaded.ips),
             ports: values(self.ports, initial.ports, loaded.ports),
             source_ports: values(self.source_ports, initial.source_ports, loaded.source_ports),
@@ -309,10 +337,112 @@ impl RuleDialog {
     }
 }
 
+fn domain_picker(dialog: RuleDialog, primary: bool) -> impl IntoElement {
+    let (matcher, input) = if primary {
+        (dialog.matcher, dialog.pattern)
+    } else {
+        (dialog.extra_matcher, dialog.domains)
+    };
+    nsh_base::select()
+        .items(|| {
+            DomainMatch::ALL
+                .map(|m| nsh_base::SelectItem::new(m.label(), m.label()))
+                .to_vec()
+        })
+        .value(move || nsh_base::SelectValue::from(matcher.get().label()))
+        .on_change(move |choice: &Option<SharedString>| {
+            if let Some(mode) = DomainMatch::ALL
+                .into_iter()
+                .find(|m| choice.as_deref() == Some(m.label()))
+            {
+                match matcher.get().switch_input(mode, &input.get()) {
+                    Ok(next) => input.set(next),
+                    Err(message) => {
+                        dialog.error.set(Some(message.into()));
+                        return;
+                    }
+                }
+                matcher.set(mode);
+                dialog.error.set(None);
+            }
+        })
+        .accessibility_label("域名匹配方式")
+        .cover(false)
+        .offset(px(4.0))
+        .trigger(
+            view()
+                .test_id(if primary {
+                    "rule-domain-mode"
+                } else {
+                    "rule-extra-domain-mode"
+                })
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .min_w(px(144.0))
+                .px_2()
+                .h_8()
+                .rounded(move || px(crate::ui::radius_tile()))
+                .focus_visible(crate::ui::keyboard_focus)
+                .hover(|s| s.bg(|| theme().accent))
+                .child(
+                    text(move || matcher.get().label())
+                        .ui_label()
+                        .text_color(|| theme().foreground),
+                )
+                .child(crate::ui::icon_dynamic(
+                    crate::ui::IconName::ChevronDown,
+                    14.0,
+                    || theme().muted_foreground,
+                )),
+        )
+}
+
+fn match_example(dialog: RuleDialog) -> String {
+    if dialog.kind.get() != RuleKind::Domain {
+        return dialog.kind.get().example().into();
+    }
+    let expression = dialog.expression();
+    let values = parse_domain_list(&expression);
+    let pattern = match values.as_slice() {
+        [] => {
+            return match dialog.matcher.get() {
+                DomainMatch::Suffix => "example.com · *.example.com",
+                DomainMatch::Exact => "仅 example.com",
+                DomainMatch::Keyword => "包含关键词",
+                DomainMatch::Regex => "多条正则用分号分隔",
+                DomainMatch::Category => "geosite:cn",
+                DomainMatch::Raw => "无前缀 → 包含关键词",
+            }
+            .to_owned();
+        }
+        [value] => value,
+        many => return format!("{} 个表达式 · 任一匹配", many.len()),
+    };
+    if let Some(name) = pattern.strip_prefix("domain:") {
+        format!("{name} · *.{name}")
+    } else if let Some(name) = pattern.strip_prefix("full:") {
+        format!("仅 {name}")
+    } else if let Some(tag) = pattern.strip_prefix("geosite:") {
+        format!("域名分类 · {tag}")
+    } else if pattern.starts_with("regexp:") {
+        "正则表达式 · 多条用分号分隔".into()
+    } else {
+        format!(
+            "包含 {}",
+            pattern.strip_prefix("keyword:").unwrap_or(pattern)
+        )
+    }
+}
+
 fn condition_preview(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> impl IntoElement {
     dynamic(move || {
         let merged =
-            merge_primary_conditions(dialog.kind.get(), &dialog.pattern.get(), conditions.get());
+            merge_primary_conditions(dialog.kind.get(), &dialog.expression(), conditions.get());
+        let warning = dialog
+            .rules
+            .with(|p| p.domain_strategy.combination_warning(&merged));
         let mut row = view()
             .test_id("rule-condition-preview")
             .flex_row()
@@ -331,7 +461,17 @@ fn condition_preview(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> im
             ("入站", merged.inbound_tags),
         ] {
             if !values.is_empty() {
-                parts.push((label, format!("{} 项", values.len())));
+                let joined = values.join(" 或 ");
+                let summary = if joined.chars().count() > 32 {
+                    format!(
+                        "{}…（{} 项）",
+                        joined.chars().take(22).collect::<String>(),
+                        values.len()
+                    )
+                } else {
+                    joined
+                };
+                parts.push((label, summary));
             }
         }
         if !merged.network.is_any() {
@@ -350,12 +490,13 @@ fn condition_preview(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> im
             RuleAction::Proxy if dialog.fixed_node.with(Option::is_some) => "固定代理",
             action => action.label(),
         };
-        row.child(crate::ui::icon_dynamic(
-            crate::ui::IconName::ChevronRight,
-            14.0,
-            || theme().muted_foreground,
-        ))
-        .child(crate::ui::metadata_chip("动作", action))
+        row = row
+            .child(super::route_arrow())
+            .child(crate::ui::metadata_chip("动作", action));
+        if let Some(warning) = warning {
+            row = row.child(text(warning).ui_hint().text_color(warning_color));
+        }
+        row
     })
 }
 
@@ -451,16 +592,10 @@ fn sniffing_guide(dialog: RuleDialog) -> impl IntoElement {
         .child(when(
             move || !rules.with(|prefs| prefs.sniffing) && sniffing_consent.get(),
             move || {
-                text(move || {
-                    if editing.get().is_some() {
-                        "保存规则时，嗅探设置仅写入草稿。"
-                    } else {
-                        "添加规则时，嗅探设置仅写入草稿。"
-                    }
-                })
-                .test_id("rule-sniffing-consent")
-                .text_xs()
-                .text_color(|| theme().muted_foreground)
+                text("嗅探开启 · 仅写入草稿")
+                    .test_id("rule-sniffing-consent")
+                    .text_xs()
+                    .text_color(|| theme().muted_foreground)
             },
         ))
         .child(
@@ -473,9 +608,9 @@ fn sniffing_guide(dialog: RuleDialog) -> impl IntoElement {
             move || {
                 text(move || {
                     if rules.with(|prefs| prefs.mode == RoutingMode::Rules) {
-                        "保存分流设置后，内核下次启动时生效。"
+                        "保存后 · 内核下次启动生效"
                     } else {
-                        "保存分流设置并切回规则档后生效。"
+                        "保存后 · 切回规则档生效"
                     }
                 })
                 .text_xs()
@@ -515,7 +650,11 @@ fn sniffing_guide(dialog: RuleDialog) -> impl IntoElement {
         ))
 }
 
-fn advanced_fields(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> impl IntoElement {
+fn advanced_fields(
+    dialog: RuleDialog,
+    conditions: Memo<RuleConditions>,
+    header: ElementRef,
+) -> impl IntoElement {
     let RuleDialog {
         domains,
         ips,
@@ -528,80 +667,165 @@ fn advanced_fields(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> impl
         ..
     } = dialog;
     let format_help = signal(false);
+    let current = conditions.get_untracked();
+    let show_domains = signal(!current.domains.is_empty());
+    let show_ips = signal(!current.ips.is_empty());
+    let show_ports = signal(!current.ports.is_empty());
+    let show_source = signal(!current.source_ports.is_empty());
+    let show_inbound = signal(!current.inbound_tags.is_empty());
+    let show_protocol = signal(!current.network.is_any() || current.protocol.is_some());
+    let available = move |kind, field: Signal<String>| {
+        dialog.kind.get() != kind || !field.with(String::is_empty)
+    };
+    let toggle = move |label: &'static str, shown: Signal<bool>| {
+        compact_button(
+            label,
+            || true,
+            move || {
+                shown.update(|v| *v = !*v);
+                if shown.get_untracked() {
+                    header.reveal(
+                        nsh_core::RevealOptions::default()
+                            .vertical(nsh_core::ScrollAlignment::Start)
+                            .animated(false),
+                    );
+                }
+            },
+        )
+        .expanded(move || Some(shown.get()))
+        .child(dynamic(move || {
+            crate::ui::icon(
+                if shown.get() {
+                    crate::ui::IconName::ChevronUp
+                } else {
+                    crate::ui::IconName::Plus
+                },
+                14.0,
+                theme().muted_foreground,
+            )
+        }))
+    };
     view()
         .test_id("rule-advanced")
         .flex_col()
         .gap_2()
-        .child(micro_label_zh("条件之间「且」 · 同一字段内「或」"))
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .flex_wrap()
                 .gap_2()
-                .child(text("目标").ui_label().text_color(|| theme().foreground))
-                .child(micro_label_zh("含上方同类目标，匹配任一值"))
+                .child(when(move || available(RuleKind::Domain, domains), move || toggle("目标域名",show_domains)))
+                .child(when(move || available(RuleKind::Ip, ips), move || toggle("目标 IP",show_ips)))
+                .child(when(move || available(RuleKind::Port, ports), move || toggle("目标端口",show_ports)))
+                .child(toggle("来源端口",show_source))
+                .child(toggle("入站标签",show_inbound))
+                .child(toggle("连接协议",show_protocol))
                 .child(detail_button(format_help, "格式说明", "收起格式说明")),
         )
         .child(when(
             move || format_help.get(),
             || {
-                micro_label_zh(
-                    "多值用逗号或分号分隔。regexp: 正则和 keyword: 关键词中的逗号会保留。",
+                view().gap_1()
+                    .child(micro_label_zh("条件之间「且」 · 同一字段内「或」"))
+                    .child(micro_label_zh("同类目标可在主输入中批量填写。多值用逗号或分号分隔，正则和关键词中的逗号会保留。"))
+            },
+        ))
+        .child(when(
+            move || show_domains.get() && available(RuleKind::Domain, domains),
+            move || {
+                view()
+                    .gap_1()
+                    .child(domain_picker(dialog, false))
+                    .child(condition_field(
+                        "目标域名",
+                        "rule-domains",
+                        "full:api.example.com;geosite:cn",
+                        domains,
+                        move || conditions.with(|c| c.domains.clone()),
+                        error,
+                    ))
+            },
+        ))
+        .child(when(
+            move || show_ips.get() && available(RuleKind::Ip, ips),
+            move || {
+                condition_field(
+                    "目标 IP",
+                    "rule-ips",
+                    "192.0.2.0/24;2001:db8::/32",
+                    ips,
+                    move || conditions.with(|c| c.ips.clone()),
+                    error,
                 )
             },
         ))
-        .child(condition_field(
-            "目标域名",
-            "rule-domains",
-            "full:api.example.com;geosite:cn",
-            domains,
-            move || conditions.with(|c| c.domains.clone()),
-            error,
+        .child(when(
+            move || show_ports.get() && available(RuleKind::Port, ports),
+            move || {
+                condition_field(
+                    "目标端口",
+                    "rule-ports",
+                    "80,443,1000-2000",
+                    ports,
+                    move || conditions.with(|c| c.ports.clone()),
+                    error,
+                )
+            },
         ))
-        .child(condition_field(
-            "目标 IP",
-            "rule-ips",
-            "192.0.2.0/24;2001:db8::/32",
-            ips,
-            move || conditions.with(|c| c.ips.clone()),
-            error,
-        ))
-        .child(condition_field(
-            "目标端口",
-            "rule-ports",
-            "80,443,1000-2000",
-            ports,
-            move || conditions.with(|c| c.ports.clone()),
-            error,
-        ))
-        .child(
-            text("来源与入站")
-                .ui_label()
-                .text_color(|| theme().foreground),
-        )
-        .child(condition_field(
+        .child(when(show_source, move || condition_field(
             "来源端口",
             "rule-source-ports",
             "1000-2000",
             source_ports,
             move || conditions.with(|c| c.source_ports.clone()),
             error,
-        ))
+        )))
+        .child(when(show_inbound, move || view().gap_1().child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .child(micro_label_zh("入站标签"))
+                .children(
+                    [
+                        ("SOCKS", xrz_model::SOCKS_INBOUND_TAG),
+                        ("HTTP", xrz_model::HTTP_INBOUND_TAG),
+                    ]
+                    .map(|(label, tag)| {
+                        crate::ui::toggle_chip(
+                            label,
+                            || true,
+                            move || {
+                                conditions.with(|c| {
+                                    c.inbound_tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
+                                })
+                            },
+                            move || {
+                                let mut tags = conditions.get().inbound_tags;
+                                if tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                                    tags.retain(|t| !t.eq_ignore_ascii_case(tag));
+                                } else {
+                                    tags.push(tag.to_owned());
+                                }
+                                inbound_tags.set(tags.join("; "));
+                                error.set(None);
+                            },
+                        )
+                    }),
+                )
+                .child(micro_label_zh("未选时不限")),
+        )
         .child(condition_field(
-            "入站标签",
+            "自定义入站标签",
             "rule-inbound-tags",
             "socks-in;http-in",
             inbound_tags,
             move || conditions.with(|c| c.inbound_tags.clone()),
             error,
-        ))
-        .child(
-            text("连接协议")
-                .ui_label()
-                .text_color(|| theme().foreground),
-        )
-        .child(
+        ))))
+        .child(when(show_protocol, move || view().gap_2().child(
             view()
                 .flex_col()
                 .gap_1()
@@ -675,7 +899,7 @@ fn advanced_fields(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> impl
                     move || protocol.get().is_some(),
                     move || sniffing_guide(dialog),
                 )),
-        )
+        )))
 }
 
 pub(super) fn rule_dialog(
@@ -713,22 +937,36 @@ pub(super) fn rule_dialog(
         if editing.get().is_some() {
             "更新草稿"
         } else {
-            "添加"
+            "加入草稿"
         }
     };
     let close = move || open.set(false);
     let confirm = submit;
     super::super::shared::form_dialog(open, title, 460.0, move || {
         let conditions = computed(move || dialog.conditions());
+        let primary_input = element_ref();
+        after_answer(move || primary_input.focus());
         let advanced_header = element_ref();
+        let error_anchor = element_ref();
+        effect(move || {
+            if error.with(Option::is_some) {
+                error_anchor.reveal(
+                    nsh_core::RevealOptions::default()
+                        .vertical(nsh_core::ScrollAlignment::End)
+                        .animated(false),
+                );
+            }
+        });
         let body = view()
             .w_full()
+            .min_h(px(288.0))
             .flex_col()
             .gap_3()
             .child(
                 view()
-                    .flex_col()
-                    .gap_1()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
                     .child(micro_label_zh("匹配目标"))
                     .child(
                         radio_group()
@@ -755,21 +993,43 @@ pub(super) fn rule_dialog(
                                 move || kind.get() == RuleKind::Port,
                                 move || kind.set(RuleKind::Port),
                             )),
-                    )
-                    .child(
-                        text(move || kind.get().example())
-                            .text_xs()
-                            .font_family(mono_family)
-                            .text_color(move || theme().muted_foreground),
                     ),
             )
             .child(
-                crate::ui::tech_input(pattern, "规则匹配内容", move |text: &str| {
-                    pattern.set(text.to_owned());
-                    error.set(None);
-                })
-                .test_id("rule-pattern")
-                .placeholder("输入匹配内容"),
+                view()
+                    .gap_1()
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .items_center()
+                            .child(when(
+                                move || kind.get() == RuleKind::Domain,
+                                move || domain_picker(dialog, true),
+                            ))
+                            .child(
+                                view().flex_1().min_w_0().child(
+                                    crate::ui::tech_input(
+                                        pattern,
+                                        "规则匹配内容",
+                                        move |text: &str| {
+                                            pattern.set(text.to_owned());
+                                            error.set(None);
+                                        },
+                                    )
+                                    .test_id("rule-pattern")
+                                    .element_ref(&primary_input)
+                                    .placeholder("输入匹配内容"),
+                                ),
+                            ),
+                    )
+                    .child(
+                        text(move || match_example(dialog))
+                            .test_id("rule-match-example")
+                            .ui_hint()
+                            .truncate()
+                            .text_color(|| theme().muted_foreground),
+                    ),
             )
             .child(when(
                 move || protocol.get().is_some() && pattern.with(|text| text.trim().is_empty()),
@@ -784,32 +1044,38 @@ pub(super) fn rule_dialog(
                 view()
                     .flex_col()
                     .gap_1()
-                    .child(micro_label_zh("动作"))
                     .child(
-                        radio_group()
+                        view()
                             .flex_row()
-                            .gap_2()
-                            .child(radio_chip(
-                                "直连",
-                                "规则动作",
-                                || true,
-                                move || action.get() == RuleAction::Direct,
-                                move || action.set(RuleAction::Direct),
-                            ))
-                            .child(radio_chip(
-                                "代理",
-                                "规则动作",
-                                || true,
-                                move || action.get() == RuleAction::Proxy,
-                                move || action.set(RuleAction::Proxy),
-                            ))
-                            .child(radio_chip(
-                                "拦截",
-                                "规则动作",
-                                || true,
-                                move || action.get() == RuleAction::Block,
-                                move || action.set(RuleAction::Block),
-                            )),
+                            .items_center()
+                            .gap_3()
+                            .child(super::route_arrow())
+                            .child(
+                                radio_group()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(radio_chip(
+                                        "直连",
+                                        "规则动作",
+                                        || true,
+                                        move || action.get() == RuleAction::Direct,
+                                        move || action.set(RuleAction::Direct),
+                                    ))
+                                    .child(radio_chip(
+                                        "代理",
+                                        "规则动作",
+                                        || true,
+                                        move || action.get() == RuleAction::Proxy,
+                                        move || action.set(RuleAction::Proxy),
+                                    ))
+                                    .child(radio_chip(
+                                        "拦截",
+                                        "规则动作",
+                                        || true,
+                                        move || action.get() == RuleAction::Block,
+                                        move || action.set(RuleAction::Block),
+                                    )),
+                            ),
                     )
                     .child(when(
                         move || action.get() == RuleAction::Proxy,
@@ -818,17 +1084,10 @@ pub(super) fn rule_dialog(
                                 .test_id("rule-fixed-node-row")
                                 .flex_col()
                                 .gap_1()
-                                .child(
-                                    text(move || {
-                                        if fixed_node.get().is_some() {
-                                            "固定出口 · 不随当前节点切换"
-                                        } else {
-                                            "代理出口"
-                                        }
-                                    })
-                                    .ui_hint()
-                                    .text_color(|| theme().muted_foreground),
-                                )
+                                .child(when(
+                                    move || fixed_node.get().is_some(),
+                                    || micro_label_zh("固定出口 · 不随当前节点切换"),
+                                ))
                                 .child(
                                     view()
                                         .flex_row()
@@ -916,12 +1175,16 @@ pub(super) fn rule_dialog(
                     )),
             )
             .child(when(
-                move || advanced_open.get() || conditions.with(|c| !c.is_empty()),
+                move || {
+                    advanced_open.get()
+                        || !pattern.get().is_empty()
+                        || conditions.with(|c| !c.is_empty())
+                },
                 move || condition_preview(dialog, conditions),
             ))
             .child(when(
                 move || advanced_open.get(),
-                move || advanced_fields(dialog, conditions),
+                move || advanced_fields(dialog, conditions, advanced_header),
             ))
             .child(when(
                 move || copying.get(),
@@ -931,7 +1194,7 @@ pub(super) fn rule_dialog(
                         .text_color(move || theme().muted_foreground)
                 },
             ))
-            .child(inline_error(error));
+            .child(view().element_ref(&error_anchor).child(inline_error(error)));
         let actions = super::super::shared::dialog_footer(
             close,
             primary_button_dynamic(confirm_label, || true, {
