@@ -145,13 +145,24 @@ pub(crate) fn detail_button(
     hide: &'static str,
 ) -> ButtonElement {
     let label = move || if expanded.get() { hide } else { show };
-    compact_button(
-        label,
-        || true,
-        move || expanded.update(|value| *value = !*value),
-    )
-    .accessibility_label(move || Some(SharedString::from(label())))
-    .expanded(move || Some(expanded.get()))
+    small_action(move || expanded.update(|value| *value = !*value))
+        .accessibility_label(move || Some(SharedString::from(label())))
+        .expanded(move || Some(expanded.get()))
+        .tooltip(nsh_base::tooltip().child(text(label).text_xs()))
+        .min_h(px(28.0))
+        .min_w(px(28.0))
+        .justify_center()
+        .child(super::icon_dynamic(
+            super::IconName::Info,
+            16.0,
+            move || {
+                if expanded.get() {
+                    theme().foreground
+                } else {
+                    theme().muted_foreground
+                }
+            },
+        ))
 }
 
 pub(crate) fn add_button(label: &'static str, on_press: impl Fn() + 'static) -> ButtonElement {

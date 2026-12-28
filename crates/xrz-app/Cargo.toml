@@ -36,6 +36,7 @@ xrz-sysproxy = { path = "../xrz-sysproxy" }
 nsh-core = "=0.11.1"
 nsh-base = { version = "=0.11.1", default-features = false }
 env_logger = { version = "0.11", optional = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 日志页时间分栏的本地时区换算（内核 tracing 输出 UTC RFC3339；nsh-core 无
 # 时区数据库）。默认 features 含 tz-system 与 tzdb 各来源，wasm32 上编译通过
@@ -52,8 +53,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
 if-addrs = "0.16"
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
-# release 响应的最小视图（serde_json 已有，这里只为 derive）。
-serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 nsh-engine = { version = "=0.11.1", default-features = false }

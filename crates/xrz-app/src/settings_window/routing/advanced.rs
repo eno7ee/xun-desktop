@@ -2,12 +2,12 @@ use nsh_base::{radio_group, theme};
 use nsh_core::prelude::*;
 use xrz_model::{
     DefaultOutbound, DomainStrategy, RoutingMode, RoutingPrefs, RuleConditions, RuleNetwork,
-    RuleProtocol, RuleQualitySeverity,
+    RuleProtocol,
 };
 
 use crate::ui::{
-    Typography, compact_button, destructive_color, detail_button, micro_label_zh,
-    preference_switch_dynamic, radio_chip, radius_tile, warning_color,
+    Typography, compact_button, detail_button, micro_label_zh, preference_switch_dynamic,
+    radio_chip, warning_color,
 };
 
 pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement {
@@ -94,21 +94,17 @@ pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement
                 let effective = prefs.default_outbound_for_mode();
                 let strategy = prefs.domain_strategy;
                 let hint = if prefs.mode == RoutingMode::Rules {
-                    format!(
-                        "{}；规则全未命中时走{}",
-                        strategy.detail(),
-                        effective.label()
-                    )
+                    strategy.detail().to_string()
                 } else {
-                    format!("当前档位固定走{}，不为匹配规则解析域名", effective.label())
+                    format!("固定{} · 不解析域名匹配规则", effective.label())
                 };
-                let risk = "匹配 IP 规则时可能解析域名，依赖 DNS 且不保证命中";
+                let risk = "IP 匹配可能查询 DNS，未必命中";
                 if strategy == DomainStrategy::AsIs {
                     hint
                 } else if prefs.mode == RoutingMode::Rules {
                     format!("{hint}；{risk}")
                 } else {
-                    format!("{hint}。草稿选用「{}」，{risk}", strategy.label())
+                    format!("{hint} · 草稿：{}，{risk}", strategy.label())
                 }
             })
             .ui_hint()
@@ -227,49 +223,6 @@ pub(super) fn sniffing_control(rules: Signal<RoutingPrefs>) -> impl IntoElement 
                     .text_color(warning_color)
             },
         ))
-}
-
-pub(super) fn quality_summary(rules: Signal<RoutingPrefs>) -> impl IntoElement {
-    let issues = computed(move || rules.with(|prefs| prefs.quality_issues()));
-    when(
-        move || !issues.get().is_empty(),
-        move || {
-            view()
-                .test_id("routing-quality-issues")
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded(|| px(radius_tile()))
-                .bg(|| theme().muted)
-                .child(dynamic(move || {
-                    let issues = issues.get();
-                    let errors = issues
-                        .iter()
-                        .filter(|issue| issue.severity == RuleQualitySeverity::Error)
-                        .count();
-                    let warnings = issues.len().saturating_sub(errors);
-                    view()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            text(format!("规则质量检查：{errors} 个错误，{warnings} 个警告"))
-                                .text_xs()
-                                .text_color(|| theme().foreground),
-                        )
-                        .children(issues.into_iter().map(|issue| {
-                            let tint = match issue.severity {
-                                RuleQualitySeverity::Error => destructive_color(),
-                                RuleQualitySeverity::Warning => warning_color(),
-                            };
-                            text(format!("第 {} 条：{}", issue.index + 1, issue.message))
-                                .text_xs()
-                                .text_color(tint)
-                                .into_element()
-                        }))
-                        .into_element()
-                }))
-        },
-    )
 }
 
 pub(super) fn conditions_count(conditions: &RuleConditions) -> usize {

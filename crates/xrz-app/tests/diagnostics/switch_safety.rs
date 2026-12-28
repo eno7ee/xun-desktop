@@ -334,11 +334,11 @@ fn slow_reclaim_keeps_window_available_and_gates_start() {
     app.press("id:console-node-switch").unwrap();
     app.wait_for_within("正在恢复上次会话，请稍后切换", TIMEOUT)
         .unwrap();
-    assert!(!app.screen().matches("text:/Enter 切换/").unwrap());
+    assert!(!app.screen().matches("label:Enter 切换").unwrap());
     assert!(app.press("text:新节点").is_err());
     assert_eq!(store.load_settings().current_node, original);
     app.wait_for_within("已停止", TIMEOUT).unwrap();
-    app.wait_for_within("text:/Enter 切换/", TIMEOUT).unwrap();
+    app.wait_for_within("label:Enter 切换", TIMEOUT).unwrap();
     app.press("text:新节点").unwrap();
     app.wait_for_gone("id:quick-switch", TIMEOUT).unwrap();
     assert_eq!(

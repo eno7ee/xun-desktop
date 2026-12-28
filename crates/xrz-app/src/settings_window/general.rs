@@ -23,21 +23,21 @@ pub fn general_section() -> impl IntoElement {
                 setting_row(
                     "打开应用时启动内核",
                     auto_connect_switch(data.clone(), toasts.clone()),
-                    "使用上次选择的节点，系统代理需单独开启",
+                    "上次节点 · 系统代理单独开启",
                 )
                 .into_element(),
                 crate::ui::hairline().into_element(),
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
                 setting_row(
-                    "启动时最小化",
+                    "启动方式",
                     start_minimized_switch(data.clone(), toasts.clone()),
-                    "不隐藏到托盘",
+                    "",
                 )
                 .into_element(),
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
                 crate::ui::hairline().into_element(),
                 setting_row_dynamic_hint(
-                    "关闭窗口时隐藏到托盘",
+                    "关闭主窗口",
                     close_to_tray_switch(data.clone(), toasts.clone()),
                     close_to_tray_hint(data.clone()),
                 )
@@ -75,7 +75,7 @@ pub fn general_section() -> impl IntoElement {
                 setting_row(
                     "后台异常通知",
                     background_alert_switch(data.clone(), toasts.clone()),
-                    "内核意外停止或系统代理需要恢复时提醒",
+                    "内核异常 · 代理待恢复",
                 )
                 .into_element(),
             ],
@@ -129,9 +129,11 @@ fn background_alert_switch(data: DataStore, toasts: Toasts) -> impl IntoElement 
 fn start_minimized_switch(data: DataStore, toasts: Toasts) -> impl IntoElement {
     let for_value = data.clone();
     let for_set = (data, toasts);
-    bool_pref_switch(
-        "启动时最小化",
+    crate::ui::segmented_choice(
+        "启动方式",
+        [(false, "正常", "正常"), (true, "最小化", "最小化")],
         move || for_value.settings().start_minimized,
+        || true,
         move |enabled| {
             if let Err(message) = for_set.0.set_start_minimized(enabled) {
                 for_set.1.failure("设置保存失败", message);
@@ -142,8 +144,12 @@ fn start_minimized_switch(data: DataStore, toasts: Toasts) -> impl IntoElement {
 
 fn close_to_tray_switch(data: DataStore, toasts: Toasts) -> impl IntoElement {
     let read = data.clone();
-    preference_switch(
-        "关闭窗口时隐藏到托盘",
+    crate::ui::segmented_choice(
+        "关闭主窗口",
+        [
+            (false, "退出应用", "退出应用"),
+            (true, "隐藏到托盘", "隐藏到托盘"),
+        ],
         move || crate::can_hide_main_window() && read.settings().close_to_tray,
         crate::can_hide_main_window,
         move |enabled| {
@@ -157,11 +163,11 @@ fn close_to_tray_switch(data: DataStore, toasts: Toasts) -> impl IntoElement {
 fn close_to_tray_hint(data: DataStore) -> AnyElement {
     dynamic(move || {
         let message = if !crate::can_hide_main_window() {
-            "当前环境不支持隐藏到托盘，关闭主窗口将退出应用"
+            "不支持托盘隐藏 · 关闭主窗口将退出应用"
         } else if data.settings().close_to_tray {
-            "应用将在后台运行，可从托盘或重新打开应用恢复"
+            "后台运行 · 从托盘恢复"
         } else {
-            "关闭主窗口将退出应用"
+            return view().hidden().into_element();
         };
         text(message)
             .ui_hint()

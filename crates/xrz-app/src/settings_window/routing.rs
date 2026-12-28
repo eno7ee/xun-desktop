@@ -1,36 +1,42 @@
 mod advanced;
 mod dns_diag;
 mod dns_settings;
+mod editor;
 mod evidence;
 mod explain;
 mod history;
+mod navigator;
 mod node_picker;
+mod presets;
 mod rule_io;
+mod save;
+
+use editor::{rule_dialog, rule_dialog_state};
+use presets::preset_block;
+use save::{change_summary, save_actions};
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use nsh_base::{button, menu, menu_item, radio_group, theme, tooltip};
+use nsh_base::{button, menu, menu_item, radio_group, theme};
 use nsh_core::prelude::*;
 use xrz_model::routing::parse_domain_list;
 use xrz_model::{
-    DnsPrefs, DnsServer, GeoAssets, GeoFile, KernelConfigValues, QueryStrategy, RULE_PRESETS,
-    RoutingMode, RoutingPrefs, RoutingRule, RuleAction, RuleConditions, RuleKind, RuleNetwork,
-    RulePreset, RuleProtocol,
+    DnsPrefs, DnsServer, GeoAssets, QueryStrategy, RoutingPrefs, RoutingRule, RuleAction,
 };
 
 use crate::data::DataStore;
-use crate::nav::{Nav, SettingsSection};
+use crate::nav::Nav;
 use crate::session::KernelSession;
-use crate::switch::{self, ConfigApply, SwitchFlow};
+use crate::switch::SwitchFlow;
 use crate::ui::{
-    IconName, Toasts, Typography, compact_button, default_button, destructive_color, detail_button,
-    icon, keyboard_focus, menu_item_surface, menu_popup, micro_label_zh, mono_family,
-    preference_switch, preference_switch_dynamic, primary_button_dynamic, radio_chip, radius_tile,
-    success_color, warning_color,
+    IconName, Toasts, Typography, compact_button, default_button, destructive_color, icon,
+    keyboard_focus, menu_item_surface, menu_popup, micro_label_zh, mono_family, preference_switch,
+    preference_switch_dynamic, primary_button_dynamic, radio_chip, radius_tile, success_color,
+    warning_color,
 };
 
-use super::shared::{SaveError, inline_error, save_bar, setting_card};
+use super::shared::{SaveError, inline_error, save_bar_with_summary, setting_card};
 
 type EditDns = Rc<dyn Fn(Option<(usize, DnsServer)>)>;
 
@@ -41,13 +47,12 @@ const TAB_DNS: &str = "DNS";
 const SNIFFING_SCOPE: &str = "仅在本机 SOCKS TCP 和 HTTP CONNECT 隧道中识别 HTTP/TLS 供分流，不解密载荷，调试日志可能含域名。";
 const SNIFFING_DETAILS: &str = "整个规则档共用此设置。UDP 和普通 HTTP 代理请求不走嗅探。内核只读取连接开始时的 HTTP 或 TLS 元数据，不记录载荷，不改写拨号目标（routeOnly: true）。";
 
-const DNS_SCOPE_NOTE: &str = "这里的 DNS 用于路由匹配，不改变系统 DNS。即使最终走代理，匹配 IP 规则时也可能先在本机解析域名。直连拨号仍由系统解析。改动随内核重启生效。";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Rules,
     Explain,
     Dns,
+    Resolve,
 }
 
 enum RuleSeed {
@@ -256,6 +261,7 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
     };
     let tab_toasts = toasts.clone();
     let panel_data = data.clone();
+    let jump = navigator::Jump::new(tab);
 
     view()
         .flex_1()
@@ -282,6 +288,7 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                         RulesPanelAux {
                             session: session.clone(),
                             transfer,
+                            jump,
                         },
                     ))
                     .into_element(),
@@ -291,7 +298,12 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                     .child(
                         super::shared::group_surface()
                             .p(px(crate::ui::CONTENT_INSET))
-                            .child(explain.panel(panel_data.clone(), nav, tab_toasts.clone())),
+                            .child(explain.panel(
+                                panel_data.clone(),
+                                nav,
+                                tab_toasts.clone(),
+                                jump,
+                            )),
                     )
                     .into_element(),
                 Tab::Dns => scroll()
@@ -304,11 +316,24 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                                 draft,
                                 dns_state.open_dns.clone(),
                                 host_state.open_host.clone(),
-                                panel_data.clone(),
                                 session.clone(),
-                                nav,
                                 tab_toasts.clone(),
                             )),
+                    )
+                    .into_element(),
+                Tab::Resolve => scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        super::shared::group_surface()
+                            .p(px(crate::ui::CONTENT_INSET))
+                            .gap_3()
+                            .child(
+                                text(move || draft.dns.with(evidence::draft_dns_fact))
+                                    .ui_data()
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .child(draft.dns_diag.panel(panel_data.clone(), nav, tab)),
                     )
                     .into_element(),
             }
@@ -320,7 +345,7 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
             toasts.clone(),
         ))
         .child(crate::ui::hairline())
-        .child(save_bar(
+        .child(save_bar_with_summary(
             enabled,
             label,
             save,
@@ -332,6 +357,10 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                 rules.set(saved.routing);
                 dns.set(saved.dns);
             }),
+            {
+                let data = data.clone();
+                move || change_summary(&data.settings(), &rules.get(), &dns.get())
+            },
         ))
         .child(rule_dialog(
             rule_state.dialog,
@@ -345,414 +374,6 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
         ))
         .child(rule_io::import_dialog(transfer, toasts.clone()))
         .child(rule_io::export_dialog(transfer, toasts.clone()))
-}
-
-fn save_actions(
-    data: &DataStore,
-    session: &KernelSession,
-    flow: &SwitchFlow,
-    toasts: &Toasts,
-    draft: RoutingDraft,
-) -> (
-    impl Fn() -> bool + 'static,
-    impl Fn() -> &'static str + 'static,
-    impl Fn(super::shared::SaveReceipt) + 'static,
-    impl Fn() -> bool + 'static,
-) {
-    let RoutingDraft {
-        rules,
-        dns,
-        save_error,
-        ..
-    } = draft;
-    let dirty = {
-        let data = data.clone();
-        move || draft.changed(&data.settings())
-    };
-    let checking = signal(false);
-    let enabled = move || !checking.get();
-    let label = {
-        let data = data.clone();
-        let session = session.clone();
-        let flow = flow.clone();
-        move || {
-            if checking.get() {
-                "正在校验…"
-            } else {
-                let (previous, values) = routing_save_values(&data, rules, dns);
-                let plan = if rules_only_without_restart(&previous, &values) {
-                    ConfigApply::SaveOnly
-                } else {
-                    switch::plan_config_apply(&session.phase(), flow.pending().is_some())
-                };
-                match plan {
-                    ConfigApply::SaveAndRestart => "保存并重启内核",
-                    ConfigApply::SaveOnly => "保存",
-                }
-            }
-        }
-    };
-    let save = {
-        let (data, session, flow, toasts) =
-            (data.clone(), session.clone(), flow.clone(), toasts.clone());
-        move |receipt: super::shared::SaveReceipt| {
-            let (previous, values) = routing_save_values(&data, rules, dns);
-            if checking.get() || flow.configuration_busy(&session) {
-                return;
-            }
-            if let Err(reason) = values.routing.validate_node_refs(&data.nodes()) {
-                save_error.set(Some(reason.clone()));
-                toasts.failure("规则未保存", reason);
-                return;
-            }
-            checking.set(true);
-            save_error.set(None);
-            let (data, session, flow, toasts) =
-                (data.clone(), session.clone(), flow.clone(), toasts.clone());
-            spawn(async move {
-                let result = switch::verify_candidate(&data, &session, &flow, &values).await;
-                checking.set(false);
-                if !routing_matches(&rules.get(), &values.routing) || dns.get() != values.dns {
-                    save_error.set(Some("草稿已变化，请重新保存".into()));
-                    return;
-                }
-                let label = match (
-                    previous.routing != values.routing,
-                    previous.dns != values.dns,
-                ) {
-                    (true, false) => "分流规则",
-                    (false, true) => "DNS",
-                    _ => "设置",
-                };
-                let result = result.and_then(|verified| {
-                    if data.kernel_config() != previous {
-                        return Err("配置已变化，请重新确认后再保存".into());
-                    }
-                    if !verified || rules_only_without_restart(&previous, &values) {
-                        data.set_kernel_config(&values)?;
-                        flow.record_config_change(&previous, &values);
-                        toasts.info(if verified {
-                            "规则草稿已保存 · 切回规则档位后生效"
-                        } else {
-                            "设置已保存 · 缺少节点或内核，尚未校验"
-                        });
-                        Ok(switch::ConfigSave::Saved)
-                    } else {
-                        switch::apply_kernel_config(&data, &session, &flow, &toasts, values)
-                    }
-                });
-                match result {
-                    Ok(result) => receipt.complete(label, result),
-                    Err(message) => {
-                        save_error.set(Some(message.clone()));
-                        toasts.failure("内核设置未生效", message);
-                    }
-                }
-            });
-        }
-    };
-    (enabled, label, save, dirty)
-}
-
-fn routing_save_values(
-    data: &DataStore,
-    rules: Signal<RoutingPrefs>,
-    dns: Signal<DnsPrefs>,
-) -> (KernelConfigValues, KernelConfigValues) {
-    let previous = data.kernel_config();
-    let mut values = KernelConfigValues {
-        routing: rules.get(),
-        dns: dns.get(),
-        geo_asset_dir: previous.geo_asset_dir.clone(),
-        ..previous
-    };
-    values.routing.mode = previous.routing.mode;
-    (previous, values)
-}
-
-fn rules_only_without_restart(previous: &KernelConfigValues, values: &KernelConfigValues) -> bool {
-    previous.routing.mode != RoutingMode::Rules
-        && values.routing != previous.routing
-        && values.dns == previous.dns
-}
-
-struct RuleDialogState {
-    dialog: RuleDialog,
-    open_rule: Rc<dyn Fn(RuleSeed)>,
-    submit_rule: Rc<dyn Fn()>,
-}
-
-#[derive(Clone, Default, PartialEq, Eq)]
-struct ConditionText {
-    domains: String,
-    ips: String,
-    ports: String,
-    source_ports: String,
-    inbound_tags: String,
-}
-
-impl ConditionText {
-    fn from_conditions(conditions: &RuleConditions) -> Self {
-        Self {
-            domains: conditions.domains.join("; "),
-            ips: conditions.ips.join("; "),
-            ports: conditions.ports.join("; "),
-            source_ports: conditions.source_ports.join("; "),
-            inbound_tags: conditions.inbound_tags.join("; "),
-        }
-    }
-}
-
-fn merge_primary_conditions(
-    kind: RuleKind,
-    pattern: &str,
-    mut conditions: RuleConditions,
-) -> RuleConditions {
-    let trimmed = pattern.trim();
-    if trimmed.is_empty() {
-        return conditions;
-    }
-    match kind {
-        RuleKind::Domain => {
-            let mut items = parse_domain_list(trimmed);
-            items.append(&mut conditions.domains);
-            conditions.domains = items;
-        }
-        RuleKind::Ip => {
-            let mut items = parse_domain_list(trimmed);
-            items.append(&mut conditions.ips);
-            conditions.ips = items;
-        }
-        RuleKind::Port => {
-            conditions.ports.insert(0, trimmed.to_owned());
-        }
-    }
-    conditions
-}
-
-fn rule_dialog_state(rules: Signal<RoutingPrefs>, data: DataStore) -> RuleDialogState {
-    let rule_open = signal(false);
-    let rule_editing = signal(None::<String>);
-    let rule_copying = signal(false);
-    let rule_kind = signal(RuleKind::Domain);
-    let rule_pattern = signal(String::new());
-    let rule_action = signal(RuleAction::Proxy);
-    let rule_error = signal(None::<String>);
-    let rule_advanced_open = signal(false);
-    let rule_domains = signal(String::new());
-    let rule_ips = signal(String::new());
-    let rule_ports = signal(String::new());
-    let rule_source_ports = signal(String::new());
-    let rule_inbound_tags = signal(String::new());
-    let rule_network = signal(RuleNetwork::Any);
-    let rule_protocol = signal(None::<RuleProtocol>);
-    let rule_sniffing_consent = signal(false);
-    let rule_fixed_node = signal(None::<String>);
-    let rule_loaded_conditions = signal(RuleConditions::default());
-    let rule_initial_text = signal(ConditionText::default());
-    let dialog = RuleDialog {
-        open: rule_open,
-        editing: rule_editing,
-        copying: rule_copying,
-        kind: rule_kind,
-        pattern: rule_pattern,
-        action: rule_action,
-        error: rule_error,
-        advanced_open: rule_advanced_open,
-        domains: rule_domains,
-        ips: rule_ips,
-        ports: rule_ports,
-        source_ports: rule_source_ports,
-        inbound_tags: rule_inbound_tags,
-        network: rule_network,
-        protocol: rule_protocol,
-        sniffing_consent: rule_sniffing_consent,
-        fixed_node: rule_fixed_node,
-        rules,
-        loaded_conditions: rule_loaded_conditions,
-    };
-
-    let open_rule = Rc::new(move |seed: RuleSeed| {
-        let (editing, copying, kind, pattern, action, conditions, fixed_node) = match seed {
-            RuleSeed::New => (
-                None,
-                false,
-                RuleKind::Domain,
-                String::new(),
-                RuleAction::Proxy,
-                RuleConditions::default(),
-                None,
-            ),
-            RuleSeed::Edit(rule) => {
-                let action = rule.action;
-                let fixed = if action == RuleAction::Proxy {
-                    rule.fixed_node_id
-                } else {
-                    None
-                };
-                (
-                    Some(rule.id),
-                    false,
-                    rule.kind,
-                    rule.pattern,
-                    action,
-                    rule.conditions,
-                    fixed,
-                )
-            }
-            RuleSeed::Copy(rule) => {
-                let action = rule.action;
-                let fixed = if action == RuleAction::Proxy {
-                    rule.fixed_node_id
-                } else {
-                    None
-                };
-                (
-                    None,
-                    true,
-                    rule.kind,
-                    rule.pattern,
-                    action,
-                    rule.conditions,
-                    fixed,
-                )
-            }
-            RuleSeed::PrefillProxy(node_id) => (
-                None,
-                false,
-                RuleKind::Domain,
-                String::new(),
-                RuleAction::Proxy,
-                RuleConditions::default(),
-                Some(node_id),
-            ),
-        };
-        rule_editing.set(editing);
-        rule_copying.set(copying);
-        rule_kind.set(kind);
-        rule_pattern.set(pattern);
-        rule_action.set(action);
-        let text = ConditionText::from_conditions(&conditions);
-        rule_network.set(conditions.network);
-        rule_protocol.set(conditions.protocol);
-        rule_sniffing_consent.set(false);
-        rule_fixed_node.set(fixed_node);
-        rule_loaded_conditions.set(conditions);
-        rule_domains.set(text.domains.clone());
-        rule_ips.set(text.ips.clone());
-        rule_ports.set(text.ports.clone());
-        rule_source_ports.set(text.source_ports.clone());
-        rule_inbound_tags.set(text.inbound_tags.clone());
-        rule_initial_text.set(text);
-        rule_advanced_open.set(false);
-        rule_error.set(None);
-        rule_open.set(true);
-    }) as Rc<dyn Fn(RuleSeed)>;
-
-    let submit_rule = Rc::new(move || {
-        let kind = rule_kind.get();
-        let pattern = rule_pattern.get();
-        let action = rule_action.get();
-        let editing = rule_editing.get();
-        let loaded = rule_loaded_conditions.get();
-        let initial = rule_initial_text.get();
-        let domains_text = rule_domains.get();
-        let ips_text = rule_ips.get();
-        let ports_text = rule_ports.get();
-        let source_ports_text = rule_source_ports.get();
-        let inbound_tags_text = rule_inbound_tags.get();
-        let conditions = RuleConditions {
-            domains: if domains_text == initial.domains {
-                loaded.domains
-            } else {
-                parse_domain_list(&domains_text)
-            },
-            ips: if ips_text == initial.ips {
-                loaded.ips
-            } else {
-                parse_domain_list(&ips_text)
-            },
-            ports: if ports_text == initial.ports {
-                loaded.ports
-            } else {
-                parse_domain_list(&ports_text)
-            },
-            source_ports: if source_ports_text == initial.source_ports {
-                loaded.source_ports
-            } else {
-                parse_domain_list(&source_ports_text)
-            },
-            network: rule_network.get(),
-            inbound_tags: if inbound_tags_text == initial.inbound_tags {
-                loaded.inbound_tags
-            } else {
-                parse_domain_list(&inbound_tags_text)
-            },
-            protocol: rule_protocol.get(),
-        };
-        let uses_protocol = conditions.protocol.is_some();
-        let sniffing_consent = rule_sniffing_consent.get();
-        let fixed_node = if action == RuleAction::Proxy {
-            rule_fixed_node.get()
-        } else {
-            None
-        };
-        if let Some(id) = fixed_node.as_deref()
-            && fixed_node_missing(&data.nodes(), id)
-        {
-            rule_error.set(Some(
-                "固定节点已不存在，请重新选择或改为跟随当前节点".to_owned(),
-            ));
-            return;
-        }
-        let mut draft = rules.get();
-        let result = match editing {
-            Some(id) => {
-                match draft.replace_rule_with_conditions(&id, kind, pattern, conditions, action) {
-                    Ok(()) => {
-                        set_rule_fixed_node(&mut draft, &id, fixed_node);
-                        Ok(())
-                    }
-                    Err(reason) => Err(reason),
-                }
-            }
-            None => {
-                match draft.add_rule_with_conditions(
-                    merge_primary_conditions(kind, &pattern, conditions),
-                    action,
-                ) {
-                    Ok(id) => {
-                        set_rule_fixed_node(&mut draft, &id, fixed_node);
-                        Ok(())
-                    }
-                    Err(reason) => Err(reason),
-                }
-            }
-        };
-        match result {
-            Ok(()) => {
-                if sniffing_consent && uses_protocol {
-                    draft.sniffing = true;
-                }
-                rules.set(draft);
-                rule_error.set(None);
-                rule_open.set(false);
-            }
-            Err(reason) => rule_error.set(Some(reason)),
-        }
-    }) as Rc<dyn Fn()>;
-
-    RuleDialogState {
-        dialog,
-        open_rule,
-        submit_rule,
-    }
-}
-
-fn set_rule_fixed_node(draft: &mut RoutingPrefs, id: &str, fixed: Option<String>) {
-    if let Some(rule) = draft.rules.iter_mut().find(|rule| rule.id == id) {
-        rule.fixed_node_id = fixed;
-    }
 }
 
 struct DnsDialogState {
@@ -841,10 +462,7 @@ fn mode_banner(data: DataStore) -> impl IntoElement {
                 .gap_2()
                 .child(
                     text(move || {
-                        format!(
-                            "当前为{}档，分流规则保存后切回规则档才生效。",
-                            data.settings().routing.mode.label()
-                        )
+                        format!("{} · 切回规则档生效", data.settings().routing.mode.label())
                     })
                     .text_xs()
                     .text_color(move || theme().foreground),
@@ -854,10 +472,11 @@ fn mode_banner(data: DataStore) -> impl IntoElement {
 }
 
 fn tab_row(tab: Signal<Tab>) -> impl IntoElement {
-    const TABS: [(Tab, &str); 3] = [
+    const TABS: [(Tab, &str); 4] = [
         (Tab::Rules, TAB_RULES),
         (Tab::Explain, TAB_EXPLAIN),
         (Tab::Dns, TAB_DNS),
+        (Tab::Resolve, "解析诊断"),
     ];
     radio_group()
         .flex_row()
@@ -870,6 +489,7 @@ fn tab_row(tab: Signal<Tab>) -> impl IntoElement {
 struct RulesPanelAux {
     session: KernelSession,
     transfer: rule_io::TransferState,
+    jump: navigator::Jump,
 }
 
 fn rules_panel(
@@ -881,12 +501,17 @@ fn rules_panel(
     nav: Nav,
     aux: RulesPanelAux,
 ) -> impl IntoElement {
-    let RulesPanelAux { session, transfer } = aux;
+    let RulesPanelAux {
+        session,
+        transfer,
+        jump,
+    } = aux;
     let add = {
         let open_rule = open_rule.clone();
         move || open_rule(RuleSeed::New)
     };
     let list_ref = element_ref();
+    let browser = navigator::Browser::new(rules, data.clone(), nav, jump, list_ref);
     let count = computed(move || rules.with(|prefs| prefs.rules.len()));
     let markers = {
         let marker_data = data.clone();
@@ -900,14 +525,26 @@ fn rules_panel(
     let list = {
         let row_data = data.clone();
         list(
-            move || rules.with(|prefs| prefs.rules.len()),
-            move |at| rule_row(at, rules, markers, open_rule.clone(), row_data.clone(), nav),
+            move || browser.visible.with(Vec::len),
+            move |at| {
+                rule_row(
+                    at,
+                    rules,
+                    markers,
+                    open_rule.clone(),
+                    row_data.clone(),
+                    nav,
+                    browser,
+                )
+            },
         )
         .keys(move || {
             rules.with(|prefs| {
-                prefs
-                    .rules
-                    .iter()
+                browser
+                    .visible
+                    .get()
+                    .into_iter()
+                    .filter_map(|index| prefs.rules.get(index))
                     .map(|rule| rule.id.clone())
                     .collect::<Vec<_>>()
             })
@@ -919,6 +556,9 @@ fn rules_panel(
         .empty(
             view().py_3().child(
                 text(move || {
+                    if browser.filtered() {
+                        return "无匹配规则".into();
+                    }
                     format!(
                         "尚无规则，默认走{}。",
                         rules.with(|prefs| prefs.default_outbound_for_mode().label())
@@ -928,7 +568,7 @@ fn rules_panel(
                 .text_color(move || theme().muted_foreground),
             ),
         )
-        .footer(preset_block(rules, geo, toasts, nav, list_ref))
+        .footer(preset_block(browser, geo, toasts.clone(), nav))
         .flex_1()
         .min_h_0()
     };
@@ -985,9 +625,25 @@ fn rules_panel(
                                     },
                                 )),
                         )
-                        .child(crate::ui::meta_text(
-                            "从上到下匹配，以首条启用且命中的规则为准。",
-                        ))
+                        .child(
+                            text(move || {
+                                let saved = data.settings().routing;
+                                rules.with(|draft| {
+                                    let status = if routing_matches(draft, &saved) {
+                                        "已保存"
+                                    } else {
+                                        "草稿"
+                                    };
+                                    format!(
+                                        "{status} · 首条命中 ↓ · 其余{}",
+                                        draft.default_outbound.label()
+                                    )
+                                })
+                            })
+                            .test_id("routing-draft-status")
+                            .text_xs()
+                            .text_color(|| theme().muted_foreground),
+                        )
                         .child(when(
                             {
                                 let condition_session = session.clone();
@@ -1015,246 +671,17 @@ fn rules_panel(
                         .items_center()
                         .flex_wrap()
                         .gap_2()
+                        .child(browser.toggle())
                         .child(transfer.actions())
                         .child(crate::ui::add_button("添加规则", add)),
                 ),
         )
         .child(advanced::strategy_controls(rules))
         .child(advanced::sniffing_control(rules))
-        .child(advanced::quality_summary(rules))
+        .child(browser.controls())
         .child(crate::ui::hairline())
         .child(list)
-}
-
-fn preset_block(
-    rules: Signal<RoutingPrefs>,
-    geo: Memo<Rc<GeoAssets>>,
-    toasts: Toasts,
-    nav: Nav,
-    list_ref: ElementRef,
-) -> impl IntoElement {
-    let geo_manager =
-        use_context::<crate::geo_manager::GeoManager>().expect("GeoManager context 由 App 提供");
-    let data_for_geo = use_context::<DataStore>().expect("DataStore context 由 App 提供");
-    let kernel_draft = use_context::<super::SettingsDrafts>()
-        .expect("SettingsDrafts")
-        .kernel;
-    let expanded = signal(false);
-    dynamic(move || {
-        let assets = geo.get();
-        let mut missing: Vec<(String, Vec<String>)> = Vec::new();
-        let mut unknown = false;
-        let mut buttons: Vec<AnyElement> = Vec::new();
-        for preset in RULE_PRESETS {
-            let gaps = preset_missing(preset, &assets);
-            unknown |= preset_unknown(preset, &assets);
-            let blocked = !gaps.is_empty();
-            if blocked {
-                missing.push((preset.name.to_owned(), gaps));
-            }
-            let toasts = toasts.clone();
-            buttons.push(
-                view()
-                    .accessibility_description(preset.summary)
-                    .tooltip(tooltip().child(text(preset.summary).text_xs()))
-                    .child(compact_button(
-                        preset.name,
-                        move || !blocked,
-                        move || {
-                            let mut draft = rules.get();
-                            let (added, skipped) = draft.add_preset(preset);
-                            rules.set(draft);
-                            if added > 0 {
-                                after_answer(move || {
-                                    list_ref.scroll_to_index(0, percentage(0.0), px(0.0), false)
-                                });
-                                toasts.info(format!(
-                                    "已添加 {} {added} 条规则{}",
-                                    preset.name,
-                                    if skipped > 0 {
-                                        "（部分已存在）"
-                                    } else {
-                                        ""
-                                    }
-                                ));
-                            } else {
-                                toasts.info(format!("{} 已在列表中", preset.name));
-                            }
-                        },
-                    ))
-                    .into_element(),
-            );
-        }
-
-        let block = view()
-            .test_id("routing-presets")
-            .gap_3()
-            .pt_3()
-            .pb_4()
-            .child(crate::ui::hairline())
-            .child(
-                view()
-                    .gap_1()
-                    .child(
-                        text("快速添加预设")
-                            .ui_section()
-                            .text_color(|| theme().foreground),
-                    )
-                    .child(crate::ui::meta_text("添加到顶部，跳过重复规则")),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_2()
-                    .justify_between()
-                    .children(buttons),
-            )
-            .child(micro_label_zh(
-                "屏蔽广告会拒绝匹配的连接，可能影响部分应用。",
-            ));
-        if missing.is_empty() && !unknown {
-            return block.into_element();
-        }
-        let status = if unknown && !missing.is_empty() {
-            format!("{} 个预设缺少分类，其他分类尚未全部核验。", missing.len())
-        } else if missing.is_empty() {
-            "无法读取 geo 分类，保存时将由内核校验。".to_owned()
-        } else {
-            format!("缺少 geo 分类，{} 个预设暂不可用。", missing.len())
-        };
-        let blocked = !missing.is_empty();
-        let when_geo_manager = geo_manager.clone();
-        let when_data = data_for_geo.clone();
-        let when_toasts = toasts.clone();
-        block
-            .child(
-                view()
-                    .gap_2()
-                    .p_3()
-                    .rounded(|| px(radius_tile()))
-                    .bg(|| theme().muted)
-                    .child(
-                        crate::ui::section_button(|| 2.0)
-                            .mx_0()
-                            .px_0()
-                            .test_id("routing-geo-toggle")
-                            .on_press(move || expanded.set(!expanded.get_untracked()))
-                            .child(text(status).text_sm().flex_1().min_w_0().text_color(
-                                move || {
-                                    if blocked {
-                                        warning_color()
-                                    } else {
-                                        theme().muted_foreground
-                                    }
-                                },
-                            ))
-                            .child(
-                                text(move || {
-                                    if expanded.get() {
-                                        "收起"
-                                    } else {
-                                        "管理 geo 资产"
-                                    }
-                                })
-                                .ui_label()
-                                .text_color(|| theme().foreground),
-                            )
-                            .child(dynamic(move || {
-                                icon(
-                                    if expanded.get() {
-                                        IconName::ChevronUp
-                                    } else {
-                                        IconName::ChevronDown
-                                    },
-                                    14.0,
-                                    theme().muted_foreground,
-                                )
-                            })),
-                    )
-                    .child(when(expanded, move || {
-                        let geo = when_geo_manager.clone();
-                        let download = super::shared::request_geo_download(
-                            &when_geo_manager,
-                            &when_data,
-                            &when_toasts,
-                            kernel_draft,
-                        );
-                        view()
-                            .gap_2()
-                            .children(
-                                missing
-                                    .iter()
-                                    .map(|(name, gaps)| {
-                                        text(format!(
-                                            "{name}：当前 geo 资产缺少 {}",
-                                            gaps.join("、")
-                                        ))
-                                        .text_xs()
-                                        .text_color(warning_color)
-                                    })
-                                    .collect::<Vec<_>>(),
-                            )
-                            .when(unknown && blocked, |v| {
-                                v.child(crate::ui::meta_text(
-                                    "无法读取的分类将在保存时由内核校验。",
-                                ))
-                            })
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .child(compact_button(
-                                        "设置 geo 目录",
-                                        || true,
-                                        move || nav.open_settings_at(SettingsSection::Kernel),
-                                    ))
-                                    .child(compact_button(
-                                        "下载 geo 资产",
-                                        move || !geo.downloading(),
-                                        download,
-                                    )),
-                            )
-                    })),
-            )
-            .into_element()
-    })
-}
-
-fn preset_missing(preset: &RulePreset, geo: &GeoAssets) -> Vec<String> {
-    preset
-        .rules
-        .iter()
-        .filter_map(|rule| geo_tag(rule.pattern))
-        .filter(|(file, tag)| geo.contains(*file, tag) == Some(false))
-        .map(|(file, tag)| format!("{}:{tag}", file_prefix(file)))
-        .collect()
-}
-
-fn preset_unknown(preset: &RulePreset, geo: &GeoAssets) -> bool {
-    preset
-        .rules
-        .iter()
-        .filter_map(|rule| geo_tag(rule.pattern))
-        .any(|(file, tag)| geo.contains(file, tag).is_none())
-}
-
-fn geo_tag(pattern: &str) -> Option<(GeoFile, &str)> {
-    if let Some(tag) = pattern.strip_prefix("geosite:") {
-        return Some((GeoFile::GeoSite, tag));
-    }
-    if let Some(tag) = pattern.strip_prefix("geoip:") {
-        return (tag != "private").then_some((GeoFile::GeoIp, tag));
-    }
-    None
-}
-
-fn file_prefix(file: GeoFile) -> &'static str {
-    match file {
-        GeoFile::GeoSite => "geosite",
-        GeoFile::GeoIp => "geoip",
-    }
+        .child(browser.preview_dialog(geo, toasts))
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1314,8 +741,14 @@ fn rule_row(
     open_rule: Rc<dyn Fn(RuleSeed)>,
     data: DataStore,
     nav: Nav,
+    browser: navigator::Browser,
 ) -> impl IntoElement {
-    let rule = computed(move || rules.with(|prefs| prefs.rules.get(at.index()).cloned()));
+    let index = move || {
+        browser
+            .visible
+            .with(|rows| rows.get(at.index()).copied().unwrap_or(usize::MAX))
+    };
+    let rule = computed(move || rules.with(|prefs| prefs.rules.get(index()).cloned()));
     let outlet = computed(move || {
         let current = rule.get()?;
         if current.action != RuleAction::Proxy {
@@ -1350,28 +783,43 @@ fn rule_row(
 
     view()
         .test_id("routing-rule-row")
+        .bg(move || crate::ui::surface::selection_fill(browser.selected(rule)))
         .flex_row()
         .items_center()
         .gap_2()
         .py_2()
-        .child(preference_switch_dynamic(
-            move || {
-                rule.with(|rule| {
-                    rule.as_ref()
-                        .map(|rule| format!("启用规则 {}", rule_title(rule)))
-                })
-                .unwrap_or_else(|| "启用规则".to_owned())
-            },
-            move || rule.with(|rule| rule.as_ref().is_some_and(|rule| rule.enabled)),
-            || true,
-            move |enabled| {
-                if let Some(rule) = rule.get() {
-                    rules.update(|prefs| {
-                        prefs.set_rule_enabled(&rule.id, enabled);
-                    });
-                }
-            },
-        ))
+        .child(
+            text(move || {
+                index()
+                    .checked_add(1)
+                    .map(|n| format!("#{n}"))
+                    .unwrap_or_default()
+            })
+            .text_xs()
+            .tabular_nums()
+            .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            preference_switch_dynamic(
+                move || {
+                    rule.with(|rule| {
+                        rule.as_ref()
+                            .map(|rule| format!("启用规则 {}", rule_title(rule)))
+                    })
+                    .unwrap_or_else(|| "启用规则".to_owned())
+                },
+                move || rule.with(|rule| rule.as_ref().is_some_and(|rule| rule.enabled)),
+                || true,
+                move |enabled| {
+                    if let Some(rule) = rule.get() {
+                        rules.update(|prefs| {
+                            prefs.set_rule_enabled(&rule.id, enabled);
+                        });
+                    }
+                },
+            )
+            .element_ref(&browser.switch_ref(rule)),
+        )
         .child(
             text(move || {
                 rule.with(|rule| {
@@ -1448,33 +896,34 @@ fn rule_row(
                 .justify_end()
                 .gap_1()
                 .child(when(
-                    move || markers.with(|all| all.get(at.index()).is_some_and(|item| item.is_new)),
+                    move || markers.with(|all| all.get(index()).is_some_and(|item| item.is_new)),
                     || micro_label_zh("新增"),
                 ))
                 .child(when(
-                    move || {
-                        markers.with(|all| all.get(at.index()).is_some_and(|item| item.modified))
-                    },
+                    move || markers.with(|all| all.get(index()).is_some_and(|item| item.modified)),
                     || micro_label_zh("已修改"),
                 ))
                 .child(when(
-                    move || markers.with(|all| all.get(at.index()).is_some_and(|item| item.moved)),
+                    move || markers.with(|all| all.get(index()).is_some_and(|item| item.moved)),
                     || micro_label_zh("已移动"),
                 ))
                 .child(when(
-                    move || {
-                        markers.with(|all| all.get(at.index()).is_some_and(|item| item.pending))
-                    },
+                    move || markers.with(|all| all.get(index()).is_some_and(|item| item.pending)),
                     || micro_label_zh("尚未生效"),
                 )),
         )
         .child(action_badge(rule))
-        .child(reorder_controls(
-            move || at.index(),
-            move || rules.with(|prefs| prefs.rules.len()),
-            ("上移规则", "下移规则"),
-            move_up,
-            move_down,
+        .child(when(
+            move || !browser.filtered(),
+            move || {
+                reorder_controls(
+                    index,
+                    move || rules.with(|prefs| prefs.rules.len()),
+                    ("上移规则", "下移规则"),
+                    move_up,
+                    move_down,
+                )
+            },
         ))
         .child(rule_menu(rule, rules, open_rule))
 }
@@ -1556,528 +1005,14 @@ fn rule_menu(
         .child(remove)
 }
 
-#[derive(Clone, Copy)]
-struct RuleDialog {
-    open: Signal<bool>,
-    editing: Signal<Option<String>>,
-    copying: Signal<bool>,
-    kind: Signal<RuleKind>,
-    pattern: Signal<String>,
-    action: Signal<RuleAction>,
-    error: Signal<Option<String>>,
-    advanced_open: Signal<bool>,
-    domains: Signal<String>,
-    ips: Signal<String>,
-    ports: Signal<String>,
-    source_ports: Signal<String>,
-    inbound_tags: Signal<String>,
-    network: Signal<RuleNetwork>,
-    protocol: Signal<Option<RuleProtocol>>,
-    sniffing_consent: Signal<bool>,
-    fixed_node: Signal<Option<String>>,
-    rules: Signal<RoutingPrefs>,
-    loaded_conditions: Signal<RuleConditions>,
-}
-
-fn condition_field(
-    label: &'static str,
-    id: &'static str,
-    example: &'static str,
-    value: Signal<String>,
-    error: Signal<Option<String>>,
-) -> impl IntoElement {
-    view()
-        .flex_col()
-        .gap_1()
-        .child(micro_label_zh(label))
-        .child(
-            crate::ui::tech_input(value, label, move |text: &str| {
-                value.set(text.to_owned());
-                error.set(None);
-            })
-            .test_id(id)
-            .placeholder(example),
-        )
-}
-
-fn sniffing_guide(dialog: RuleDialog) -> impl IntoElement {
-    let RuleDialog {
-        rules,
-        editing,
-        sniffing_consent,
-        ..
-    } = dialog;
-    let details = signal(false);
-    let needs_consent = move || !rules.with(|prefs| prefs.sniffing) && !sniffing_consent.get();
-    view()
-        .flex_col()
-        .gap_1()
-        .child(when(
-            move || rules.with(|prefs| prefs.sniffing),
-            || micro_label_zh("当前草稿已开启协议嗅探。"),
-        ))
-        .child(when(needs_consent, || {
-            text("未开启嗅探，协议条件不会命中。")
-                .test_id("rule-sniffing-guide")
-                .text_xs()
-                .text_color(warning_color)
-        }))
-        .child(when(
-            move || !rules.with(|prefs| prefs.sniffing) && sniffing_consent.get(),
-            move || {
-                text(move || {
-                    if editing.get().is_some() {
-                        "保存规则时，嗅探设置仅写入草稿。"
-                    } else {
-                        "添加规则时，嗅探设置仅写入草稿。"
-                    }
-                })
-                .test_id("rule-sniffing-consent")
-                .text_xs()
-                .text_color(|| theme().muted_foreground)
-            },
-        ))
-        .child(micro_label_zh(SNIFFING_SCOPE))
-        .child(when(
-            move || !rules.with(|prefs| prefs.sniffing && prefs.mode == RoutingMode::Rules),
-            move || {
-                text(move || {
-                    if rules.with(|prefs| prefs.mode == RoutingMode::Rules) {
-                        "保存分流设置后，内核下次启动时生效。"
-                    } else {
-                        "保存分流设置并切回规则档后生效。"
-                    }
-                })
-                .text_xs()
-                .text_color(|| theme().muted_foreground)
-            },
-        ))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap_2()
-                .child(when(needs_consent, move || {
-                    compact_button(
-                        move || {
-                            if editing.get().is_some() {
-                                "保存规则时一并开启嗅探"
-                            } else {
-                                "添加规则时一并开启嗅探"
-                            }
-                        },
-                        || true,
-                        move || sniffing_consent.set(true),
-                    )
-                    .test_id("rule-sniffing-enable")
-                }))
-                .child(detail_button(details, "查看嗅探详情", "收起嗅探详情")),
-        )
-        .child(when(
-            move || details.get(),
-            || micro_label_zh(SNIFFING_DETAILS),
-        ))
-}
-
-fn advanced_fields(dialog: RuleDialog) -> impl IntoElement {
-    let RuleDialog {
-        domains,
-        ips,
-        ports,
-        source_ports,
-        inbound_tags,
-        network,
-        protocol,
-        error,
-        ..
-    } = dialog;
-    let format_help = signal(false);
-    view()
-        .test_id("rule-advanced")
-        .flex_col()
-        .gap_2()
-        .child(micro_label_zh(
-            "已填条件须全部满足。同一字段匹配任一值即可。",
-        ))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .flex_wrap()
-                .gap_2()
-                .child(text("目标").ui_label().text_color(|| theme().foreground))
-                .child(micro_label_zh("含上方同类目标，匹配任一值"))
-                .child(detail_button(format_help, "格式说明", "收起格式说明")),
-        )
-        .child(when(
-            move || format_help.get(),
-            || {
-                micro_label_zh(
-                    "多值用逗号或分号分隔。regexp: 正则和 keyword: 关键词中的逗号会保留。",
-                )
-            },
-        ))
-        .child(condition_field(
-            "目标域名",
-            "rule-domains",
-            "full:api.example.com;geosite:cn",
-            domains,
-            error,
-        ))
-        .child(condition_field(
-            "目标 IP",
-            "rule-ips",
-            "192.0.2.0/24;2001:db8::/32",
-            ips,
-            error,
-        ))
-        .child(condition_field(
-            "目标端口",
-            "rule-ports",
-            "80,443,1000-2000",
-            ports,
-            error,
-        ))
-        .child(
-            text("来源与入站")
-                .ui_label()
-                .text_color(|| theme().foreground),
-        )
-        .child(condition_field(
-            "来源端口",
-            "rule-source-ports",
-            "1000-2000",
-            source_ports,
-            error,
-        ))
-        .child(condition_field(
-            "入站标签",
-            "rule-inbound-tags",
-            "socks-in;http-in",
-            inbound_tags,
-            error,
-        ))
-        .child(
-            text("连接协议")
-                .ui_label()
-                .text_color(|| theme().foreground),
-        )
-        .child(
-            view()
-                .flex_col()
-                .gap_1()
-                .child(micro_label_zh("网络协议"))
-                .child(
-                    radio_group().flex_row().flex_wrap().gap_2().children(
-                        [
-                            RuleNetwork::Any,
-                            RuleNetwork::Tcp,
-                            RuleNetwork::Udp,
-                            RuleNetwork::TcpUdp,
-                        ]
-                        .into_iter()
-                        .map(|option| {
-                            radio_chip(
-                                option.label(),
-                                "网络协议",
-                                || true,
-                                move || network.get() == option,
-                                move || network.set(option),
-                            )
-                        }),
-                    ),
-                ),
-        )
-        .child(
-            view()
-                .flex_col()
-                .gap_1()
-                .child(micro_label_zh("协议条件"))
-                .child(
-                    radio_group()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(radio_chip(
-                            "不限",
-                            "协议条件",
-                            || true,
-                            move || protocol.get().is_none(),
-                            move || protocol.set(None),
-                        ))
-                        .child(radio_chip(
-                            "HTTP",
-                            "协议条件",
-                            || true,
-                            move || protocol.get() == Some(RuleProtocol::Http),
-                            move || protocol.set(Some(RuleProtocol::Http)),
-                        ))
-                        .child(radio_chip(
-                            "TLS",
-                            "协议条件",
-                            || true,
-                            move || protocol.get() == Some(RuleProtocol::Tls),
-                            move || protocol.set(Some(RuleProtocol::Tls)),
-                        )),
-                )
-                .child(when(
-                    move || {
-                        protocol.get().is_some()
-                            && matches!(network.get(), RuleNetwork::Udp | RuleNetwork::TcpUdp)
-                    },
-                    || {
-                        text("协议条件只适用于 TCP，不能与 UDP 组合；请改为 TCP 或网络不限。")
-                            .test_id("rule-protocol-udp-warning")
-                            .text_xs()
-                            .text_color(destructive_color())
-                    },
-                ))
-                .child(when(
-                    move || protocol.get().is_some(),
-                    move || sniffing_guide(dialog),
-                )),
-        )
-}
-
-fn rule_dialog(dialog: RuleDialog, submit: Rc<dyn Fn()>, node_data: DataStore) -> impl IntoElement {
-    let RuleDialog {
-        open,
-        editing,
-        copying,
-        kind,
-        pattern,
-        action,
-        error,
-        advanced_open,
-        protocol,
-        fixed_node,
-        loaded_conditions,
-        ..
-    } = dialog;
-    let picker_missing = computed(move || {
-        let nodes = node_data.nodes();
-        fixed_node.with(|id| id.as_ref().is_some_and(|id| fixed_node_missing(&nodes, id)))
-    });
-    let title = move || {
-        if copying.get() {
-            "复制为新规则"
-        } else if editing.get().is_some() {
-            "编辑规则"
-        } else {
-            "添加规则"
-        }
-    };
-    let confirm_label = move || {
-        if editing.get().is_some() {
-            "保存"
-        } else {
-            "添加"
-        }
-    };
-    let close = move || open.set(false);
-    let confirm = submit;
-    super::shared::form_dialog(open, title, 460.0, move || {
-        let body = view()
-            .w_full()
-            .flex_col()
-            .gap_3()
-            .child(
-                view()
-                    .flex_col()
-                    .gap_1()
-                    .child(micro_label_zh("匹配目标"))
-                    .child(
-                        radio_group()
-                            .flex_row()
-                            .gap_2()
-                            .child(radio_chip(
-                                "域名",
-                                "匹配目标",
-                                || true,
-                                move || kind.get() == RuleKind::Domain,
-                                move || kind.set(RuleKind::Domain),
-                            ))
-                            .child(radio_chip(
-                                "IP",
-                                "匹配目标",
-                                || true,
-                                move || kind.get() == RuleKind::Ip,
-                                move || kind.set(RuleKind::Ip),
-                            ))
-                            .child(radio_chip(
-                                "端口",
-                                "匹配目标",
-                                || true,
-                                move || kind.get() == RuleKind::Port,
-                                move || kind.set(RuleKind::Port),
-                            )),
-                    )
-                    .child(
-                        text(move || kind.get().example())
-                            .text_xs()
-                            .font_family(mono_family)
-                            .text_color(move || theme().muted_foreground),
-                    ),
-            )
-            .child(
-                crate::ui::tech_input(pattern, "规则匹配内容", move |text: &str| {
-                    pattern.set(text.to_owned());
-                    error.set(None);
-                })
-                .test_id("rule-pattern")
-                .placeholder("输入匹配内容"),
-            )
-            .child(when(
-                move || protocol.get().is_some() && pattern.with(|text| text.trim().is_empty()),
-                || {
-                    text("只按协议匹配时，此处可留空。")
-                        .test_id("rule-protocol-only-hint")
-                        .text_xs()
-                        .text_color(move || theme().muted_foreground)
-                },
-            ))
-            .child(
-                view()
-                    .flex_col()
-                    .gap_1()
-                    .child(micro_label_zh("动作"))
-                    .child(
-                        radio_group()
-                            .flex_row()
-                            .gap_2()
-                            .child(radio_chip(
-                                "直连",
-                                "规则动作",
-                                || true,
-                                move || action.get() == RuleAction::Direct,
-                                move || action.set(RuleAction::Direct),
-                            ))
-                            .child(radio_chip(
-                                "代理",
-                                "规则动作",
-                                || true,
-                                move || action.get() == RuleAction::Proxy,
-                                move || action.set(RuleAction::Proxy),
-                            ))
-                            .child(radio_chip(
-                                "拦截",
-                                "规则动作",
-                                || true,
-                                move || action.get() == RuleAction::Block,
-                                move || action.set(RuleAction::Block),
-                            )),
-                    )
-                    .child(when(
-                        move || action.get() == RuleAction::Proxy,
-                        move || {
-                            view()
-                                .test_id("rule-fixed-node-row")
-                                .flex_col()
-                                .gap_1()
-                                .child(micro_label_zh("代理出口"))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            view()
-                                                .flex_1()
-                                                .min_w(px(180.0))
-                                                .child(node_picker::fixed_node_picker(fixed_node)),
-                                        )
-                                        .child(when(
-                                            move || fixed_node.get().is_some(),
-                                            move || {
-                                                compact_button(
-                                                    "跟随当前节点",
-                                                    || true,
-                                                    move || fixed_node.set(None),
-                                                )
-                                                .test_id("rule-fixed-node-follow")
-                                            },
-                                        )),
-                                )
-                                .child(when(
-                                    move || picker_missing.get(),
-                                    || {
-                                        text("固定节点已丢失，请重新选择或改为跟随当前节点")
-                                            .test_id("rule-fixed-node-missing")
-                                            .text_xs()
-                                            .text_color(warning_color)
-                                    },
-                                ))
-                                .child(
-                                    text("指定节点后，切换当前节点不会改变这条规则的出口。")
-                                        .text_xs()
-                                        .text_color(move || theme().muted_foreground),
-                                )
-                        },
-                    )),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        compact_button(
-                            "高级条件",
-                            || true,
-                            move || {
-                                advanced_open.update(|open| *open = !*open);
-                            },
-                        )
-                        .test_id("rule-advanced-toggle"),
-                    )
-                    .child(when(
-                        move || {
-                            !advanced_open.get()
-                                && loaded_conditions.with(|conditions| !conditions.is_empty())
-                        },
-                        move || {
-                            let count = loaded_conditions.with(advanced::conditions_count);
-                            micro_label_zh(format!("原有 {count} 项高级条件"))
-                        },
-                    )),
-            )
-            .child(when(
-                move || advanced_open.get(),
-                move || advanced_fields(dialog),
-            ))
-            .child(when(
-                move || copying.get(),
-                || {
-                    text("不能重复添加相同条件，请先修改匹配内容。")
-                        .text_xs()
-                        .text_color(move || theme().muted_foreground)
-                },
-            ))
-            .child(inline_error(error));
-        let actions = super::shared::dialog_footer(
-            close,
-            primary_button_dynamic(confirm_label, || true, {
-                let confirm = Rc::clone(&confirm);
-                move || confirm()
-            })
-            .into_element(),
-        );
-        (body.into_element(), actions.into_element())
-    })
-}
-
 fn dns_panel(
     draft: RoutingDraft,
     open_edit: EditDns,
     open_host: dns_settings::EditHost,
-    data: DataStore,
     session: KernelSession,
-    nav: Nav,
     toasts: Toasts,
 ) -> impl IntoElement {
-    let RoutingDraft { dns, dns_diag, .. } = draft;
+    let dns = draft.dns;
     let add = {
         let open_edit = open_edit.clone();
         move || open_edit(None)
@@ -2096,9 +1031,24 @@ fn dns_panel(
         .flex_col()
         .gap_3()
         .child(setting_card(vec![
-            text(DNS_SCOPE_NOTE)
-                .text_sm()
-                .text_color(move || theme().muted_foreground)
+            view()
+                .flex_col()
+                .gap_1()
+                .child(super::shared::fact_line(
+                    crate::ui::IconName::Routing,
+                    "路由匹配",
+                    "按下方配置 · 随内核重启生效",
+                ))
+                .child(super::shared::fact_line(
+                    crate::ui::IconName::Plug,
+                    "直连拨号",
+                    "系统 DNS · 不改变系统设置",
+                ))
+                .child(
+                    text("即使走代理，匹配 IP 规则也可能先在本机解析域名。")
+                        .ui_hint()
+                        .text_color(crate::ui::warning_color),
+                )
                 .into_element(),
             text(move || dns.with(evidence::draft_dns_fact))
                 .text_xs()
@@ -2153,7 +1103,6 @@ fn dns_panel(
         ]))
         .child(dns_list(dns, open_edit))
         .child(dns_settings::hosts_section(dns, open_host))
-        .child(dns_diag.panel(data, nav))
         .into_element()
 }
 
@@ -2291,7 +1240,7 @@ fn reorder_controls(
                 )
                 .child(
                     icon_button(IconName::ChevronDown, labels.1, down.clone())
-                        .disabled(move || index() + 1 >= len()),
+                        .disabled(move || index().saturating_add(1) >= len()),
                 )
         },
     )
@@ -2456,60 +1405,6 @@ mod dns_fact_tests {
         let running = dns_fact_from_config(&config);
         assert!(running.contains("1 台"), "{running}");
         assert!(running.contains("仅 IPv6"), "{running}");
-    }
-}
-
-#[cfg(test)]
-mod save_label_tests {
-    use super::rules_only_without_restart;
-    use xrz_model::{KernelConfigValues, RoutingMode, RuleAction, RuleKind, Settings};
-
-    fn config(mode: RoutingMode) -> KernelConfigValues {
-        let mut settings = Settings::default();
-        settings.routing.mode = mode;
-        KernelConfigValues::from_settings(&settings)
-    }
-
-    #[test]
-    fn inactive_mode_rule_only_changes_do_not_promise_restart() {
-        let global = config(RoutingMode::Global);
-        let mut rules_only = global.clone();
-        rules_only
-            .routing
-            .add_rule(RuleKind::Domain, "example.com", RuleAction::Direct)
-            .expect("add rule");
-        assert!(rules_only_without_restart(&global, &rules_only));
-
-        let direct = config(RoutingMode::Direct);
-        let mut direct_rules = direct.clone();
-        direct_rules
-            .routing
-            .add_rule(RuleKind::Domain, "example.com", RuleAction::Direct)
-            .expect("add rule");
-        assert!(rules_only_without_restart(&direct, &direct_rules));
-
-        let mut with_dns = rules_only.clone();
-        with_dns
-            .dns
-            .add_server("udp://1.1.1.1:53", Vec::new(), false)
-            .expect("add dns");
-        assert!(!rules_only_without_restart(&global, &with_dns));
-
-        let mut dns_only = global.clone();
-        dns_only
-            .dns
-            .add_server("udp://1.1.1.1:53", Vec::new(), false)
-            .expect("add dns");
-        assert!(!rules_only_without_restart(&global, &dns_only));
-
-        let rules = config(RoutingMode::Rules);
-        let mut rules_changed = rules.clone();
-        rules_changed
-            .routing
-            .add_rule(RuleKind::Domain, "example.com", RuleAction::Direct)
-            .expect("add rule");
-        assert!(!rules_only_without_restart(&rules, &rules_changed));
-        assert!(!rules_only_without_restart(&global, &global));
     }
 }
 

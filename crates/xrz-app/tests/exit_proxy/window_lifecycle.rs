@@ -7,7 +7,7 @@ use nsh_core::platform::Os;
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
-const SWITCH: &str = "role:switch[关闭窗口时隐藏到托盘]";
+const SWITCH: &str = "label:关闭主窗口：隐藏到托盘";
 const EXIT_UI: &str = "text:/正在退出|退出未完成|清理完成，正在退出/";
 
 fn start_with_os(os: Os) -> Headless {
@@ -147,9 +147,15 @@ fn close_exits_when_hide_preference_is_off() {
     let (_guard, mut app) = start_with_settings("window-lifecycle-pref-off", Os::Windows, true);
     let dir = PathBuf::from(std::env::var_os("XUN_DESKTOP_DATA_DIR").expect("数据目录已隔离"));
     let store = xrz_model::Store::new(&dir);
-    app.press(SWITCH).expect("关闭隐藏偏好");
-    app.wait_for_within("text:/关闭主窗口将退出应用/", Duration::from_secs(10))
-        .expect("说明关闭将退出");
+    app.press("label:关闭主窗口：退出应用")
+        .expect("关闭隐藏偏好");
+    assert_eq!(
+        app.screen()
+            .accessibility_state("label:关闭主窗口：退出应用")
+            .unwrap()
+            .checked,
+        Some(nsh_core::Checked::True)
+    );
     let saved = store.load_settings();
     assert!(!saved.close_to_tray && !saved.start_minimized);
     assert_eq!(

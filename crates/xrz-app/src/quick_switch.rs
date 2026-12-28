@@ -4,8 +4,9 @@ use crate::probes::ProbeService;
 use crate::session::{KernelSession, Phase};
 use crate::switch::{self, RUNTIME_SWITCH_COST, SwitchFlow};
 use crate::ui::{
-    Toasts, Typography, app_dialog_named, clear_search, compact_button, dialog_card, hover_tooltip,
-    icons::favorite_star, micro_label_zh, motion, no_matching_nodes, status_label, warning_color,
+    IconName, Toasts, Typography, app_dialog_named, clear_search, compact_button, dialog_card,
+    hover_tooltip, icon_dynamic, icons::favorite_star, keycap, micro_label_zh, motion,
+    no_matching_nodes, status_label, warning_color,
 };
 use nsh_base::{CommandApi, CommandEntry, CommandItem, command, theme};
 use nsh_core::prelude::*;
@@ -93,7 +94,7 @@ fn picker(open: Signal<bool>, query: Signal<String>, width: f32) -> impl IntoEle
     let unfiltered_height = signal(0.0_f32);
     let has_match = signal(true);
     let favorites_only = signal(false);
-    let session_for_running = session.clone();
+    let searching = computed(move || !query.with(String::is_empty));
     let filter_data = data.clone();
     let filtered_nodes = computed(move || {
         let preferences = filter_data.node_prefs();
@@ -184,33 +185,29 @@ fn picker(open: Signal<bool>, query: Signal<String>, width: f32) -> impl IntoEle
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(text("切换节点").ui_section())
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(dynamic(move || {
-                            let count = filtered_nodes.with(|(_, indices)| indices.len());
-                            micro_label_zh(format!("共 {count} 个节点")).into_element()
-                        }))
-                        .child(
-                            compact_button(
-                                move || {
-                                    if favorites_only.get() {
-                                        "显示全部".to_owned()
-                                    } else {
-                                        "仅收藏".to_owned()
-                                    }
-                                },
-                                || true,
-                                move || {
-                                    favorites_only.set(!favorites_only.get_untracked());
-                                    focus_search();
-                                },
-                            )
-                            .test_id("quick-favorites"),
-                        ),
+                    text(move || {
+                        let count = filtered_nodes.with(|(_, indices)| indices.len());
+                        format!("切换节点 · {count}")
+                    })
+                    .ui_section(),
+                )
+                .child(
+                    compact_button(
+                        move || {
+                            if favorites_only.get() {
+                                "显示全部"
+                            } else {
+                                "仅收藏"
+                            }
+                        },
+                        || true,
+                        move || {
+                            favorites_only.set(!favorites_only.get_untracked());
+                            focus_search();
+                        },
+                    )
+                    .test_id("quick-favorites"),
                 ),
         );
     let picker = command()
@@ -256,37 +253,12 @@ fn picker(open: Signal<bool>, query: Signal<String>, width: f32) -> impl IntoEle
         .on_query_change(move |text: &SharedString| {
             query.set(text.to_string());
         })
-        .footer(dynamic(move || {
-            let running = session_for_running.clone();
-            view()
-                .w_full()
-                .px_3()
-                .pt_2()
-                .flex_col()
-                .flex_grow(1.0)
-                .justify_end()
-                .gap_1()
-                .child(dynamic(move || {
-                    micro_label_zh(if let Some(reason) = blocker.get() {
-                        reason
-                    } else if has_match.get() {
-                        "↑↓ 选择 · Enter 切换 · Esc 清空或关闭"
-                    } else if query.with(String::is_empty) {
-                        "Esc 关闭"
-                    } else {
-                        "Esc 清空搜索"
-                    })
-                }))
-                .child(when(
-                    move || {
-                        blocker.get().is_none()
-                            && has_match.get()
-                            && running.phase() == Phase::Running
-                    },
-                    || micro_label_zh(RUNTIME_SWITCH_COST).into_element(),
-                ))
-                .into_element()
-        }))
+        .footer(switch_footer(
+            searching,
+            has_match,
+            blocker,
+            session.clone(),
+        ))
         .on_select({
             let (data, session, flow, toasts) =
                 (data.clone(), session.clone(), flow.clone(), toasts.clone());
@@ -304,6 +276,88 @@ fn picker(open: Signal<bool>, query: Signal<String>, width: f32) -> impl IntoEle
         })
         .on_cancel(move || open.set(false));
     card.child(picker)
+}
+
+fn switch_footer(
+    searching: Memo<bool>,
+    has_match: Signal<bool>,
+    blocker: Memo<Option<&'static str>>,
+    session: KernelSession,
+) -> View {
+    let can_switch = computed(move || blocker.get().is_none() && has_match.get());
+    let key = |glyph| keycap(icon_dynamic(glyph, 12.0, || theme().foreground));
+    let keys = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .child(when(can_switch, move || {
+            shortcut(
+                "上下键选择节点",
+                "选择",
+                [key(IconName::ArrowUp), key(IconName::ArrowDown)],
+            )
+        }))
+        .child(when(can_switch, move || {
+            shortcut("Enter 切换", "切换", [key(IconName::Enter)])
+        }))
+        .child(dynamic(move || {
+            let (label, action) = if searching.get() {
+                ("Esc 清空搜索", "清空")
+            } else {
+                ("Esc 关闭", "关闭")
+            };
+            let esc = keycap(text("Esc").text_xs().text_color(|| theme().foreground));
+            shortcut(label, action, [esc])
+        }));
+    view()
+        .w_full()
+        .px_3()
+        .pt_2()
+        .flex_grow(1.0)
+        .justify_end()
+        .child(
+            view()
+                .test_id("quick-switch-hints")
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(keys)
+                .child(dynamic(move || {
+                    if let Some(reason) = blocker.get() {
+                        return micro_label_zh(reason).into_element();
+                    }
+                    if can_switch.get() && session.phase() == Phase::Running {
+                        return view()
+                            .accessible(true)
+                            .label(RUNTIME_SWITCH_COST)
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(icon_dynamic(IconName::Refresh, 14.0, warning_color))
+                            .child(micro_label_zh("内核重启，代理短暂中断"))
+                            .into_element();
+                    }
+                    view().hidden().into_element()
+                })),
+        )
+}
+
+fn shortcut(
+    label: &'static str,
+    action: &'static str,
+    keys: impl IntoIterator<Item = View>,
+) -> View {
+    view()
+        .accessible(true)
+        .label(label)
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .children(keys)
+        .child(micro_label_zh(action))
 }
 
 fn switch_row(

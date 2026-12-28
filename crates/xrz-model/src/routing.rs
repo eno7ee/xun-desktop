@@ -746,9 +746,14 @@ impl RoutingPrefs {
     }
 
     pub fn active_rules(&self) -> impl Iterator<Item = &RoutingRule> {
+        self.indexed_active_rules().map(|(_, rule)| rule)
+    }
+
+    pub fn indexed_active_rules(&self) -> impl Iterator<Item = (usize, &RoutingRule)> {
         self.rules
             .iter()
-            .filter(|rule| rule.enabled && !rule.resolved_conditions().is_empty())
+            .enumerate()
+            .filter(|(_, rule)| rule.enabled && !rule.resolved_conditions().is_empty())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -892,8 +897,14 @@ impl RoutingPrefs {
     }
 
     pub fn add_preset(&mut self, preset: &RulePreset) -> (usize, usize) {
+        let result = self.insert_preset(preset);
+        (result.added.len(), result.skipped)
+    }
+
+    pub fn insert_preset(&mut self, preset: &RulePreset) -> PresetInsertion {
         let mut added: Vec<RoutingRule> = Vec::new();
         let mut skipped = 0;
+        let mut conflicts = Vec::new();
         for item in preset.rules {
             let identity = rule_identity(&RoutingRule {
                 id: String::new(),
@@ -904,12 +915,19 @@ impl RoutingPrefs {
                 conditions: RuleConditions::default(),
                 fixed_node_id: None,
             });
-            let exists = self
+            if let Some((index, rule)) = self
                 .rules
                 .iter()
-                .chain(added.iter())
-                .any(|rule| rule_identity(rule) == identity);
-            if exists {
+                .enumerate()
+                .find(|(_, rule)| rule_identity(rule) == identity)
+            {
+                if rule.action != item.action || !rule.enabled || rule.fixed_node_id.is_some() {
+                    conflicts.push(index);
+                }
+                skipped += 1;
+                continue;
+            }
+            if added.iter().any(|rule| rule_identity(rule) == identity) {
                 skipped += 1;
                 continue;
             }
@@ -924,25 +942,27 @@ impl RoutingPrefs {
             });
         }
         let count = added.len();
-        if count > 0 {
-            let position = if preset.id == "cn-direct" {
-                self.rules
-                    .iter()
-                    .rposition(|rule| {
-                        rule.action == RuleAction::Proxy
-                            && RULE_PRESETS.iter().flat_map(|p| p.rules).any(|item| {
-                                item.action == RuleAction::Proxy
-                                    && item.kind == rule.kind
-                                    && item.pattern == rule.pattern
-                            })
-                    })
-                    .map_or(0, |index| index + 1)
-            } else {
-                0
-            };
-            self.rules.splice(position..position, added);
+        let position = if preset.id == "cn-direct" {
+            self.rules
+                .iter()
+                .rposition(|rule| {
+                    rule.action == RuleAction::Proxy
+                        && RULE_PRESETS.iter().flat_map(|p| p.rules).any(|item| {
+                            item.action == RuleAction::Proxy
+                                && item.kind == rule.kind
+                                && item.pattern == rule.pattern
+                        })
+                })
+                .map_or(0, |index| index + 1)
+        } else {
+            0
+        };
+        self.rules.splice(position..position, added);
+        PresetInsertion {
+            added: position..position + count,
+            skipped,
+            conflicts,
         }
-        (count, skipped)
     }
 
     pub fn export_rules_json(&self) -> Result<String, String> {
@@ -2708,6 +2728,13 @@ pub struct PresetRule {
     pub action: RuleAction,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetInsertion {
+    pub added: std::ops::Range<usize>,
+    pub skipped: usize,
+    pub conflicts: Vec<usize>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct RulePreset {
     pub id: &'static str,
@@ -3789,6 +3816,16 @@ mod tests {
         assert_eq!(prefs.rules[proxy_count].pattern, "geosite:cn");
         assert_eq!(prefs.rules[proxy_count + 1].pattern, "geoip:cn");
         assert_eq!(prefs.rules[proxy_count + 2].pattern, "geoip:private");
+    }
+
+    #[test]
+    fn preset_conflict_preserves_existing_action_and_reports_position() {
+        let mut prefs = RoutingPrefs::default();
+        prefs.rules[0].action = RuleAction::Block;
+        let result = prefs.insert_preset(&super::RULE_PRESETS[0]);
+        assert_eq!(result.conflicts, [0]);
+        assert_eq!(result.added, 0..1);
+        assert_eq!(prefs.rules[1].action, RuleAction::Block);
     }
 
     #[test]

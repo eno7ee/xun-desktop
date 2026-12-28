@@ -158,11 +158,7 @@ pub fn sysproxy_choice() -> impl IntoElement {
                         }),
                 ),
         )
-        .child(
-            crate::ui::quiet_button("适用范围", move || scope_open.set(!scope_open.get()))
-                .accessibility_label("适用范围")
-                .expanded(move || Some(scope_open.get())),
-        )
+        .child(crate::ui::detail_button(scope_open, "适用范围", "适用范围"))
         .child(dynamic(move || {
             let change = change.clone();
             if hint_proxy.pending().is_none() && hint_proxy.port_hint().is_some() {

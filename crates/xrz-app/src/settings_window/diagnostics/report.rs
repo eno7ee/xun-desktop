@@ -1,132 +1,359 @@
-use crate::data::DataStore;
-use crate::events::{EventKind, Events};
-use crate::proxy::ProxyService;
-use crate::session::KernelSession;
-use crate::ui::{Toasts, copy_with_toast, save_private};
-use nsh_base::alert_dialog;
+use super::Tab;
+use super::snapshot::{Check, Snapshot, Sources, Status};
+use crate::settings_window::shared::{
+    dialog_footer, fact_line, form_dialog, section_scroll, setting_group,
+};
+use crate::ui::{self, IconName, Toasts, Typography, copy_with_toast, save_private};
+use nsh_base::theme;
 use nsh_core::prelude::*;
+use std::fmt::Write;
 
-#[cfg(not(target_arch = "wasm32"))]
-fn kernel_version() -> String {
-    use crate::updater::{InstalledKernel, Updater};
-    match use_context::<Updater>().map(|u| u.installed()) {
-        Some(InstalledKernel::Found { version, .. }) => format!(
-            "{}.{}.{}{}",
-            version.major,
-            version.minor,
-            version.patch,
-            if version.pre.is_some() {
-                "（预发布）"
+impl Snapshot {
+    fn markdown(&self) -> String {
+        let env = &self.environment;
+        let session = &self.session;
+        let saved = &self.saved;
+        let probe = &self.probe;
+        let mut out = format!(
+            "# XUN Desktop · 脱敏诊断 v{}\n\n\
+             - 环境：{} {} · 应用 {} · 内核 {}\n\
+             - 内核：{} · 系统代理：{}\n\
+             - 近期事件：{} 条，其中失败 {} 条\n\
+             - 日志：保留 {} 行（错误 {}、警告 {}），丢弃 {} 行\n\n\
+             ## 已保存配置\n\n\
+             - 节点：{} 个 · {} · 规则启用 {}/{}\n\
+             - DNS：{}\n\
+             - 记录级别：{} · 探测偏好：{}\n\n\
+             ## 所选节点上次检测\n\n{}",
+            self.schema_version,
+            env.os,
+            env.arch,
+            env.app,
+            env.kernel,
+            session.phase,
+            session.system_proxy,
+            session.retained_events,
+            session.failure_events,
+            session.retained_logs,
+            session.error_logs,
+            session.warning_logs,
+            session.dropped_logs,
+            saved.nodes,
+            saved.mode.label(),
+            saved.enabled_rules,
+            saved.total_rules,
+            saved.dns_description(),
+            saved.log_level,
+            saved.probe_mode,
+            probe.summary,
+        );
+        if let Some(age) = probe.age {
+            let _ = write!(out, " · {age}");
+        }
+        if let Some(same) = session.selected_is_running_node {
+            out.push_str(if same {
+                " · 与运行节点标识一致"
             } else {
-                ""
+                " · 与运行节点不同"
+            });
+        }
+        if !probe.checks.is_empty() {
+            out.push_str("\n\n| 检测项 | 结果 |\n|---|---|");
+            for check in &probe.checks {
+                let _ = write!(out, "\n| {} | {} |", check.layer, check.reading());
             }
-        ),
-        Some(InstalledKernel::Missing) => "未安装".into(),
-        Some(InstalledKernel::Unusable { .. }) => "不可用".into(),
-        _ => "未知".into(),
+        }
+        out.push_str("\n\n仅含本地状态摘要；不含原始日志、事件正文、节点名、地址、路径或凭据。");
+        out
     }
 }
 
-fn last_probe(data: &DataStore) -> String {
-    use crate::probes::{ProbeService, ProbeState, ReadingAge, probe_summary};
-    let Some(node) = data.current_node() else {
-        return "未选择节点".into();
-    };
-    let Some(probe) = use_context::<ProbeService>().and_then(|service| service.state_of(&node.id))
-    else {
-        return "未检测".into();
-    };
-    let verdict = match probe.state {
-        ProbeState::Running(_) => return "检测中".into(),
-        ProbeState::Failed(_) => "检测任务失败",
-        ProbeState::Done(report) => probe_summary(&report).0,
-    };
-    let age = ReadingAge::at(probe.at).label();
-    if age.is_empty() {
-        verdict.into()
-    } else {
-        format!("{verdict}（{age}）")
+pub(super) fn actions(source: Sources, toasts: Toasts, preview: Preview) -> impl IntoElement {
+    let preview_source = source.clone();
+    let preview_toasts = toasts.clone();
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(
+            ui::compact_button(
+                "复制给 AI",
+                || true,
+                move || copy_with_toast(&toasts, source.capture().markdown(), "已复制脱敏摘要"),
+            )
+            .test_id("copy-agent-summary"),
+        )
+        .child(ui::quiet_button("预览报告…", move || {
+            preview.show(&preview_source, &preview_toasts);
+        }))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Preview {
+    open: Signal<bool>,
+    documents: Stored<(String, String)>,
+}
+
+impl Preview {
+    pub fn new() -> Self {
+        Self {
+            open: signal(false),
+            documents: stored(Default::default()),
+        }
     }
-}
 
-fn snapshot() -> String {
-    let data = use_context::<DataStore>().expect("DataStore");
-    let session = use_context::<KernelSession>().expect("KernelSession");
-    let proxy = use_context::<ProxyService>().expect("ProxyService");
-    let events = use_context::<Events>().expect("Events");
-    let settings = data.settings();
-    let last = last_probe(&data);
-    let proxy_state = if proxy.unreadable() || proxy.missing_snapshot() {
-        "状态未知"
-    } else if proxy.needs_recovery() || proxy.blocked() || proxy.timed_out() {
-        "需核对"
-    } else if proxy.pending().is_some() {
-        "操作中"
-    } else if proxy.takeover_unconfirmed() {
-        "需核对"
-    } else if proxy.active() {
-        "本次已接管"
-    } else if proxy.port_hint().is_some() {
-        "不可用"
-    } else {
-        "本次未接管"
-    };
-    let failures = events.list().with(|items| {
-        items
-            .iter()
-            .filter(|e| e.kind == EventKind::Failure)
-            .count()
-    });
-    #[cfg(not(target_arch = "wasm32"))]
-    let version = kernel_version();
-    #[cfg(target_arch = "wasm32")]
-    let version = "未知";
-    format!(
-        "XUN Desktop {} · {} {}\n内核 {version} · {}\n系统代理：{proxy_state}\n节点：{} 个 · 已保存分流：{}（启用 {} 条）\nDNS：{} 个自定义服务器 · {}\n所选节点上次检测：{last}\n近期异常事件：{failures} 条 · 日志丢弃：{} 行\n\n不含节点名称、地址、凭据、路径或日志原文。",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        session.phase().label(),
-        data.nodes().len(),
-        settings.routing.mode.label(),
-        settings.routing.rules.iter().filter(|r| r.enabled).count(),
-        settings.dns.servers.len(),
-        settings.dns.query_strategy.label(),
-        session.logs_dropped()
-    )
-}
-
-pub(super) fn preview() {
-    let toasts = use_context::<Toasts>().expect("Toasts");
-    let report = snapshot();
-    spawn(async move {
-        let Ok(answer) = alert_dialog()
-            .title("脱敏诊断报告")
-            .description(report.clone())
-            .cancel("cancel", "取消")
-            .action("save", "导出报告…")
-            .action("copy", "复制报告")
-            .show()
-            .await
-        else {
+    pub fn show(self, source: &Sources, toasts: &Toasts) {
+        let snapshot = source.capture();
+        let Ok(json) = serde_json::to_string_pretty(&snapshot) else {
+            toasts.failure("无法生成报告", "请重新打开诊断后重试");
             return;
         };
-        match answer.action.as_deref() {
-            Some("copy") => copy_with_toast(&toasts, report, "已复制脱敏诊断报告"),
-            Some("save") => {
-                save_private(
-                    &toasts,
-                    file_dialog()
-                        .title("导出脱敏诊断报告")
-                        .file_name("xun-desktop-diagnostics.txt")
-                        .button_label("导出"),
-                    report.into_bytes(),
-                    "报告导出失败",
-                    |_| "已导出脱敏诊断报告".to_owned(),
-                )
-                .await;
-            }
-            _ => {}
+        self.documents.replace((snapshot.markdown(), json));
+        self.open.set(true);
+    }
+
+    pub fn dialog(self, toasts: Toasts) -> impl IntoElement {
+        let close = move || self.open.set(false);
+        let owner = nsh_core::element::reactive::Owner::current();
+        form_dialog(
+            self.open,
+            || "脱敏诊断报告",
+            640.0,
+            move || {
+                let (markdown, json) = self.documents.get();
+                let as_json = signal(false);
+                let document = computed(move || {
+                    if as_json.get() {
+                        (json.clone(), "json")
+                    } else {
+                        (markdown.clone(), "md")
+                    }
+                });
+                let start = element_ref();
+                let body = text(move || document.get().0)
+                    .element_ref(&start)
+                    .test_id("diagnostic-preview")
+                    .ui_data()
+                    .text_color(|| theme().foreground)
+                    .select_text();
+                let copy_toasts = toasts.clone();
+                let save_toasts = toasts.clone();
+                let copy = move || {
+                    let (report, _) = document.get();
+                    owner.run(|| copy_with_toast(&copy_toasts, report, "已复制脱敏诊断报告"));
+                    close();
+                };
+                let save = move || {
+                    let toasts = save_toasts.clone();
+                    let (report, extension) = document.get();
+                    close();
+                    owner.run(|| {
+                        spawn(async move {
+                            save_private(
+                                &toasts,
+                                file_dialog()
+                                    .title("导出脱敏诊断报告")
+                                    .file_name(format!("xun-desktop-diagnostics.{extension}"))
+                                    .button_label("导出"),
+                                report.into_bytes(),
+                                "报告导出失败",
+                                |_| "已导出脱敏诊断报告".to_owned(),
+                            )
+                            .await;
+                        });
+                    });
+                };
+                let format = ui::segmented_choice(
+                    "报告格式",
+                    [(false, "Markdown", "Markdown"), (true, "JSON", "JSON")],
+                    move || as_json.get(),
+                    || true,
+                    move |selected| {
+                        as_json.set(selected);
+                        start.reveal(
+                            nsh_core::RevealOptions::default()
+                                .vertical(nsh_core::ScrollAlignment::Start)
+                                .animated(false),
+                        );
+                    },
+                );
+                let buttons = dialog_footer(
+                    close,
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(ui::default_button("导出报告…", || true, save))
+                        .child(ui::primary_button("复制报告", || true, copy))
+                        .into_element(),
+                );
+                let actions = view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .child(format)
+                    .child(buttons);
+                (body.into_element(), actions.into_element())
+            },
+        )
+    }
+}
+
+fn reading(check: &Check, recent: bool) -> View {
+    let (glyph, tint) = match check.status {
+        Status::Passed => (IconName::Check, ui::success_color()),
+        Status::Unavailable | Status::Skipped | Status::Unverified => {
+            (IconName::Info, theme().muted_foreground)
         }
-    });
+        Status::NoResponse => (IconName::Info, ui::warning_color()),
+        _ => (IconName::Clear, ui::destructive_color()),
+    };
+    view()
+        .flex_col()
+        .flex_1()
+        .min_w(px(116.0))
+        .items_center()
+        .gap_1()
+        .child(ui::icon(
+            glyph,
+            20.0,
+            if recent {
+                tint
+            } else {
+                theme().muted_foreground
+            },
+        ))
+        .child(
+            text(check.layer)
+                .ui_label()
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(check.reading())
+                .ui_data()
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
+pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
+    let snapshot = computed(move || source.capture());
+    section_scroll(vec![
+        setting_group(
+            "所选节点",
+            "上次检测",
+            vec![
+                dynamic(move || {
+                    snapshot.with(|s| {
+                        let probe = &s.probe;
+                        let mut panel = view()
+                            .test_id("diagnostic-probe")
+                            .flex_col()
+                            .gap_3()
+                            .child(fact_line(
+                                IconName::Nodes,
+                                probe.summary,
+                                probe.age.unwrap_or(""),
+                            ));
+                        if s.session.selected_is_running_node == Some(false) {
+                            panel = panel.child(
+                                text("所选节点与运行节点不同")
+                                    .ui_hint()
+                                    .text_color(ui::warning_color),
+                            );
+                        }
+                        if !probe.checks.is_empty() {
+                            panel = panel.child(
+                                view().flex_row().flex_wrap().gap_2().children(
+                                    probe
+                                        .checks
+                                        .iter()
+                                        .map(|c| reading(c, probe.age == Some("近期"))),
+                                ),
+                            );
+                        }
+                        panel
+                    })
+                })
+                .into_element(),
+            ],
+        )
+        .into_element(),
+        setting_group(
+            "本次会话",
+            "",
+            vec![
+                fact_line(IconName::Kernel, "内核", move || {
+                    snapshot.with(|s| format!("{} · {}", s.environment.kernel, s.session.phase))
+                })
+                .into_element(),
+                fact_line(IconName::Plug, "系统代理", move || {
+                    snapshot.with(|s| s.session.system_proxy)
+                })
+                .into_element(),
+                fact_line(IconName::Logs, "保留日志", move || {
+                    snapshot.with(|s| {
+                        format!(
+                            "错误 {} · 警告 {}",
+                            s.session.error_logs, s.session.warning_logs
+                        )
+                    })
+                })
+                .into_element(),
+                ui::hairline().into_element(),
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(ui::compact_button(
+                        move || {
+                            snapshot.with(|s| {
+                                format!(
+                                    "事件 {} · 失败 {}",
+                                    s.session.retained_events, s.session.failure_events
+                                )
+                            })
+                        },
+                        || true,
+                        move || tab.set(Tab::Events),
+                    ))
+                    .child(ui::compact_button(
+                        move || {
+                            snapshot.with(|s| {
+                                format!(
+                                    "日志 {} 行 · 丢弃 {}",
+                                    s.session.retained_logs, s.session.dropped_logs
+                                )
+                            })
+                        },
+                        || true,
+                        move || tab.set(Tab::Logs),
+                    ))
+                    .into_element(),
+            ],
+        )
+        .into_element(),
+        setting_group(
+            "已保存配置",
+            "",
+            vec![
+                fact_line(IconName::Routing, "分流", move || {
+                    snapshot.with(|s| {
+                        format!(
+                            "{} · 启用 {}/{}",
+                            s.saved.mode.label(),
+                            s.saved.enabled_rules,
+                            s.saved.total_rules
+                        )
+                    })
+                })
+                .into_element(),
+                fact_line(IconName::Panels, "DNS", move || {
+                    snapshot.with(|s| s.saved.dns_description())
+                })
+                .into_element(),
+            ],
+        )
+        .into_element(),
+    ])
 }

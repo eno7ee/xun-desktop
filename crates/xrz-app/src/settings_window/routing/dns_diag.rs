@@ -13,7 +13,7 @@ use xrz_model::routing::{DnsPlanReason, DnsResolutionPlan};
 use xrz_model::{DnsPrefs, QueryStrategy, RoutingPrefs};
 
 use crate::data::DataStore;
-use crate::nav::{Nav, SettingsSection};
+use crate::nav::Nav;
 use crate::session::KernelSession;
 use crate::settings_window::shared::{setting_card, setting_row, setting_row_dynamic_hint};
 use crate::ui::{
@@ -109,7 +109,16 @@ impl Panel {
         panel
     }
 
-    pub(super) fn panel(self, data: DataStore, nav: Nav) -> impl IntoElement {
+    pub(super) fn panel(
+        self,
+        data: DataStore,
+        nav: Nav,
+        tab: Signal<super::Tab>,
+    ) -> impl IntoElement {
+        let configured = computed(move || {
+            self.dns
+                .with(|dns| !dns.servers.is_empty() || !dns.hosts.is_empty())
+        });
         let run: Rc<dyn Fn()> = Rc::new({
             let data = data.clone();
             move || self.run(&data)
@@ -119,7 +128,9 @@ impl Panel {
         let cancel: Rc<dyn Fn()> = Rc::new(move || self.cancel());
         let running = move || matches!(self.state.get(), State::Running);
         let run_label = move || {
-            if running() {
+            if !configured.get() {
+                "配置 DNS"
+            } else if running() {
                 "诊断中…"
             } else {
                 "诊断解析"
@@ -129,7 +140,11 @@ impl Panel {
             self.target.set(text.to_owned());
             self.invalidate();
         })
-        .on_submit(move |_: &str| submit_run())
+        .on_submit(move |_: &str| {
+            if configured.get() {
+                submit_run()
+            }
+        })
         .test_id("dns-diag-target")
         .placeholder("example.com");
         let plan_target = self.target;
@@ -223,7 +238,6 @@ impl Panel {
             .flex_col()
             .gap_3()
             .child(setting_card(vec![
-                micro_label_zh("DNS 诊断").into_element(),
                 setting_row("目标域名", target_input, "不含协议、端口或路径").into_element(),
                 setting_row("诊断范围", scope_select, "").into_element(),
                 text(move || plan_dns.with(|dns| scope_preview(dns, self.selected.get())))
@@ -231,10 +245,15 @@ impl Panel {
                     .text_sm()
                     .text_color(move || theme().foreground)
                     .into_element(),
-                text("诊断解析、在域名框按回车或重试可能发起真实 DNS 查询。仅用 DNS 草稿，不改运行配置。")
-                    .text_sm()
-                    .text_color(move || theme().muted_foreground)
-                    .into_element(),
+                when(
+                    move || plan_dns.with(|dns| !dns.servers.is_empty()),
+                    || {
+                        text("仅用 DNS 草稿 · 诊断解析、回车或重试可能发起真实 DNS 查询")
+                            .text_sm()
+                            .text_color(warning_color)
+                    },
+                )
+                .into_element(),
                 view()
                     .flex_row()
                     .flex_wrap()
@@ -242,9 +261,7 @@ impl Panel {
                     .justify_end()
                     .gap_3()
                     .child(when(running, || {
-                        micro_label_zh(format!(
-                            "一次性子进程，可取消，最多 {DIAG_BUDGET_SECS} 秒"
-                        ))
+                        micro_label_zh(format!("最多 {DIAG_BUDGET_SECS} 秒"))
                     }))
                     .child(when(running, move || {
                         let cancel = Rc::clone(&cancel);
@@ -252,7 +269,13 @@ impl Panel {
                     }))
                     .child(default_button_dynamic(run_label, move || !running(), {
                         let run = Rc::clone(&run);
-                        move || run()
+                        move || {
+                            if configured.get() {
+                                run()
+                            } else {
+                                tab.set(super::Tab::Dns)
+                            }
+                        }
                     }))
                     .into_element(),
             ]))
@@ -290,46 +313,54 @@ impl Panel {
                 when(
                     move || !show_config.get() && running_config.with(Option::is_none),
                     || micro_label_zh("暂无运行快照"),
-                ).into_element(),
+                )
+                .into_element(),
             ))
-            .child(when(move || show_config.get(), move || {
-                view()
-                    .test_id("dns-diag-running-fact")
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        text("诊断不使用节点或用户分流规则，运行快照仅供对照。")
+            .child(when(
+                move || show_config.get(),
+                move || {
+                    view()
+                        .test_id("dns-diag-running-fact")
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            text("诊断不使用节点或用户分流规则，运行快照仅供对照。")
+                                .text_xs()
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(
+                            text(move || {
+                                plan_dns.with(|dns| {
+                                    if dns.servers.is_empty() {
+                                        evidence::draft_dns_fact(dns)
+                                    } else {
+                                        format!(
+                                            "当前草稿 DNS：{} 台 · {}",
+                                            dns.servers.len(),
+                                            evidence::diagnostic_config_fact(dns, None)
+                                        )
+                                    }
+                                })
+                            })
+                            .text_xs()
+                            .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            text(move || {
+                                running_config.with(|config| match config {
+                                    Some(config) => format!(
+                                        "启动快照：{}\n{}",
+                                        evidence::dns_fact_from_config(config),
+                                        evidence::route_fact_from_config(config)
+                                    ),
+                                    None => "无运行快照可对照".to_owned(),
+                                })
+                            })
                             .text_xs()
                             .text_color(move || theme().muted_foreground),
-                    )
-                    .child(
-                        text(move || plan_dns.with(|dns| {
-                            if dns.servers.is_empty() {
-                                evidence::draft_dns_fact(dns)
-                            } else {
-                                format!(
-                                    "当前草稿 DNS：{} 台 · {}",
-                                    dns.servers.len(),
-                                    evidence::diagnostic_config_fact(dns, None)
-                                )
-                            }
-                        }))
-                        .text_xs()
-                        .text_color(move || theme().foreground),
-                    )
-                    .child(
-                        text(move || running_config.with(|config| match config {
-                            Some(config) => format!(
-                                "启动快照：{}\n{}",
-                                evidence::dns_fact_from_config(config),
-                                evidence::route_fact_from_config(config)
-                            ),
-                            None => "无运行快照可对照".to_owned(),
-                        }))
-                        .text_xs()
-                        .text_color(move || theme().muted_foreground),
-                    )
-            }))
+                        )
+                },
+            ))
             .into_element()
     }
 
@@ -586,7 +617,7 @@ fn dns_plan_card(plan: DnsResolutionPlan, target: String, dns: &DnsPrefs) -> imp
             .gap_1()
             .child(micro_label_zh(format!("完整草稿预计解析顺序 · {target}")))
             .child(
-                text("本地预览不发起查询，不随诊断范围改变。")
+                text("本地预览 · 不查询 · 与所选范围无关")
                     .text_xs()
                     .text_color(move || theme().muted_foreground),
             )
@@ -613,7 +644,7 @@ fn dns_plan_card(plan: DnsResolutionPlan, target: String, dns: &DnsPrefs) -> imp
                     .into_element(),
             );
         }
-        for server in plan.servers {
+        for (position, server) in plan.servers.into_iter().enumerate() {
             let reason = plan_reason(server.reason, dns.servers.len());
             let endpoint = server
                 .endpoint
@@ -632,6 +663,21 @@ fn dns_plan_card(plan: DnsResolutionPlan, target: String, dns: &DnsPrefs) -> imp
                     .items_center()
                     .flex_wrap()
                     .gap_2()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .min_w(px(44.0))
+                            .child(
+                                text(format!("{:02}", position + 1))
+                                    .ui_data()
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .child(icon_dynamic(IconName::ChevronRight, 12.0, || {
+                                theme().muted_foreground
+                            })),
+                    )
                     .child(
                         text(format!("#{} {}", server.index + 1, server.address))
                             .text_sm()
@@ -664,11 +710,7 @@ fn failure_actions(nav: Nav, retry: Rc<dyn Fn()>) -> AnyElement {
         .flex_wrap()
         .gap_2()
         .child(default_button("重试", || true, move || retry()))
-        .child(default_button(
-            "查看日志",
-            || true,
-            move || nav.open_settings_at(SettingsSection::Diagnostics),
-        ))
+        .child(default_button("查看日志", || true, move || nav.open_logs()))
         .into_element()
 }
 

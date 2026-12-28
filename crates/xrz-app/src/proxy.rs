@@ -138,9 +138,9 @@ fn aggregate_hint_for(
     if readonly_checking {
         return Some(
             if network_changed {
-                "网络已变化，正在只读核对系统代理；核对完成前不作接管结论。"
+                "网络已变化 · 正在只读核对…"
             } else {
-                "正在只读核对系统代理；核对完成前不作接管结论。"
+                "正在只读核对系统代理…"
             }
             .to_owned(),
         );
@@ -154,7 +154,7 @@ fn aggregate_hint_for(
         ));
     }
     if network_changed {
-        return Some("网络已变化，系统代理待只读核对确认；核对完成前不作接管结论。".to_owned());
+        return Some("网络已变化 · 接管待确认".to_owned());
     }
     None
 }

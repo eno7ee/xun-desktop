@@ -152,24 +152,20 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
                 .flex_col()
                 .gap_3()
                 .child(
-                    text("粘贴规则 JSON，或从本地文件读取。导入只改当前草稿，保存并重启后才生效。")
-                        .text_xs()
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(
                     view()
                         .flex_row()
                         .items_center()
                         .flex_wrap()
                         .gap_2()
                         .child(default_button("选择文件…", || true, move || pick()))
-                        .child(crate::ui::meta_text("文件上限 1 MiB；也接受规则数组")),
+                        .child(crate::ui::meta_text("JSON · 支持规则数组 · ≤ 1 MiB")),
                 )
                 .child(
                     crate::ui::tech_input(import_text, "规则 JSON", move |text: &str| {
                         state.edit_import(text.to_owned());
                     })
                     .test_id("rule-import-input")
+                    .placeholder("粘贴规则 JSON")
                     .multiline(true)
                     .h(px(140.0))
                     .py_2()
@@ -180,7 +176,7 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
                     None => view()
                         .gap_1()
                         .child(
-                            text("输入或读取规则 JSON 后显示差异预览")
+                            text("等待规则 · 仅更新草稿")
                                 .text_sm()
                                 .text_color(move || theme().muted_foreground),
                         )

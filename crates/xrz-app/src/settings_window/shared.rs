@@ -12,6 +12,28 @@ use xrz_model::KernelConfigValues;
 
 pub(super) const CHOICE_WIDTH: f32 = 332.0;
 
+pub(super) fn fact_line(
+    glyph: crate::ui::IconName,
+    label: &'static str,
+    value: impl IntoReactive<SharedString>,
+) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(crate::ui::icon_dynamic(glyph, 16.0, || {
+            theme().muted_foreground
+        }))
+        .child(text(label).ui_label().text_color(|| theme().foreground))
+        .child(
+            text(value)
+                .ui_hint()
+                .flex_1()
+                .min_w_0()
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct DraftPicker {
     generation: Stored<u64>,
@@ -365,7 +387,21 @@ pub(super) fn save_bar(
     save: impl Fn(SaveReceipt) + 'static,
     error: SaveError,
     dirty: impl Fn() -> bool + 'static,
+    scope: (&'static str, impl Fn(&DataStore) + Clone + 'static),
+) -> View {
+    save_bar_with_summary(enabled, label, save, error, dirty, scope, || {
+        "退出应用后不保留".into()
+    })
+}
+
+pub(super) fn save_bar_with_summary(
+    enabled: impl Fn() -> bool + 'static,
+    label: impl Fn() -> &'static str + 'static,
+    save: impl Fn(SaveReceipt) + 'static,
+    error: SaveError,
+    dirty: impl Fn() -> bool + 'static,
     (scope, reset): (&'static str, impl Fn(&DataStore) + Clone + 'static),
+    summary: impl Fn() -> String + Clone + 'static,
 ) -> View {
     let (error_signal, error_above_actions) = match error {
         SaveError::AboveActions(signal) => (signal, true),
@@ -447,10 +483,15 @@ pub(super) fn save_bar(
                                 .transition_colors()
                                 .duration(crate::ui::motion::feedback),
                         )
-                        .child(when(
-                            move || dirty.get(),
-                            || crate::ui::micro_label_zh("退出应用后不保留"),
-                        )),
+                        .child(when(move || dirty.get(), {
+                            let summary = summary.clone();
+                            move || {
+                                text(summary.clone())
+                                    .test_id("settings-change-summary")
+                                    .text_xs()
+                                    .text_color(|| theme().muted_foreground)
+                            }
+                        })),
                 )
             },
         ))

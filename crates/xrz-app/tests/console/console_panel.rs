@@ -473,8 +473,9 @@ fn probe_receipt_keeps_launch_target_until_explicit_retest() {
     let timeout = Duration::from_secs(5);
     let select = |app: &mut Headless, mode: ProbeMode| {
         press_settled(app, "id:console-probe-mode");
-        app.wait_for_within(mode.label(), timeout).unwrap();
+        app.wait_for_within(mode.detail(), timeout).unwrap();
         press_settled(app, mode.label());
+        app.wait_for_gone(mode.detail(), timeout).unwrap();
         let trigger = format!("id:console-probe-mode >> text:{}", mode.label());
         app.wait_for_within(&trigger, timeout).unwrap();
     };

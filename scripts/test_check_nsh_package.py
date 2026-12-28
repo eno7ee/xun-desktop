@@ -18,6 +18,8 @@ CONFIG = {
     'id': 'io.github.eno7ee.xun-desktop',
     'version': '0.1.0',
     'schemes': ['xun-desktop'],
+    'window': {'defaultPosition': 'center', 'restoreBounds': False,
+               'defaultSize': {'width': 560, 'height': 720}},
 }
 
 
@@ -194,6 +196,16 @@ class CheckerTests(unittest.TestCase):
             write_windows_package(root)
             report = checker.check('windows', root, write_config(root))
             self.assertIn('icon images 2', report)
+
+    def test_rejects_window_policy_drift(self):
+        for field, value in [('defaultPosition', 'origin'), ('restoreBounds', True),
+                             ('restoreBounds', 0), ('defaultSize', {'width': 960})]:
+            with self.subTest(field=field, value=value):
+                info = dict(CONFIG, window={**CONFIG['window'], field: value})
+                with self.assertRaisesRegex(checker.CheckError, f'window.{field}'):
+                    checker.check_app_info(info, 'nsh/app.json', CONFIG)
+        with self.assertRaisesRegex(checker.CheckError, 'window.defaultPosition'):
+            checker.check_app_info(dict(CONFIG, window={}), 'nsh/app.json', CONFIG)
 
     def test_rejects_windows_package_without_schemes(self):
         with tempfile.TemporaryDirectory() as temporary:

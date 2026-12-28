@@ -50,10 +50,18 @@ fn desktop_view_switch_resizes_only_the_main_window_and_restores_the_saved_mode(
         (state.content_bounds.size, state.bounds.origin)
     };
     let check = |app: &mut Headless, id, width| {
-        assert_eq!(
-            window_metrics(app, id).0,
-            Size::new(Points(width), Points(720.0))
-        );
+        let (size, origin) = window_metrics(app, id);
+        assert_eq!(size, Size::new(Points(width), Points(720.0)));
+        if id == "main" {
+            assert_eq!(
+                (origin.x, origin.y),
+                (
+                    Points((1920.0 - width) / 2.0),
+                    Points((1080.0 - 720.0) / 2.0)
+                ),
+                "主窗应居中于 NSH Headless 的 1920 × 1080 工作区"
+            );
+        }
     };
     let select = |app: &mut Headless, label: &str| {
         app.wait_for_within("id:console-menu", Duration::from_secs(10))

@@ -22,7 +22,7 @@
   `package.version` 一致；发布检查带 `--cargo-manifest`，不一致时失败。
 - `nsh package` 在 `.nsh/rust` 生成独立 workspace 并解析自己的锁文件，不消费
   仓库的 `Cargo.lock`；依赖版本由该次解析与钉版 nsh 共同决定。
-- 产物检查读取实际文件：目录、可执行体、`nsh/app.json` 的 name/id/version/schemes、
+- 产物检查读取实际文件：目录、可执行体、`nsh/app.json` 的 name/id/version/schemes 和主窗策略（居中、禁止恢复位置、默认及最小和最大尺寸、调整大小、最大化和关闭行为须与 `nsh.json` 一致）、
   图标、压缩包条目、Windows 图标组与 VERSIONINFO、macOS `Info.plist`。命令退出 0
   不能替代内容检查。必需文件须为非空普通文件；Windows ZIP 和 Linux tar.gz 的文件清单、内容须与包目录一致，Linux 归档内的应用还须可执行。
 - 预览产物只作为短期 artifact 上传。

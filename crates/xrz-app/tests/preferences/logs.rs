@@ -7,16 +7,10 @@ use nsh_testing::{DialogAnswer, Headless};
 
 use crate::common::EnvGuard;
 
-fn press_logs_menu(app: &mut Headless) {
-    let mut last = String::new();
-    for _ in 0..100 {
-        match app.press("id:logs-menu") {
-            Ok(()) => return,
-            Err(error) => last = error,
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("日志菜单触发器始终不可按：{last}");
+fn open_log_actions(app: &mut Headless) {
+    app.press("role:button[日志操作]").unwrap();
+    app.wait_for_within("role:dialog[日志操作]", Duration::from_secs(5))
+        .unwrap();
 }
 
 #[test]
@@ -51,23 +45,39 @@ fn diagnostics_section_renders_filters_copies_and_clears() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    app.wait_for_within("text:/Proxy server started/", Duration::from_secs(10))
+    app.wait_for_within("id:diagnostic-probe", Duration::from_secs(10))
         .unwrap();
-    app.wait_for_within("text:/已启动/", Duration::from_secs(10))
-        .unwrap();
+    app.press("label:诊断视图：事件").unwrap();
     app.wait_for_within("text:/内核已启动 · 香港 01/", Duration::from_secs(10))
+        .unwrap();
+    app.press("label:事件筛选：仅异常").unwrap();
+    app.wait_for_within("暂无异常事件", Duration::from_secs(5))
+        .unwrap();
+    app.press("label:事件筛选：全部").unwrap();
+    app.wait_for_within("text:/内核已启动 · 香港 01/", Duration::from_secs(5))
+        .unwrap();
+    app.press("label:诊断视图：日志").unwrap();
+    app.wait_for_within("text:/Proxy server started/", Duration::from_secs(10))
         .unwrap();
 
     app.type_text("id:log-search", "socks-in").unwrap();
     app.wait_for_within("text:/Inbound/", Duration::from_secs(10))
         .unwrap();
+    app.press("label:诊断视图：概览").unwrap();
+    app.press("label:诊断视图：日志").unwrap();
+    app.wait_for_within("text:/Inbound/", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(
+        app.screen().input_text("id:log-search").unwrap(),
+        Some("socks-in")
+    );
     let _ = app.settle();
     assert!(
         !app.screen().matches("text:/Proxy server started/").unwrap(),
         "过滤后不应再显示不匹配的日志行"
     );
 
-    press_logs_menu(&mut app);
+    open_log_actions(&mut app);
     app.press("复制保留日志中的筛选结果（可能含敏感信息）")
         .unwrap();
     app.wait_for_within("text:/已发送复制请求/", Duration::from_secs(10))
@@ -88,11 +98,22 @@ fn diagnostics_section_renders_filters_copies_and_clears() {
     app.press("role:button[关闭通知]").unwrap();
     app.wait_for_gone("text:/已发送复制请求/", Duration::from_secs(10))
         .unwrap();
+    app.press("id:copy-agent-summary").unwrap();
+    app.wait_for_within("text:/已发送复制请求/", Duration::from_secs(5))
+        .unwrap();
+    let summary = app.screen().clipboard().unwrap().to_owned();
+    assert!(summary.contains("与运行节点标识一致"));
+    for private in ["香港 01", "socks-in", "Proxy server started", "127.0.0.1"] {
+        assert!(!summary.contains(private));
+    }
+    app.press("role:button[关闭通知]").unwrap();
+    app.wait_for_gone("text:/已发送复制请求/", Duration::from_secs(5))
+        .unwrap();
     app.clear("id:log-search").unwrap();
     app.wait_for_within("text:/Proxy server started/", Duration::from_secs(10))
         .unwrap();
 
-    press_logs_menu(&mut app);
+    open_log_actions(&mut app);
     app.press("复制已保留的日志（可能含敏感信息）").unwrap();
     app.wait_for_within("text:/已发送复制请求/", Duration::from_secs(10))
         .unwrap();
@@ -110,7 +131,7 @@ fn diagnostics_section_renders_filters_copies_and_clears() {
     app.wait_for_gone("text:/已发送复制请求/", Duration::from_secs(10))
         .unwrap();
 
-    press_logs_menu(&mut app);
+    open_log_actions(&mut app);
     app.press("清空日志").unwrap();
     let _ = app.settle();
     assert!(
@@ -119,12 +140,20 @@ fn diagnostics_section_renders_filters_copies_and_clears() {
     );
 
     app.on_dialog(|_| DialogAnswer::Press("清空".into()));
-    press_logs_menu(&mut app);
+    open_log_actions(&mut app);
     app.press("清空日志").unwrap();
     app.wait_for_within("暂无日志", Duration::from_secs(10))
         .unwrap();
 
     let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+fn preview_text(app: &mut Headless) -> String {
+    app.wait_for_within("id:diagnostic-preview", Duration::from_secs(5))
+        .unwrap();
+    let texts = app.screen().match_texts("id:diagnostic-preview").unwrap();
+    assert_eq!(texts.len(), 1);
+    texts.into_iter().next().unwrap()
 }
 
 #[test]
@@ -143,29 +172,83 @@ fn diagnostic_export_equals_preview_and_excludes_private_fields() {
         EngineConfig::new(Root::of::<xrz_app::settings_window::SectionDiagnosticsHost>());
     config.clipboard = Some(backend);
     let mut app = Headless::start(config).unwrap();
+    use nsh_core::clipboard::ClipboardBackend as _;
+    app.wait_for_within("id:copy-agent-summary", Duration::from_secs(5))
+        .unwrap();
+    app.press("role:button[复制给 AI]").unwrap();
+    app.wait_for_within("已复制脱敏摘要", Duration::from_secs(5))
+        .unwrap();
+    let summary = clipboard.text().unwrap();
+    assert!(summary.contains("## 已保存配置") && summary.contains("## 所选节点上次检测"));
+    assert!(!summary.contains("private-") && !summary.contains("vless://"));
+    app.press("role:button[关闭通知]").unwrap();
+    app.press("label:诊断视图：日志").unwrap();
     let path = dir.join("report.txt");
     app.on_save_dialog(Some(path.clone())).unwrap();
-    let (send, receive) = std::sync::mpsc::channel();
-    app.on_dialog(move |dialog| {
-        send.send(dialog.message.clone().unwrap()).unwrap();
-        DialogAnswer::Press("导出报告…".into())
-    });
-    press_logs_menu(&mut app);
+    open_log_actions(&mut app);
     app.press("脱敏诊断报告…").unwrap();
+    let preview = preview_text(&mut app);
+    app.press("role:button[导出报告…]").unwrap();
     app.wait_for_within("已导出脱敏诊断报告", Duration::from_secs(5))
         .unwrap();
     let report = std::fs::read_to_string(path).unwrap();
-    assert_eq!(report, receive.try_recv().unwrap());
+    assert_eq!(report, preview);
     assert!(report.contains("节点：1 个"));
     assert!(!report.contains("private-") && !report.contains("vless://"));
     assert!(!report.contains(&dir.to_string_lossy().to_string()));
-    app.on_dialog(|_| DialogAnswer::Press("复制报告".into()));
-    press_logs_menu(&mut app);
+    app.press("role:button[关闭通知]").unwrap();
+    app.wait_for_gone("已导出脱敏诊断报告", Duration::from_secs(5))
+        .unwrap();
+    open_log_actions(&mut app);
     app.press("脱敏诊断报告…").unwrap();
+    assert_eq!(preview_text(&mut app), report);
+    app.press("role:button[复制报告]").unwrap();
     app.wait_for_within("已复制脱敏诊断报告", Duration::from_secs(5))
         .unwrap();
-    use nsh_core::clipboard::ClipboardBackend as _;
     assert_eq!(clipboard.text().as_deref(), Some(report.as_str()));
+    app.press("role:button[关闭通知]").unwrap();
+    let json_path = dir.join("agent.json");
+    app.on_save_dialog(Some(json_path.clone())).unwrap();
+    app.press("role:button[预览报告…]").unwrap();
+    assert_eq!(preview_text(&mut app), report);
+    app.press("label:报告格式：JSON").unwrap();
+    let preview = preview_text(&mut app);
+    app.press("role:button[导出报告…]").unwrap();
+    app.wait_for_within("已导出脱敏诊断报告", Duration::from_secs(5))
+        .unwrap();
+    let json = std::fs::read_to_string(json_path).unwrap();
+    assert_eq!(json, preview);
+    let payload: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(payload["schema_version"], "1.0");
+    assert_eq!(payload["saved"]["nodes"], 1);
+    assert_eq!(
+        payload["session"]["selected_is_running_node"],
+        serde_json::Value::Null
+    );
+    assert_eq!(payload["session"]["error_logs"], 0);
+    assert_eq!(payload["session"]["warning_logs"], 0);
+    assert_eq!(payload["privacy"], "allowlist_only");
+    assert_eq!(payload["probe"]["checks"], serde_json::json!([]));
+    assert!(!json.contains("private-") && !json.contains("vless://"));
+    assert!(!json.contains(&dir.to_string_lossy().to_string()));
+    app.press("role:button[关闭通知]").unwrap();
+    app.press("role:button[预览报告…]").unwrap();
+    app.press("label:报告格式：JSON").unwrap();
+    assert_eq!(preview_text(&mut app), json);
+    app.press("label:报告格式：Markdown").unwrap();
+    assert_eq!(preview_text(&mut app), report);
+    app.press("label:报告格式：JSON").unwrap();
+    app.press("role:button[复制报告]").unwrap();
+    app.wait_for_within("已复制脱敏诊断报告", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(clipboard.text().as_deref(), Some(json.as_str()));
+    app.press("role:button[关闭通知]").unwrap();
+    app.press("role:button[预览报告…]").unwrap();
+    assert_eq!(preview_text(&mut app), report);
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:diagnostic-preview", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(clipboard.text().as_deref(), Some(json.as_str()));
     drop(app);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -12,7 +12,7 @@ use xrz_core::{ExplainCertainty, ExplainOutcome, ExplainReport, ExplainRule, Net
 use xrz_model::{DnsPrefs, DomainStrategy, Node, RoutingMode, RoutingPrefs, RuleProtocol};
 
 use crate::data::DataStore;
-use crate::nav::{Nav, SettingsSection};
+use crate::nav::Nav;
 use crate::session::KernelSession;
 use crate::settings_window::shared::{setting_card, setting_row, setting_row_dynamic_hint};
 use crate::ui::{
@@ -22,6 +22,7 @@ use crate::ui::{
 };
 
 use super::evidence::{self, DnsEvidence, SniffEvidence};
+use super::navigator::Jump;
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, PartialEq)]
@@ -85,6 +86,7 @@ pub(super) struct Panel {
     network: Signal<Network>,
     sniff_protocol: Signal<Option<RuleProtocol>>,
     resolve: Signal<bool>,
+    simulate: Signal<bool>,
     state: Signal<State>,
     cancel_flag: Stored<Arc<AtomicBool>>,
     running: Signal<Option<serde_json::Value>>,
@@ -104,6 +106,7 @@ impl Panel {
             network: signal(Network::Tcp),
             sniff_protocol: signal(None),
             resolve: signal(false),
+            simulate: signal(false),
             state: signal(State::Idle),
             cancel_flag: stored(Arc::default()),
             running,
@@ -134,7 +137,21 @@ impl Panel {
         panel
     }
 
-    pub(super) fn panel(self, data: DataStore, nav: Nav, toasts: Toasts) -> impl IntoElement {
+    fn effective_rules(self) -> RoutingPrefs {
+        let mut rules = self.rules.get();
+        if self.simulate.get() {
+            rules.mode = RoutingMode::Rules;
+        }
+        rules
+    }
+
+    pub(super) fn panel(
+        self,
+        data: DataStore,
+        nav: Nav,
+        toasts: Toasts,
+        jump: Jump,
+    ) -> impl IntoElement {
         let run: Rc<dyn Fn()> = Rc::new({
             let data = data.clone();
             move || self.run(&data)
@@ -181,9 +198,10 @@ impl Panel {
         })
         .on_submit(move |_: &str| submit_run())
         .test_id("explain-target")
-        .placeholder("example.com:443 / 1.1.1.1:53 / [::1]:443");
+        .placeholder("example.com:443");
 
-        let show_sniff_protocol = move || protocol_available(&self.rules.get(), self.network.get());
+        let show_sniff_protocol =
+            move || protocol_available(&self.effective_rules(), self.network.get());
         let sniff_protocol_row = when(show_sniff_protocol, move || {
             setting_row(
                 "嗅探协议（假设）",
@@ -220,7 +238,7 @@ impl Panel {
                             self.invalidate();
                         },
                     )),
-                "通过 --protocol 重放假设的嗅探协议；只读取连接初始协议元数据，不记录载荷、不改写拨号目标，不是实测",
+                "协议假设 · 不是实测 · 不记录载荷、不改写拨号目标",
             )
             .into_element()
         })
@@ -230,22 +248,49 @@ impl Panel {
             .flex_col()
             .gap_3()
             .child(setting_card(vec![
-                text("在本机按当前草稿重放内核解释，不影响运行中的内核；结果是保存后的预计路径，不是实际流量证据。")
+                text("本机试算 · 不更改运行配置 · 非实测")
                     .text_sm()
                     .text_color(move || theme().muted_foreground)
                     .into_element(),
-                setting_row(
-                    "目标",
-                    target_input,
-                    "域名或 IP 须带端口，IPv6 地址用方括号括起",
+                when(
+                    move || self.rules.with(|r| r.mode != RoutingMode::Rules),
+                    move || {
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                text(move || {
+                                    self.rules.with(|r| {
+                                        format!(
+                                            "当前{} → {}",
+                                            r.mode.label(),
+                                            r.default_outbound_for_mode().label()
+                                        )
+                                    })
+                                })
+                                .text_xs(),
+                            )
+                            .child(radio_group().flex_row().gap_1().children(
+                                [(false, "当前档"), (true, "规则档试算")].map(|(mode, label)| {
+                                    radio_chip(
+                                        label,
+                                        "试算档位",
+                                        || true,
+                                        move || self.simulate.get() == mode,
+                                        move || {
+                                            self.simulate.set(mode);
+                                            self.invalidate();
+                                        },
+                                    )
+                                }),
+                            ))
+                    },
                 )
                 .into_element(),
-                setting_row(
-                    "网络",
-                    network_chips,
-                    "按所选 TCP/UDP 与 SOCKS 入站重放；源端口未提供时不能推断实际命中",
-                )
-                .into_element(),
+                setting_row("目标", target_input, "主机:端口").into_element(),
+                setting_row("网络", network_chips, "SOCKS 入站 · 源端口未知").into_element(),
                 sniff_protocol_row,
                 setting_row(
                     "DNS 解析",
@@ -265,7 +310,7 @@ impl Panel {
                         .child(
                             text(move || {
                                 if self.resolve.get() {
-                                    "允许真实 DNS 查询"
+                                    "真实查询 · 可能联网"
                                 } else {
                                     "不查询：IP 维度按空集评估"
                                 }
@@ -273,7 +318,7 @@ impl Panel {
                             .text_xs()
                             .text_color(move || theme().muted_foreground),
                         ),
-                    "允许按需查询，可能联网",
+                    "",
                 )
                 .into_element(),
                 view()
@@ -281,9 +326,7 @@ impl Panel {
                     .items_center()
                     .justify_end()
                     .gap_3()
-                    .child(when(running, || {
-                        micro_label_zh("一次性子进程，可取消，最多 15 秒")
-                    }))
+                    .child(when(running, || micro_label_zh("最多 15 秒")))
                     .child(when(running, move || {
                         let cancel = Rc::clone(&cancel);
                         destructive_button("取消解释", || true, move || cancel())
@@ -295,10 +338,7 @@ impl Panel {
                     .into_element(),
             ]))
             .child(dynamic(move || match self.state.get() {
-                State::Idle => explain_hint_card("输入目标后选择“解释这条”。").into_element(),
-                State::Running => {
-                    explain_hint_card("解释中…可随时取消；最多 15 秒后自动结束。").into_element()
-                }
+                State::Idle | State::Running => view().hidden().into_element(),
                 State::Failed(failure) => {
                     explain_failure(failure, nav, Rc::clone(&retry)).into_element()
                 }
@@ -308,6 +348,7 @@ impl Panel {
                     nav,
                     toasts.clone(),
                     Rc::clone(&retry),
+                    jump,
                 )
                 .into_element(),
             }))
@@ -359,7 +400,7 @@ impl Panel {
             let worker_cancel = Arc::clone(&cancel);
             self.state.set(State::Running);
 
-            let rules = self.rules.get();
+            let rules = self.effective_rules();
             let protocol = if protocol_available(&rules, net) {
                 self.sniff_protocol.get()
             } else {
@@ -547,33 +588,13 @@ fn valid_explain_domain(host: &str) -> bool {
     })
 }
 
-fn explain_hint_card(message: &'static str) -> impl IntoElement {
-    setting_card(vec![
-        text(message)
-            .text_sm()
-            .text_color(move || theme().muted_foreground)
-            .into_element(),
-    ])
-}
-
 fn failure_actions(nav: Nav, retry: Rc<dyn Fn()>) -> AnyElement {
     view()
         .flex_row()
         .flex_wrap()
         .gap_2()
         .child(default_button("重试", || true, move || retry()))
-        .child(default_button(
-            "查看日志",
-            || true,
-            move || nav.open_settings_at(SettingsSection::Diagnostics),
-        ))
-        .into_element()
-}
-
-fn failure_hint() -> AnyElement {
-    text("可点重试重新执行；反复失败请到诊断段查看日志。")
-        .text_xs()
-        .text_color(move || theme().muted_foreground)
+        .child(default_button("查看日志", || true, move || nav.open_logs()))
         .into_element()
 }
 
@@ -584,7 +605,6 @@ fn explain_failure(failure: Failure, nav: Nav, retry: Rc<dyn Fn()>) -> impl Into
                 .text_sm()
                 .text_color(move || theme().muted_foreground)
                 .into_element(),
-            failure_hint(),
             failure_actions(nav, retry),
         ])
         .into_element(),
@@ -593,7 +613,6 @@ fn explain_failure(failure: Failure, nav: Nav, retry: Rc<dyn Fn()>) -> impl Into
                 .text_sm()
                 .text_color(destructive_color())
                 .into_element(),
-            failure_hint(),
             failure_actions(nav, retry),
         ])
         .into_element(),
@@ -616,29 +635,18 @@ fn explain_failure(failure: Failure, nav: Nav, retry: Rc<dyn Fn()>) -> impl Into
         ])
         .into_element(),
         Failure::Cancelled => setting_card(vec![
-            text("已取消本次解释：结果已丢弃，草稿与运行中内核未改变。已发出的 DNS 查询无法撤回。")
+            text("已取消本次解释 · 已发出的 DNS 查询无法撤回")
                 .text_sm()
                 .text_color(warning_color)
                 .into_element(),
-            failure_hint(),
             failure_actions(nav, retry),
         ])
         .into_element(),
-        Failure::Timeout(message) => setting_card(vec![
+        Failure::Timeout(message) | Failure::Message(message) => setting_card(vec![
             text(message)
                 .text_sm()
                 .text_color(destructive_color())
                 .into_element(),
-            failure_hint(),
-            failure_actions(nav, retry),
-        ])
-        .into_element(),
-        Failure::Message(message) => setting_card(vec![
-            text(message)
-                .text_sm()
-                .text_color(destructive_color())
-                .into_element(),
-            failure_hint(),
             failure_actions(nav, retry),
         ])
         .into_element(),
@@ -651,6 +659,7 @@ fn explain_result(
     nav: Nav,
     toasts: Toasts,
     retry: Rc<dyn Fn()>,
+    jump: Jump,
 ) -> impl IntoElement {
     let report = match outcome.result.report.clone() {
         Some(report) => report,
@@ -659,6 +668,14 @@ fn explain_result(
         }
     };
     let draft = Rc::clone(&outcome.draft);
+    let rows: Vec<_> = draft
+        .rules
+        .indexed_active_rules()
+        .map(|(index, _)| index)
+        .collect();
+    let hit = report
+        .matched_rule()
+        .and_then(|rule| rows.get(rule.index).copied());
     view()
         .flex_col()
         .gap_3()
@@ -669,12 +686,25 @@ fn explain_result(
             toasts,
             Rc::clone(&draft),
             nav,
+            hit,
         ))
+        .child(
+            hit.filter(|_| draft.mode == RoutingMode::Rules)
+                .map(|index| {
+                    let id = draft.rules.rules[index].id.clone();
+                    super::compact_button(
+                        format!("定位规则 #{}", index + 1),
+                        || true,
+                        move || jump.locate(id.clone()),
+                    )
+                }),
+        )
         .child(explain_trace(
             &report,
             outcome.draft.mode,
             Rc::clone(&draft),
             nav,
+            &rows,
         ))
         .child(explain_premises(&report))
         .child(explain_snapshot(&outcome.draft, running))
@@ -688,6 +718,7 @@ fn explain_conclusion(
     toasts: Toasts,
     draft: Rc<DraftSnapshot>,
     nav: Nav,
+    hit: Option<usize>,
 ) -> impl IntoElement {
     let matched = report
         .matched_rule()
@@ -714,13 +745,14 @@ fn explain_conclusion(
                     format!("直连档位内置规则 → {default_label}")
                 }
                 RoutingMode::Direct => format!("走缺省出站（{default_label}）"),
-                RoutingMode::Rules => match &matched {
-                    Some((index, target)) => format!(
+                RoutingMode::Rules => match (&matched, hit) {
+                    (Some((_, target)), Some(index)) => format!(
                         "命中规则 #{} → {}",
                         index + 1,
                         outbound_display(target, &draft, private)
                     ),
-                    None => format!("走缺省出站（{default_label}）"),
+                    (Some(_), None) => format!("命中规则（序号无法对应）→ {default_label}"),
+                    (None, _) => format!("走缺省出站（{default_label}）"),
                 },
             }
         }
@@ -746,7 +778,7 @@ fn explain_conclusion(
             .child(micro_label_zh(&echo))
             .child(certainty_badge(certainty))
             .into_element(),
-        text("证据边界：按当前草稿重放的预计结论，不是运行中连接或实际流量的证据。")
+        text("草稿重放 · 预计路径 · 非实际流量")
             .text_xs()
             .test_id("explain-evidence")
             .text_color(move || theme().muted_foreground)
@@ -763,7 +795,7 @@ fn explain_conclusion(
         when(
             move || certainty == ExplainCertainty::Assumption,
             || {
-                text("含假设前提，结论仅供参考：未建立的前提见下方前提列表与内核说明。")
+                text("含假设前提，结论仅供参考")
                     .text_xs()
                     .text_color(warning_color)
             },
@@ -794,6 +826,7 @@ fn explain_trace(
     mode: RoutingMode,
     draft: Rc<DraftSnapshot>,
     nav: Nav,
+    indices: &[usize],
 ) -> impl IntoElement {
     let mut rows: Vec<AnyElement> = vec![
         view()
@@ -857,14 +890,24 @@ fn explain_trace(
         }
         RoutingMode::Rules => {
             for rule in &report.rules {
-                rows.push(rule_trace_row(rule, Rc::clone(&draft), nav));
+                rows.push(rule_trace_row(
+                    rule,
+                    Rc::clone(&draft),
+                    nav,
+                    indices.get(rule.index).copied(),
+                ));
             }
         }
     }
     setting_card(rows)
 }
 
-fn rule_trace_row(rule: &ExplainRule, draft: Rc<DraftSnapshot>, nav: Nav) -> AnyElement {
+fn rule_trace_row(
+    rule: &ExplainRule,
+    draft: Rc<DraftSnapshot>,
+    nav: Nav,
+    index: Option<usize>,
+) -> AnyElement {
     let matched = rule.matched;
     let target = rule.target.clone();
     let verdict = if matched {
@@ -888,7 +931,7 @@ fn rule_trace_row(rule: &ExplainRule, draft: Rc<DraftSnapshot>, nav: Nav) -> Any
         .rounded(move || px(radius_tile()))
         .bg(move || crate::ui::surface::selection_fill(matched))
         .child(
-            text(format!("#{}", rule.index + 1))
+            text(index.map_or_else(|| "—".into(), |i| format!("#{}", i + 1)))
                 .text_xs()
                 .font_family(mono_family)
                 .text_color(move || theme().muted_foreground)
@@ -1055,51 +1098,41 @@ fn explain_premises(report: &ExplainReport) -> impl IntoElement {
 }
 
 fn explain_snapshot(draft: &DraftSnapshot, running: Option<serde_json::Value>) -> impl IntoElement {
-    let draft_route = draft.route.clone();
-    let draft_dns = draft.dns.clone();
-    let (running_line, running_known) = match running.as_ref() {
-        Some(config) => (
-            format!(
-                "运行中内核：{}；{}；{}",
-                evidence::domain_strategy_fact_from_config(config),
-                evidence::rules_fact_from_config(config),
-                evidence::dns_fact_from_config(config)
-            ),
-            true,
-        ),
-        None => (
-            "运行中内核：当前未运行或没有启动快照，无运行事实可对照。".to_owned(),
-            false,
-        ),
-    };
-    let rows = vec![
-        micro_label_zh("运行快照对照").into_element(),
-        text("解释结果始终基于当前草稿；运行中事实来自内核启动快照，不是保存设置推断。保存并重启内核后运行配置才会改变。")
-            .text_xs()
-            .text_color(move || theme().muted_foreground)
-            .into_element(),
-        text(format!("草稿（本次解释）：{draft_route}；{draft_dns}"))
-            .text_xs()
-            .font_family(mono_family)
-            .text_color(move || theme().muted_foreground)
-            .into_element(),
-        text(running_line)
-            .text_xs()
-            .font_family(mono_family)
-            .test_id("explain-running-snapshot")
-            .text_color(move || {
-                if running_known {
-                    theme().foreground
-                } else {
-                    theme().muted_foreground
-                }
+    let column = |title: &'static str, route: String, dns: String| {
+        view()
+            .flex_1()
+            .min_w(px(212.0))
+            .flex_col()
+            .gap_2()
+            .child(text(title).ui_label().text_color(|| theme().foreground))
+            .child(text(route).ui_data().text_color(|| theme().foreground))
+            .when(!dns.is_empty(), |v| {
+                v.child(text(dns).ui_data().text_color(|| theme().foreground))
             })
-            .into_element(),
-    ];
+    };
+    let current = match running.as_ref() {
+        Some(config) => column(
+            "内核启动快照",
+            format!(
+                "{} · {}",
+                evidence::domain_strategy_fact_from_config(config),
+                evidence::rules_fact_from_config(config)
+            ),
+            evidence::dns_fact_from_config(config),
+        ),
+        None => column("内核启动快照", "无运行事实可对照".into(), String::new()),
+    };
     view()
         .test_id("explain-snapshot")
-        .flex_col()
-        .child(setting_card(rows))
+        .flex_row()
+        .flex_wrap()
+        .gap_4()
+        .child(column(
+            "本次试算草稿",
+            draft.route.clone(),
+            draft.dns.clone(),
+        ))
+        .child(current.test_id("explain-running-snapshot"))
         .into_element()
 }
 

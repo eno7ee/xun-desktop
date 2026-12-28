@@ -1,6 +1,6 @@
 # XUN Desktop 产品体验审查与设计原则
 
-基线 `73250de`。面向持有 VLESS 分享链接的自建 REALITY 用户，覆盖首次接触客户端者与管理多节点的运维者。本文是审查与决策建议，基线发现描述当时的实现；当前验收目标见[能力图](../../CAPABILITY-MAP.md)及所链接的规格。
+历史研究，面向首次使用客户端及管理多节点的用户。旧版实现、行号与提案仅供理解设计背景。现行行为及回归入口以[能力图](../../CAPABILITY-MAP.md)和[验证说明](../verification.md)为准。
 
 **先修正用户据以做决定的信息。** 使用者最需要知道「这台电脑现在如何处理流量，下一步可以安全地做什么」。双窗控制台、内核与系统代理分开操作、手动探测、错误记录和退出清理值得保留。最大的风险是同一事实在开关、托盘、通知和退出页有不同说法。
 
@@ -80,7 +80,7 @@ Rust workspace、NSH Rust UI、`theme.json` 与 `ui/`。对照 `AGENTS.md`、`CO
 | 1–3 | `ProxyService::can_toggle`、`console/system_proxy.rs`、`KernelSession::cancel_exit`、`ExitMachine` | `proxy_ui` 核对三档去向；`proxy_no_snapshot` 验证显式清除；`exit_ui` 验证失败返回后使用真实开关；`exit_flow` 核对标记重试次数 |
 | 4–5、8 | `SettingsDrafts`、`Panel::invalidate`、`save_bar`、`ExitFlow::begin` | `routing` 在慢响应期间切换解析选项再切回；`settings` 切分区及重挂内容后核对输入和放弃范围；`exit_ui` 核对返回编辑发生在清理前 |
 | 6–7 | `Updater::start_blocker`、`tray::menu_spec_with`、`observe_auto_connect` | `console_stage`、`tray::` 和 `settings` 核对缺内核、自动启动及本机入站 |
-| 9–10 | `logs_actions_menu`、`DailyTraffic::load`、`RateHistory` | `logs` 核对剪贴板范围；`traffic::` 核对不完整标记跨重启保留、跨日清除；两处绘制均读会话历史 |
+| 9–10 | `logs_actions`、`DailyTraffic::load`、`RateHistory` | `logs` 核对剪贴板范围；`traffic::` 核对不完整标记跨重启保留、跨日清除；两处绘制均读会话历史 |
 | 11 | `theme.json`、`ui/accent.rs`、`ui/theme_contrast.rs` | 由 NSH 解析实际颜色角色；三个强调色分别跑明暗色对检查。控件入口见[设计规范](../design-standards.md#复用与可视化维护) |
 
 ## 实施顺序

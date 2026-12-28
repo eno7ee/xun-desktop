@@ -553,12 +553,27 @@ fn previous_running_node_can_be_selected_again_without_reordering_the_library() 
     let timeout = Duration::from_secs(20);
     let mut config = EngineConfig::new(Root::of::<xrz_app::App>());
     config.environment.os = nsh_core::platform::Os::Windows;
+    config.environment.pixel_ratio = 1.5;
     let mut app = Headless::start(config).unwrap();
     app.wait_for_within("已停止", timeout).unwrap();
     app.press("role:switch[本地内核]").unwrap();
     app.wait_for_within("运行中", timeout).unwrap();
     app.press("id:console-node-switch").unwrap();
     app.wait_for_within("id:quick-switch", timeout).unwrap();
+    app.wait_for_within("text:内核重启，代理短暂中断", timeout)
+        .unwrap();
+    app.wait_for_within("label:Enter 切换", timeout).unwrap();
+    let hints = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|node| node.test_id.as_deref() == Some("quick-switch-hints"))
+        .unwrap()
+        .bounds;
+    assert!(
+        hints.size.height.0 > 0.0 && hints.size.height.0 <= 24.0,
+        "标准字号下按键与切换影响应在一行内：{hints:?}"
+    );
     app.press("text:大阪").unwrap();
     app.wait_for_within("text:已切换到 大阪", timeout).unwrap();
     app.press_key("mod+k").unwrap();
@@ -633,23 +648,25 @@ fn quick_switch_distinguishes_empty_favorites_from_search_misses() {
     app.press("id:quick-favorites").unwrap();
     app.wait_for_within("text:还没有收藏的节点", timeout)
         .unwrap();
-    app.wait_for_within("text:Esc 关闭", timeout).unwrap();
+    app.wait_for_within("label:Esc 关闭", timeout).unwrap();
+    assert!(!app.screen().matches("label:Enter 切换").unwrap());
     assert_eq!(app.screen().count("text:没有匹配的节点").unwrap(), 0);
     app.press("id:quick-favorites").unwrap();
     app.wait_for_within("text:日本 02", timeout).unwrap();
     app.type_text("id:quick-switch", "无此节点").unwrap();
     app.wait_for_within("text:没有匹配的节点", timeout).unwrap();
-    app.wait_for_within("text:Esc 清空搜索", timeout).unwrap();
+    app.wait_for_within("label:Esc 清空搜索", timeout).unwrap();
+    assert!(!app.screen().matches("label:Enter 切换").unwrap());
     app.press("id:quick-favorites").unwrap();
     app.wait_for_within("text:还没有收藏的节点", timeout)
         .unwrap();
-    app.wait_for_within("text:Esc 清空搜索", timeout).unwrap();
+    app.wait_for_within("label:Esc 清空搜索", timeout).unwrap();
     assert_eq!(
         app.screen().input_text("id:quick-switch").unwrap(),
         Some("无此节点")
     );
     app.press_key("escape").unwrap();
-    app.wait_for_within("text:Esc 关闭", timeout).unwrap();
+    app.wait_for_within("label:Esc 关闭", timeout).unwrap();
     assert_eq!(
         app.screen().input_text("id:quick-switch").unwrap(),
         Some("")
@@ -678,7 +695,13 @@ fn quick_switch_shortcut_opens_search_without_changing_selection() {
         app.press_key("mod+k").unwrap();
         app.wait_for_within("id:quick-switch", Duration::from_secs(10))
             .unwrap();
+        app.wait_for("label:上下键选择节点").unwrap();
+        app.wait_for("label:Enter 切换").unwrap();
+        app.wait_for("label:Esc 关闭").unwrap();
+        assert!(!app.screen().matches("text:内核重启，代理短暂中断").unwrap());
         app.type_text("id:quick-switch", "日本").unwrap();
+        app.wait_for("label:Esc 清空搜索").unwrap();
+        app.wait_for("label:Enter 切换").unwrap();
         app.press_key("escape").unwrap();
         assert_eq!(
             app.screen().input_text("id:quick-switch").unwrap(),

@@ -87,6 +87,15 @@ def check_app_info(info, label, config):
     if actual != expected:
         raise CheckError(
             f'{label} schemes {actual!r} != nsh.json schemes {expected!r}')
+    window = config.get('window', {})
+    packaged = info.get('window', {})
+    if not isinstance(window, dict) or not isinstance(packaged, dict):
+        raise CheckError(f'{label} invalid window configuration')
+    for key in ('defaultPosition', 'restoreBounds', 'defaultSize', 'minSize', 'maxSize',
+                'resizable', 'maximizable', 'closeOnPress'):
+        if key in window and (type(packaged.get(key)) is not type(window[key])
+                              or packaged.get(key) != window[key]):
+            raise CheckError(f'{label} window.{key} differs from nsh.json')
 
 
 def check_app_json(nsh_dir, config):
