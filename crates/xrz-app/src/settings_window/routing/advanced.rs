@@ -44,7 +44,10 @@ pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement
                                     .into_iter()
                                     .map(|option| {
                                         radio_chip(
-                                            option.label(),
+                                            match option {
+                                                DefaultOutbound::Proxy => "代理 · 跟随当前节点",
+                                                DefaultOutbound::Direct => "直连",
+                                            },
                                             "默认出口",
                                             || true,
                                             move || {
@@ -61,23 +64,24 @@ pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement
                         ),
                 )
                 .child(view().flex_1())
-                .child(
-                    text(move || {
-                        if expanded.get() {
-                            return String::new();
-                        }
-                        rules.with(|p| {
-                            let sniff = if p.sniffing {
-                                "嗅探开启"
-                            } else {
-                                "嗅探关闭"
-                            };
-                            format!("{} · {sniff}", p.domain_strategy.label())
+                .child(when(
+                    move || {
+                        !expanded.get()
+                            && rules
+                                .with(|p| p.sniffing || p.domain_strategy != DomainStrategy::AsIs)
+                    },
+                    move || {
+                        text(move || {
+                            rules.with(|p| match (p.domain_strategy, p.sniffing) {
+                                (DomainStrategy::AsIs, true) => "嗅探开启".to_owned(),
+                                (strategy, true) => format!("{} · 嗅探开启", strategy.label()),
+                                (strategy, false) => strategy.label().to_owned(),
+                            })
                         })
-                    })
-                    .ui_hint()
-                    .text_color(|| theme().muted_foreground),
-                )
+                        .ui_hint()
+                        .text_color(|| theme().muted_foreground)
+                    },
+                ))
                 .child(
                     compact_button(
                         "高级策略",

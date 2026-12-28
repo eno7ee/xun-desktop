@@ -9,15 +9,29 @@ use crate::ui::{
     CONTENT_INSET, Typography, accent::accent_primary, info_label, info_row, mono_family, motion,
 };
 
+fn tape(row: View) -> View {
+    row.test_id("console-traffic-tape")
+        .min_h(|| {
+            px(if crate::ui::compact_height() {
+                32.0
+            } else {
+                72.0
+            })
+        })
+        .px(px(CONTENT_INSET))
+}
+
 fn traffic_label(incomplete: Memo<bool>) -> impl IntoElement {
-    info_label("今日流量").child(when(
-        move || incomplete.get(),
-        || {
-            text("记录不完整")
-                .ui_hint()
-                .text_color(|| theme().muted_foreground)
-        },
-    ))
+    info_label("今日流量")
+        .test_id("console-traffic-label")
+        .child(when(
+            move || incomplete.get(),
+            || {
+                text("记录不完整")
+                    .ui_hint()
+                    .text_color(|| theme().muted_foreground)
+            },
+        ))
 }
 
 pub(super) fn panel() -> impl IntoElement {
@@ -33,21 +47,26 @@ pub(super) fn panel() -> impl IntoElement {
         )
     });
     let breakdown_session = session.clone();
-    let show_breakdown = move || {
-        breakdown_session.phase() == Phase::Running
-            || breakdown_session.day_down() != 0
-            || breakdown_session.day_up() != 0
-    };
-    let show_breakdown = computed(show_breakdown);
+    let missing = computed(move || {
+        incomplete.get()
+            && breakdown_session.phase() != Phase::Running
+            && breakdown_session.day_down() == 0
+            && breakdown_session.day_up() == 0
+    });
     let compact = computed(crate::ui::compact_height);
     dynamic(move || {
-        if !show_breakdown.get() {
-            return idle_tape(incomplete.get()).into_element();
+        if missing.get() {
+            return tape(info_row(
+                info_label("今日流量").test_id("console-traffic-label"),
+                text("记录不完整")
+                    .test_id("console-usage-day")
+                    .ui_hint()
+                    .text_color(|| theme().muted_foreground),
+            ))
+            .into_element();
         }
         if compact.get() {
-            return view()
-                .test_id("console-traffic-tape")
-                .px(px(CONTENT_INSET))
+            return tape(view())
                 .flex_row()
                 .flex_wrap()
                 .items_center()
@@ -67,48 +86,15 @@ pub(super) fn panel() -> impl IntoElement {
                 .child(caption(session.clone(), false))
                 .into_element();
         }
-        full_panel(session.clone(), total).into_element()
+        full_panel(session.clone(), total, incomplete).into_element()
     })
 }
 
-fn idle_tape(incomplete: bool) -> impl IntoElement {
-    let summary = view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(
-            canvas(|| {
-                let mut tick = Painter::new()
-                    .begin_path()
-                    .stroke_color(color(theme().muted_foreground.opacity(0.55)))
-                    .line_width(1.0);
-                for column in 0..7 {
-                    let x = px(column as f32 * 5.0 + 2.0);
-                    tick = tick.move_to(x, px(1.0)).line_to(x, px(4.0));
-                }
-                tick.stroke().finish()
-            })
-            .w(px(36.0))
-            .h(px(5.0)),
-        )
-        .child(
-            text(if incomplete { "记录不完整" } else { "0 B" })
-                .test_id("console-usage-day")
-                .ui_hint()
-                .when(!incomplete, |t| t.font_family(mono_family).tabular_nums())
-                .text_color(|| theme().muted_foreground),
-        );
-    info_row(
-        info_label("今日流量").test_id("console-traffic-label"),
-        summary,
-    )
-    .test_id("console-traffic-tape")
-    .px(px(CONTENT_INSET))
-}
-
-fn full_panel(session: KernelSession, total: Memo<String>) -> impl IntoElement {
-    let ledger = session.clone();
-    let incomplete = computed(move || ledger.day_incomplete());
+fn full_panel(
+    session: KernelSession,
+    total: Memo<String>,
+    incomplete: Memo<bool>,
+) -> impl IntoElement {
     let digits = computed(move || {
         total
             .get()
@@ -117,43 +103,12 @@ fn full_panel(session: KernelSession, total: Memo<String>) -> impl IntoElement {
             .unwrap_or("0")
             .to_owned()
     });
-    view()
-        .test_id("console-traffic-tape")
-        .px(px(CONTENT_INSET))
-        .pt_2()
-        .pb_1()
+    tape(view())
+        .py(px(6.0))
         .flex_row()
-        .items_start()
+        .items_center()
         .gap_4()
-        .child(
-            view()
-                .flex_col()
-                .flex_shrink_0()
-                .min_w(px(108.0))
-                .gap(px(6.0))
-                .child(traffic_label(incomplete))
-                .child(
-                    view()
-                        .flex_row()
-                        .test_id("console-usage-day")
-                        .items_baseline()
-                        .gap(px(6.0))
-                        .child(crate::ui::dot_matrix::number(digits))
-                        .child(
-                            text(move || {
-                                total
-                                    .get()
-                                    .split_whitespace()
-                                    .last()
-                                    .unwrap_or("B")
-                                    .to_owned()
-                            })
-                            .text_xs()
-                            .font_family(mono_family)
-                            .text_color(|| theme().muted_foreground),
-                        ),
-                ),
-        )
+        .child(traffic_label(incomplete))
         .child(
             view()
                 .flex_1()
@@ -177,6 +132,29 @@ fn full_panel(session: KernelSession, total: Memo<String>) -> impl IntoElement {
                         .gap_2()
                         .child(caption(session.clone(), true))
                         .child(caption(session, false)),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .test_id("console-usage-day")
+                .min_w(px(96.0))
+                .justify_end()
+                .items_baseline()
+                .gap(px(6.0))
+                .child(crate::ui::dot_matrix::number(digits))
+                .child(
+                    text(move || {
+                        total
+                            .get()
+                            .split_whitespace()
+                            .last()
+                            .unwrap_or("B")
+                            .to_owned()
+                    })
+                    .text_xs()
+                    .font_family(mono_family)
+                    .text_color(|| theme().muted_foreground),
                 ),
         )
 }

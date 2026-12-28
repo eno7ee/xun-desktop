@@ -15,9 +15,9 @@ use xrz_model::{DnsPrefs, QueryStrategy, RoutingPrefs};
 use crate::data::DataStore;
 use crate::nav::Nav;
 use crate::session::KernelSession;
-use crate::settings_window::shared::{setting_card, setting_row, setting_row_dynamic_hint};
+use crate::settings_window::shared::{setting_card, setting_row};
 use crate::ui::{
-    IconName, Typography, default_button, destructive_button, destructive_color, detail_button,
+    IconName, Typography, default_button, destructive_button, destructive_color, disclosure_button,
     icon_dynamic, keyboard_focus, micro_label_zh, mono_family, primary_button_dynamic, radius_tile,
     warning_color,
 };
@@ -257,6 +257,8 @@ impl Panel {
 
         let running_config = self.running;
         let show_config = signal(false);
+        let show_plan = signal(false);
+        let has_servers = move || plan_dns.with(|dns| !dns.servers.is_empty());
         let outcomes = self.outcomes;
 
         view()
@@ -264,9 +266,12 @@ impl Panel {
             .gap_3()
             .child(setting_card(vec![
                 setting_row("目标域名", target_input, "").into_element(),
-                setting_row("下次测试范围", scope_select, "").into_element(),
+                view()
+                    .style_with(move |s| if has_servers() { s } else { s.hidden() })
+                    .child(setting_row("下次测试范围", scope_select, ""))
+                    .into_element(),
                 when(
-                    move || self.selected.get().is_some() || !configured.get(),
+                    move || self.selected.get().is_some() || !has_servers(),
                     move || {
                         text(move || plan_dns.with(|dns| scope_preview(dns, self.selected.get())))
                             .test_id("dns-diag-scope-preview")
@@ -329,24 +334,33 @@ impl Panel {
                     .child(comparison_card(list, latest_scope))
                     .into_element()
             }))
+            .child(when(
+                move || has_servers() && valid_target(plan_target.get().trim()),
+                move || {
+                    view()
+                        .items_start()
+                        .child(crate::ui::disclosure_button("预计解析顺序", show_plan))
+                },
+            ))
             .child(dynamic(move || {
                 let target = plan_target.get().trim().to_owned();
-                if !valid_target(&target) {
+                if !show_plan.get() || !has_servers() || !valid_target(&target) {
                     return view().hidden().into_element();
                 }
                 let prefs = plan_dns.get();
                 let plan = prefs.plan_for(&target);
                 dns_plan_card(plan, target, &prefs).into_element()
             }))
-            .child(setting_row_dynamic_hint(
-                "草稿与运行快照",
-                detail_button(show_config, "查看配置对照", "收起配置对照"),
-                when(
-                    move || !show_config.get() && running_config.with(Option::is_none),
-                    || micro_label_zh("暂无运行快照"),
-                )
-                .into_element(),
-            ))
+            .child(view().items_start().child(disclosure_button(
+                move || {
+                    if show_config.get() {
+                        "收起配置对照"
+                    } else {
+                        "查看配置对照"
+                    }
+                },
+                show_config,
+            )))
             .child(when(
                 move || show_config.get(),
                 move || {
@@ -624,8 +638,13 @@ fn run_diagnostic(
 }
 
 fn scope_preview(dns: &DnsPrefs, selected: Option<usize>) -> String {
-    if dns.servers.is_empty() && dns.hosts.is_empty() {
-        return "当前无法诊断：请先添加 DNS 服务器或 Hosts。".to_owned();
+    if dns.servers.is_empty() {
+        return if dns.hosts.is_empty() {
+            "使用系统解析，测试不代查系统解析器。"
+        } else {
+            "仅 Hosts 映射可返回地址，无上游服务器。"
+        }
+        .to_owned();
     }
     let scope = evidence::diagnostic_scope_label(dns, selected);
     if selected.is_some() {
@@ -657,84 +676,69 @@ fn dns_plan_card(plan: DnsResolutionPlan, target: String, dns: &DnsPrefs) -> imp
             )
             .into_element(),
     ];
-    if plan.system {
-        let message = if dns.hosts.is_empty() {
-            "草稿未配置 DNS 服务器与 Hosts：使用系统解析。诊断不代查系统解析器。"
-        } else {
-            "草稿未配置上游服务器：仅 Hosts 映射可返回地址。"
-        };
+    if !dns.hosts.is_empty() {
         rows.push(
-            text(message)
+            text("Hosts 优先，命中不代表访问了上游服务器。")
                 .text_sm()
-                .text_color(move || theme().muted_foreground)
+                .text_color(move || theme().foreground)
                 .into_element(),
         );
-    } else {
-        if !dns.hosts.is_empty() {
-            rows.push(
-                text("Hosts 优先，命中不代表访问了上游服务器。")
-                    .text_sm()
-                    .text_color(move || theme().foreground)
-                    .into_element(),
-            );
-        }
-        for (position, server) in plan.servers.into_iter().enumerate() {
-            let reason = plan_reason(server.reason, dns.servers.len());
-            let endpoint = server
-                .endpoint
-                .as_ref()
-                .map(|endpoint| endpoint.summary())
-                .unwrap_or_else(|| "地址待校验".to_owned());
-            let fallback_note =
-                if server.skip_fallback && server.reason == DnsPlanReason::DomainMatch {
-                    " · 不参与回落"
-                } else {
-                    ""
-                };
-            rows.push(
-                view()
-                    .test_id("dns-plan-row")
-                    .flex_row()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .min_w(px(44.0))
-                            .child(
-                                text(format!("{:02}", position + 1))
-                                    .ui_data()
-                                    .text_color(|| theme().muted_foreground),
-                            )
-                            .child(icon_dynamic(IconName::ChevronRight, 12.0, || {
-                                theme().muted_foreground
-                            })),
-                    )
-                    .child(
-                        text(format!("#{} {}", server.index + 1, server.address))
-                            .text_sm()
-                            .font_family(mono_family)
-                            .text_color(move || theme().foreground),
-                    )
-                    .child(
-                        text(format!("{endpoint} · {reason}{fallback_note}"))
-                            .text_xs()
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .into_element(),
-            );
-        }
-        if plan.unknown_filters {
-            rows.push(
-                text("本地无法判断 geosite/regexp 是否匹配，实际顺序可能不同。")
-                    .text_xs()
-                    .text_color(warning_color)
-                    .into_element(),
-            );
-        }
+    }
+    for (position, server) in plan.servers.into_iter().enumerate() {
+        let reason = plan_reason(server.reason, dns.servers.len());
+        let endpoint = server
+            .endpoint
+            .as_ref()
+            .map(|endpoint| endpoint.summary())
+            .unwrap_or_else(|| "地址待校验".to_owned());
+        let fallback_note = if server.skip_fallback && server.reason == DnsPlanReason::DomainMatch {
+            " · 不参与回落"
+        } else {
+            ""
+        };
+        rows.push(
+            view()
+                .test_id("dns-plan-row")
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .min_w(px(44.0))
+                        .child(
+                            text(format!("{:02}", position + 1))
+                                .ui_data()
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(icon_dynamic(IconName::ChevronRight, 12.0, || {
+                            theme().muted_foreground
+                        })),
+                )
+                .child(
+                    text(format!("#{} {}", server.index + 1, server.address))
+                        .text_sm()
+                        .font_family(mono_family)
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    text(format!("{endpoint} · {reason}{fallback_note}"))
+                        .text_xs()
+                        .text_color(move || theme().muted_foreground),
+                )
+                .into_element(),
+        );
+    }
+    if plan.unknown_filters {
+        rows.push(
+            text("本地无法判断 geosite/regexp 是否匹配，实际顺序可能不同。")
+                .text_xs()
+                .text_color(warning_color)
+                .into_element(),
+        );
     }
     setting_card(rows)
 }
@@ -858,15 +862,31 @@ fn dns_result_card(report: &ExplainReport, outcome: &Outcome) -> impl IntoElemen
         && !strategy_mismatch;
     let scope_line = format!("配置范围：{}", outcome.scope);
     let mut rows: Vec<AnyElement> = vec![
-        micro_label_zh(format!("上次诊断：{}", outcome.target)).into_element(),
-        text("独立内核报告，不代表实际流量分流。")
-            .text_xs()
-            .text_color(move || theme().muted_foreground)
+        view()
+            .flex_row()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(micro_label_zh(format!("上次诊断：{}", outcome.target)))
+            .child(micro_label_zh(scope_line))
             .into_element(),
-        text(scope_line)
-            .text_xs()
-            .font_family(mono_family)
-            .text_color(move || theme().muted_foreground)
+        view()
+            .flex_row()
+            .items_center()
+            .flex_wrap()
+            .gap_3()
+            .child(
+                text(evidence.addresses_text())
+                    .ui_heading()
+                    .text_color(move || {
+                        if availability_warn {
+                            destructive_color()
+                        } else {
+                            theme().foreground
+                        }
+                    }),
+            )
+            .child(micro_label_zh(evidence.queried_text()))
             .into_element(),
     ];
     if outcome.has_hosts {
@@ -895,24 +915,6 @@ fn dns_result_card(report: &ExplainReport, outcome: &Outcome) -> impl IntoElemen
                 .into_element(),
         );
     }
-    rows.push(
-        text(evidence.queried_text())
-            .text_sm()
-            .text_color(move || theme().foreground)
-            .into_element(),
-    );
-    rows.push(
-        text(evidence.addresses_text())
-            .text_sm()
-            .text_color(move || {
-                if availability_warn {
-                    destructive_color()
-                } else {
-                    theme().foreground
-                }
-            })
-            .into_element(),
-    );
     rows.push(
         text(availability)
             .text_sm()
@@ -948,30 +950,39 @@ fn dns_result_card(report: &ExplainReport, outcome: &Outcome) -> impl IntoElemen
         details.push(format!("地址：{}", addresses.join(", ")));
     }
     details.extend(report.notes.iter().cloned());
-    rows.push(
+    rows.push(micro_label_zh("独立内核报告，不代表实际流量分流。").into_element());
+    let mut actions =
         view()
             .flex_row()
-            .child(detail_button(show_details, "查看报告详情", "收起报告详情"))
-            .into_element(),
-    );
-    rows.push(
-        when(
-            move || show_details.get(),
-            move || {
-                view()
-                    .test_id("dns-diag-report-details")
-                    .flex_col()
-                    .gap_1()
-                    .children(details.iter().map(|line| {
-                        text(line.clone())
-                            .text_xs()
-                            .font_family(mono_family)
-                            .text_color(move || theme().muted_foreground)
-                    }))
-            },
-        )
-        .into_element(),
-    );
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(disclosure_button(
+                move || {
+                    if show_details.get() {
+                        "收起报告详情"
+                    } else {
+                        "查看报告详情"
+                    }
+                },
+                show_details,
+            ));
+    let details_row = when(
+        move || show_details.get(),
+        move || {
+            view()
+                .test_id("dns-diag-report-details")
+                .flex_col()
+                .gap_1()
+                .children(details.iter().map(|line| {
+                    text(line.clone())
+                        .text_xs()
+                        .font_family(mono_family)
+                        .text_color(move || theme().muted_foreground)
+                }))
+        },
+    )
+    .into_element();
     if let Some(toasts) = use_context::<crate::ui::Toasts>() {
         let mut snapshot = super::report::snapshot(report, None);
         snapshot["dns"]["hosts_match"] = serde_json::json!(outcome.hosts_match);
@@ -983,12 +994,15 @@ fn dns_result_card(report: &ExplainReport, outcome: &Outcome) -> impl IntoElemen
             "hosts_configured":outcome.has_hosts,
             "cache_disabled":outcome.cache_disabled,
         });
-        rows.push(super::report::actions(snapshot, toasts).into_element());
+        actions = actions.child(super::report::actions(snapshot, toasts));
     }
     view()
         .test_id("dns-diag-evidence")
         .flex_col()
-        .child(setting_card(rows))
+        .gap_2()
+        .children(rows)
+        .child(actions)
+        .child(details_row)
         .rounded(move || px(radius_tile()))
         .into_element()
 }
@@ -1133,11 +1147,18 @@ mod tests {
         };
         assert_eq!(
             scope_preview(&dns, None),
-            "当前无法诊断：请先添加 DNS 服务器或 Hosts。"
+            "使用系统解析，测试不代查系统解析器。"
         );
         dns.add_host("local.test", vec!["192.0.2.1".to_owned()])
             .expect("host");
-        assert_eq!(scope_preview(&dns, None), "下次诊断：全部 Hosts（1 条）");
+        assert_eq!(
+            scope_preview(&dns, None),
+            "仅 Hosts 映射可返回地址，无上游服务器。"
+        );
+        assert_eq!(
+            super::evidence::diagnostic_scope_label(&dns, None),
+            "全部 Hosts（1 条）"
+        );
     }
 
     #[test]

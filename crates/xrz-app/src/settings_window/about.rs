@@ -13,6 +13,7 @@ const PROJECT_URL: &str = "https://github.com/eno7ee/xun-desktop";
 const ISSUES_URL: &str = "https://github.com/eno7ee/xun-desktop/issues";
 
 pub fn about_section() -> impl IntoElement {
+    let details = signal(false);
     #[cfg(not(target_arch = "wasm32"))]
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
 
@@ -35,16 +36,20 @@ pub fn about_section() -> impl IntoElement {
             vec![setting_row("GitHub", links_row(), "").into_element()],
         )
         .into_element(),
-        setting_group(
-            "软件信息",
-            "",
-            vec![
-                software_facts().into_element(),
-                crate::ui::hairline().into_element(),
-                super::fonts::attribution().into_element(),
-            ],
-        )
-        .into_element(),
+        view()
+            .items_start()
+            .gap_2()
+            .child(crate::ui::disclosure_button("软件信息与字体许可", details))
+            .child(when(details, || {
+                group_surface()
+                    .w_full()
+                    .p(px(crate::ui::CONTENT_INSET))
+                    .gap_3()
+                    .child(software_facts())
+                    .child(crate::ui::hairline())
+                    .child(super::fonts::attribution())
+            }))
+            .into_element(),
     ])
 }
 

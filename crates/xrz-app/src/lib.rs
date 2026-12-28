@@ -1834,7 +1834,7 @@ mod session_events_tests {
             let session = &bare.session;
             let flow = &bare.flow;
             let dir = std::env::temp_dir().join(xrz_model::Node::new_id());
-            let (data, toasts) = Owner::detached().run(|| {
+            let data = Owner::detached().run(|| {
                 let data = DataStore::open_in(&dir);
                 let toasts = Toasts::new();
                 observe_switch_settlement(
@@ -1845,12 +1845,12 @@ mod session_events_tests {
                     &bare.events,
                     &crate::probes::ProbeService::new(),
                 );
-                (data, toasts)
+                data
             });
             let initial = data.kernel_config();
             let mut previous = initial.clone();
             previous.dns.disable_cache = !initial.dns.disable_cache;
-            switch::apply_kernel_config(&data, session, flow, &toasts, previous.clone()).unwrap();
+            switch::apply_kernel_config(&data, session, flow, previous.clone()).unwrap();
             assert_eq!(flow.routing_history().unwrap().dns, initial.dns);
             start_to_running(session);
             let mut next = previous.clone();

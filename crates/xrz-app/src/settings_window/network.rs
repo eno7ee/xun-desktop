@@ -150,10 +150,10 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
 
     let socks_field = element_ref();
     let http_field = element_ref();
-    let repair = signal(None);
+    let repairing = signal(false);
     effect(move || {
         if let Some(issue) = nav.take_port_issue() {
-            repair.set(Some(issue));
+            repairing.set(true);
             after_answer(move || match issue {
                 PortIssue::Socks(_) => socks_field.focus(),
                 PortIssue::Http(_) => http_field.focus(),
@@ -161,40 +161,12 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
             });
         }
     });
-    let return_enabled = ports_dirty.clone();
-    let recovery = when(
-        move || repair.get().is_some(),
-        move || {
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    text(move || match repair.get() {
-                        Some(PortIssue::Socks(port)) => {
-                            format!("启动时 SOCKS5 端口 {port} 绑定失败。修改并保存后返回重试。")
-                        }
-                        Some(PortIssue::Http(port)) => {
-                            format!("启动时 HTTP 端口 {port} 绑定失败。修改并保存后返回重试。")
-                        }
-                        _ => "启动时未能绑定端口。请核对端口和诊断日志。".to_owned(),
-                    })
-                    .flex_1()
-                    .min_w(px(180.0))
-                    .text_sm()
-                    .text_color(|| theme().foreground),
-                )
-                .child(default_button(
-                    "返回控制台",
-                    {
-                        let dirty = return_enabled.clone();
-                        move || !dirty()
-                    },
-                    move || nav.close_settings(),
-                ))
-        },
-    );
+    let issue = {
+        let data = data.clone();
+        let session = session.clone();
+        computed(move || session.port_issue_for(&data.settings()))
+    };
+    let dirty = computed(ports_dirty);
     let ports_save = save_bar(
         {
             let proxy_blocks_ports = proxy_blocks_ports.clone();
@@ -206,7 +178,7 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
         },
         save,
         SaveError::BelowActions(port_error),
-        ports_dirty,
+        move || dirty.get(),
         ("端口", move |data: &DataStore| {
             let settings = data.settings();
             socks_text.set(settings.socks_port.to_string());
@@ -219,12 +191,20 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
             "本地入站端口",
             "",
             vec![
-                recovery.into_element(),
+                when(
+                    move || issue.get() == Some(PortIssue::Unknown),
+                    || meta_text("上次启动时入站端口绑定失败"),
+                )
+                .into_element(),
                 network_row(
                     "SOCKS5 端口",
                     port_input(socks_text, port_error, "socks-port", "SOCKS5 端口")
                         .element_ref(&socks_field),
                     "",
+                    move || match issue.get() {
+                        Some(PortIssue::Socks(port)) => Some(port),
+                        _ => None,
+                    },
                 )
                 .into_element(),
                 crate::ui::hairline().into_element(),
@@ -233,6 +213,10 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
                     port_input(http_text, port_error, "http-port", "HTTP 端口")
                         .element_ref(&http_field),
                     "HTTP / HTTPS 共用",
+                    move || match issue.get() {
+                        Some(PortIssue::Http(port)) => Some(port),
+                        _ => None,
+                    },
                 )
                 .into_element(),
                 when(
@@ -256,7 +240,23 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
                     },
                 )
                 .into_element(),
-                ports_save.into_element(),
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_2()
+                    .child(when(
+                        move || repairing.get(),
+                        move || {
+                            default_button(
+                                "返回控制台",
+                                move || !dirty.get(),
+                                move || nav.close_settings(),
+                            )
+                        },
+                    ))
+                    .child(ports_save.flex_1().min_w(px(260.0)))
+                    .into_element(),
             ],
         )
         .into_element(),
@@ -340,11 +340,15 @@ fn proxy_status_panel(
     let check_toasts = toasts.clone();
     view()
         .w_full()
-        .flex_col()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
         .gap_2()
         .child(
             text(move || detail_proxy.status_detail(&detail_session))
                 .test_id("sysproxy-status-detail")
+                .flex_1()
+                .min_w(px(180.0))
                 .ui_hint()
                 .text_color(move || {
                     if conflict_proxy.has_conflicts() {
@@ -372,7 +376,7 @@ fn proxy_status_panel(
                     let proxy = proxy.clone();
                     move || {
                         if proxy.network_changed() {
-                            meta_text("网络已变化，只读核对不会修改系统设置").into_element()
+                            meta_text("网络已变化").into_element()
                         } else {
                             view().into_element()
                         }
@@ -385,6 +389,7 @@ fn network_row(
     label: &'static str,
     control: impl IntoElement,
     hint: &'static str,
+    failed_port: impl Fn() -> Option<u16> + 'static,
 ) -> impl IntoElement {
     network_columns(
         view()
@@ -395,7 +400,24 @@ fn network_row(
                     .ui_label()
                     .text_color(move || theme().foreground),
             )
-            .when(!hint.is_empty(), |v| v.child(meta_text(hint))),
+            .child(dynamic(move || match failed_port() {
+                Some(port) => Some(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            view()
+                                .size(px(6.0))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .bg(crate::ui::destructive_color),
+                        )
+                        .child(meta_text(format!("上次启动时，{port} 绑定失败")))
+                        .into_element(),
+                ),
+                None => (!hint.is_empty()).then(|| meta_text(hint).into_element()),
+            })),
         control,
     )
 }

@@ -1,8 +1,8 @@
 {
   "name": "XUN Desktop",
   "id": "io.github.eno7ee.xun-desktop",
-  "version": "0.2.1-preview.1",
-  "build": 6,
+  "version": "0.2.1-preview.2",
+  "build": 7,
   "appearance": "system",
   "theme": "theme.json",
   "icon": "crates/xrz-app/assets/app-icon.png",

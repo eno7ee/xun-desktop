@@ -14,8 +14,7 @@ use xrz_model::geo::{GeoFile, GeoSource};
 use xrz_model::{KernelToken, validate_geo_asset_dir};
 
 use super::shared::{
-    DraftPicker, PickRequest, PickResult, SaveError, inline_error, save_bar, setting_group,
-    setting_row,
+    DraftPicker, PickRequest, PickResult, SaveError, save_bar, setting_group, setting_row,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -157,6 +156,7 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
         ..
     } = draft;
     let token_open = signal(false);
+    let credentials = signal(false);
     let token_draft = signal(String::new());
     let label = super::shared::save_label(
         move || parse_geo(&geo_text.get()).is_ok(),
@@ -198,7 +198,7 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
         inspection::section(&session, data.clone()).into_element(),
         setting_group(
             "geo 资产",
-            "目录更改随内核重启生效",
+            "",
             vec![
                 setting_row("资产目录", geo_controls(draft, toasts.clone()), "").into_element(),
                 when(
@@ -227,14 +227,7 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
                     },
                 )
                 .into_element(),
-                inline_error(geo_error).into_element(),
-            ],
-        )
-        .into_element(),
-        setting_group(
-            "资源更新",
-            "",
-            vec![
+                crate::ui::hairline().into_element(),
                 super::shared::setting_row_dynamic_hint(
                     "geo 资产更新",
                     geo_update_controls(data.clone(), toasts.clone(), draft),
@@ -244,20 +237,30 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
             ],
         )
         .into_element(),
-        setting_group(
-            "访问凭据",
-            "只读令牌仅保存在本机",
-            vec![
-                setting_row(
-                    "GitHub token",
-                    token_entry(data.clone(), token_open, token_draft),
-                    "可选 · GitHub 限额时使用",
-                )
-                .into_element(),
-                token_dialog(token_open, token_draft, data.clone(), toasts.clone()).into_element(),
-            ],
-        )
-        .into_element(),
+        view()
+            .items_start()
+            .gap_2()
+            .child(crate::ui::disclosure_button("内核更新凭据", credentials))
+            .child(when(credentials, {
+                let data = data.clone();
+                move || {
+                    super::shared::group_surface()
+                        .w_full()
+                        .p(px(crate::ui::CONTENT_INSET))
+                        .child(setting_row(
+                            "GitHub token",
+                            token_entry(data.clone(), token_open, token_draft),
+                            "仅保存在本机 · GitHub 限额时使用",
+                        ))
+                }
+            }))
+            .child(token_dialog(
+                token_open,
+                token_draft,
+                data.clone(),
+                toasts.clone(),
+            ))
+            .into_element(),
     ])
     .child(save_bar(
         move || !conflict.get(),

@@ -131,7 +131,7 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
         move |receipt: super::shared::SaveReceipt| {
             let mut values = data.kernel_config();
             values.log_level = log_level.get();
-            match crate::switch::apply_kernel_config(&data, &session, &flow, &toasts, values) {
+            match crate::switch::apply_kernel_config(&data, &session, &flow, values) {
                 Ok(result) => {
                     level_error.set(None);
                     receipt.complete("记录级别", result);

@@ -636,7 +636,7 @@ impl Updater {
         updater
     }
 
-    fn with_initial(exit_gate: ExitGate, installed_state: InstalledKernel) -> Self {
+    pub(crate) fn with_initial(exit_gate: ExitGate, installed_state: InstalledKernel) -> Self {
         let (sender, events) = channel();
         Self {
             installed: signal(installed_state),

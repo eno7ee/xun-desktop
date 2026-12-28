@@ -346,6 +346,7 @@ fn routing_geo_download_rejects_an_unsaved_directory_without_overwriting_saved_a
     app.clear("id:geo-dir").unwrap();
     app.type_text("id:geo-dir", &dir.to_string_lossy()).unwrap();
     app.press("id:settings-nav-item-routing").unwrap();
+    app.press("从预设添加").unwrap();
     app.wait_for_within("id:routing-geo-toggle", timeout)
         .unwrap();
     app.press("id:routing-geo-toggle").unwrap();
@@ -458,6 +459,7 @@ fn routing_geo_download_blocks_invalid_and_unsaved_custom_draft() {
     );
 
     app.press("id:settings-nav-item-routing").unwrap();
+    app.press("从预设添加").unwrap();
     app.wait_for_within("id:routing-geo-toggle", Duration::from_secs(10))
         .unwrap();
     app.press("id:routing-geo-toggle").unwrap();
@@ -484,6 +486,7 @@ fn routing_geo_download_blocks_invalid_and_unsaved_custom_draft() {
     );
 
     app.press("id:settings-nav-item-routing").unwrap();
+    app.press("从预设添加").unwrap();
     app.wait_for_within("id:routing-geo-toggle", Duration::from_secs(10))
         .unwrap();
     app.press("id:routing-geo-toggle").unwrap();
@@ -508,6 +511,7 @@ fn routing_geo_download_blocks_invalid_and_unsaved_custom_draft() {
     );
 
     app.press("id:settings-nav-item-routing").unwrap();
+    app.press("从预设添加").unwrap();
     app.wait_for_within("id:routing-geo-toggle", Duration::from_secs(10))
         .unwrap();
     app.press("id:routing-geo-toggle").unwrap();

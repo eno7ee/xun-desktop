@@ -162,7 +162,7 @@ pub(super) fn workspace() -> impl IntoElement {
                         .p_4()
                         .rounded_t(|| px(crate::ui::radius_card() - 1.0))
                         .bg(|| crate::ui::accent::accent_primary().opacity(0.10))
-                        .child(stage::state_block(session.clone(), data.clone())),
+                        .child(stage::private_state_block(session.clone(), data.clone())),
                 )
                 .child(
                     view()

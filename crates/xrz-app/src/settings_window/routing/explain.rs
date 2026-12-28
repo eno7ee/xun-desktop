@@ -438,22 +438,23 @@ impl Panel {
                     .flex_wrap()
                     .gap_2()
                     .items_center()
-                    .child(
-                        super::compact_button(
-                            move || {
-                                if self.advanced.get() {
-                                    "收起条件"
-                                } else {
-                                    "更多条件"
-                                }
-                            },
-                            || true,
-                            move || self.advanced.update(|open| *open = !*open),
-                        )
-                        .expanded(move || Some(self.advanced.get())),
-                    )
+                    .child(crate::ui::disclosure_button(
+                        move || {
+                            if self.advanced.get() {
+                                "收起条件"
+                            } else {
+                                "更多条件"
+                            }
+                        },
+                        self.advanced,
+                    ))
                     .child(when(
-                        move || !self.advanced.get(),
+                        move || {
+                            !self.advanced.get()
+                                && (self.inbound.get() != SOCKS_INBOUND_TAG
+                                    || !self.source.get().trim().is_empty()
+                                    || !self.sniff_domain.get().trim().is_empty())
+                        },
                         move || {
                             text(move || {
                                 let inbound = if self.inbound.get() == HTTP_INBOUND_TAG {
@@ -500,17 +501,14 @@ impl Panel {
                                 self.invalidate();
                             },
                         ))
-                        .child(
-                            text(move || {
-                                if self.resolve.get() {
-                                    "真实查询 · 可能联网"
-                                } else {
-                                    "关闭 · 仍匹配 IP 字面量"
-                                }
-                            })
-                            .text_xs()
-                            .text_color(move || theme().muted_foreground),
-                        ),
+                        .child(when(
+                            move || self.resolve.get(),
+                            || {
+                                text("真实查询 · 可能联网")
+                                    .ui_hint()
+                                    .text_color(warning_color)
+                            },
+                        )),
                     "",
                 )
                 .into_element(),
@@ -937,6 +935,7 @@ fn explain_result(
             nav,
             hit,
             path,
+            details,
         ))
         .child(
             view()
@@ -993,6 +992,7 @@ fn explain_conclusion(
     nav: Nav,
     hit: Option<usize>,
     path: AnyElement,
+    details: Signal<bool>,
 ) -> impl IntoElement {
     let matched = report
         .matched_rule()
@@ -1031,6 +1031,10 @@ fn explain_conclusion(
             }
         }
     };
+    let technical_only = matches!(
+        outbound.as_str(),
+        xrz_model::DIRECT_OUTBOUND_TAG | xrz_model::BLOCK_OUTBOUND_TAG
+    );
     let type_line = {
         let draft = Rc::clone(&draft);
         let outbound = outbound.clone();
@@ -1047,16 +1051,17 @@ fn explain_conclusion(
         SOCKS_INBOUND_TAG => "SOCKS",
         _ => "其他",
     };
-    let boundary = format!(
-        "{} · {inbound} 入站 · 来源端口{}",
-        mode.label(),
-        report
-            .input
-            .source
-            .as_deref()
-            .and_then(|s| s.rsplit_once(':'))
-            .map_or("未知", |(_, p)| p)
-    );
+    let mut boundary = format!("{} · {inbound} 入站", mode.label());
+    if let Some((_, port)) = report
+        .input
+        .source
+        .as_deref()
+        .and_then(|s| s.rsplit_once(':'))
+    {
+        boundary.push_str(&format!(" · 来源端口{port}"));
+    } else if missing_source {
+        boundary.push_str(" · 来源端口未知");
+    }
 
     let dns = &report.premises.dns;
     let dns_state =
@@ -1073,37 +1078,21 @@ fn explain_conclusion(
             .child(micro_label_zh(&echo))
             .child(certainty_badge(certainty))
             .into_element(),
-        view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(crate::ui::icon_dynamic(
-                crate::ui::IconName::Plug,
-                16.0,
-                || theme().foreground,
-            ))
-            .child(text(boundary).ui_label().text_color(|| theme().foreground))
+        text(head)
+            .test_id("explain-destination")
+            .ui_heading()
+            .text_color(move || theme().foreground)
             .into_element(),
-        path,
-        view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(super::route_arrow())
-            .child(
-                text(head)
-                    .test_id("explain-destination")
-                    .ui_heading()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(move || theme().foreground),
-            )
-            .into_element(),
-        text(type_line)
-            .text_xs()
-            .font_family(mono_family)
-            .text_color(move || theme().muted_foreground)
-            .into_element(),
+        when(
+            move || !technical_only || details.get(),
+            move || {
+                text(type_line.clone())
+                    .text_xs()
+                    .font_family(mono_family)
+                    .text_color(move || theme().muted_foreground)
+            },
+        )
+        .into_element(),
         when(
             move || certainty == ExplainCertainty::Assumption,
             || {
@@ -1120,7 +1109,7 @@ fn explain_conclusion(
             .gap_3()
             .child(micro_label_zh(note))
             .child(
-                text("草稿重放 · 预计路径 · 非实际流量")
+                text("草稿模拟 · 非实际流量")
                     .text_xs()
                     .test_id("explain-evidence")
                     .text_color(move || theme().muted_foreground),
@@ -1135,6 +1124,18 @@ fn explain_conclusion(
             },
         )
         .into_element(),
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(crate::ui::icon_dynamic(
+                crate::ui::IconName::Plug,
+                16.0,
+                || theme().foreground,
+            ))
+            .child(text(boundary).ui_label().text_color(|| theme().foreground))
+            .into_element(),
+        path,
         when(
             move || missing_source,
             || {

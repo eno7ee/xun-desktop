@@ -20,10 +20,17 @@ pub fn general_section() -> impl IntoElement {
             "启动与窗口",
             "",
             vec![
-                setting_row(
+                setting_row_dynamic_hint(
                     "打开应用时启动内核",
                     auto_connect_switch(data.clone(), toasts.clone()),
-                    "上次节点 · 系统代理单独开启",
+                    when(
+                        {
+                            let data = data.clone();
+                            move || data.settings().auto_connect
+                        },
+                        || crate::ui::meta_text("使用上次节点 · 系统代理单独开启"),
+                    )
+                    .into_element(),
                 )
                 .into_element(),
                 crate::ui::hairline().into_element(),
@@ -75,7 +82,7 @@ pub fn general_section() -> impl IntoElement {
                 setting_row(
                     "后台异常通知",
                     background_alert_switch(data.clone(), toasts.clone()),
-                    "内核异常 · 代理待恢复",
+                    "",
                 )
                 .into_element(),
             ],
@@ -165,7 +172,7 @@ fn close_to_tray_hint(data: DataStore) -> AnyElement {
         let message = if !crate::can_hide_main_window() {
             "不支持托盘隐藏 · 关闭主窗口将退出应用"
         } else if data.settings().close_to_tray {
-            "后台运行 · 从托盘恢复"
+            "从托盘恢复"
         } else {
             return view().hidden().into_element();
         };

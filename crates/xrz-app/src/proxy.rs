@@ -565,11 +565,9 @@ impl ProxyService {
         }
         match self.capability.get() {
             xrz_sysproxy::ProxyCapability::Available => None,
-            xrz_sysproxy::ProxyCapability::Unsupported => {
-                Some("当前桌面不支持系统代理，请在应用中填写本地端口")
-            }
+            xrz_sysproxy::ProxyCapability::Unsupported => Some("当前桌面不支持系统代理"),
             xrz_sysproxy::ProxyCapability::Unavailable => {
-                Some("系统代理暂不可用，请检查会话和写入权限，或使用本地端口")
+                Some("系统代理不可用，请检查会话和写入权限")
             }
         }
     }

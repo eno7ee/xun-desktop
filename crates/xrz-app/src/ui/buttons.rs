@@ -139,6 +139,44 @@ pub fn compact_button(
         .gap_1()
 }
 
+pub(crate) fn compact_icon_button(
+    label: &'static str,
+    icon: super::IconName,
+    secondary: bool,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let action = if secondary {
+        quiet_button(label, on_press)
+    } else {
+        compact_button(label, || true, on_press)
+    };
+    action
+        .min_h(px(super::COMPACT_CONTROL_HEIGHT))
+        .flex_row_reverse()
+        .items_center()
+        .gap_1()
+        .accessibility_label(label)
+        .child(super::icon_dynamic(icon, 16.0, || theme().muted_foreground))
+}
+
+pub(crate) fn disclosure_button(
+    label: impl IntoReactive<SharedString>,
+    expanded: Signal<bool>,
+) -> ButtonElement {
+    quiet_button(label, move || expanded.update(|value| *value = !*value))
+        .expanded(move || Some(expanded.get()))
+        .flex_row()
+        .gap_2()
+        .child(dynamic(move || {
+            let glyph = if expanded.get() {
+                super::IconName::ChevronUp
+            } else {
+                super::IconName::ChevronDown
+            };
+            super::icon_dynamic(glyph, 14.0, || theme().muted_foreground)
+        }))
+}
+
 pub(crate) fn detail_button(
     expanded: Signal<bool>,
     show: &'static str,
@@ -172,7 +210,10 @@ pub(crate) fn add_button(label: &'static str, on_press: impl Fn() + 'static) -> 
         .child(super::icons::add_icon(accent::accent_primary))
 }
 
-pub(crate) fn quiet_button(label: &'static str, on_press: impl Fn() + 'static) -> ButtonElement {
+pub(crate) fn quiet_button(
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
     button()
         .on_press(on_press)
         .px_2()

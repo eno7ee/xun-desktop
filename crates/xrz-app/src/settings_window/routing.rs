@@ -345,11 +345,6 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                         super::shared::group_surface()
                             .p(px(crate::ui::CONTENT_INSET))
                             .gap_3()
-                            .child(
-                                text(move || draft.dns.with(evidence::draft_dns_fact))
-                                    .ui_data()
-                                    .text_color(|| theme().muted_foreground),
-                            )
                             .child(draft.dns_diag.panel(panel_data.clone(), nav, tab)),
                     )
                     .into_element(),
@@ -529,13 +524,13 @@ fn rules_panel(
     let status = computed(move || {
         let saved = status_data.settings();
         if draft.changed(&saved) {
-            return "草稿未保存";
+            return ("草稿未保存", false);
         }
         let Some(config) = evidence::running_config(&status_session) else {
             return if draft.unverified.get() {
-                "已保存 · 尚未校验"
+                ("已保存 · 尚未校验", true)
             } else {
-                "已保存 · 无运行快照"
+                ("已保存 · 无运行快照", false)
             };
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -547,7 +542,7 @@ fn rules_panel(
                     .and_then(|launch| launch.geo_revision)
                     != revision
             {
-                return "已保存 · Geo 待重新加载";
+                return ("已保存 · Geo 待重新加载", true);
             }
         }
         match xrz_model::assemble::traffic_matches_launch(
@@ -557,17 +552,25 @@ fn rules_panel(
             &config,
         ) {
             Ok(true) if saved.routing.mode == xrz_model::RoutingMode::Rules => {
-                "已生效 · 启动配置一致"
+                ("已生效 · 启动配置一致", false)
             }
-            Ok(true) => "已保存 · 待切回规则档",
-            Ok(false) => "已保存 · 与启动配置不同",
-            Err(_) => "已保存 · 无法核对启动配置",
+            Ok(true) => ("已保存 · 待切回规则档", false),
+            Ok(false) => ("已保存 · 与启动配置不同", true),
+            Err(_) => ("已保存 · 无法核对启动配置", true),
         }
     });
     let add = {
         let open_rule = open_rule.clone();
         move || open_rule(RuleSeed::New)
     };
+    let presets_open = signal(false);
+    let no_rules = computed(move || rules.with(|prefs| prefs.rules.is_empty()));
+    effect(move || {
+        if no_rules.get() {
+            presets_open.set(true);
+        }
+    });
+    let compare = signal(false);
     let list_ref = element_ref();
     let browser = navigator::Browser::new(draft, data.clone(), nav, jump, list_ref, geo);
     let count = computed(move || rules.with(|prefs| prefs.rules.len()));
@@ -617,56 +620,28 @@ fn rules_panel(
         .element_ref(&list_ref)
         .estimated_item_size(px(48.0))
         .separator(crate::ui::hairline)
-        .empty(
-            view().py_3().child(
-                text(move || {
-                    if browser.filtered() {
-                        return "无匹配规则".into();
-                    }
-                    format!(
-                        "尚无规则，规则档默认走{}。",
-                        rules.with(|prefs| prefs.default_outbound.label())
-                    )
-                })
-                .ui_hint()
-                .text_color(move || theme().muted_foreground),
-            ),
-        )
+        .empty(when(
+            move || browser.filtered(),
+            || view().py_3().child(micro_label_zh("无匹配规则")),
+        ))
         .footer(
             view()
-                .gap_1()
+                .test_id("routing-presets")
+                .gap_3()
+                .py_2()
                 .child(when(
-                    move || count.get() > 0 && !browser.filtered(),
-                    move || {
-                        view()
-                            .test_id("routing-fallback")
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .pt_2()
-                            .child(
-                                text("未命中")
-                                    .ui_hint()
-                                    .flex_1()
-                                    .text_color(|| theme().muted_foreground),
-                            )
-                            .child(route_arrow())
-                            .child(
-                                text(move || {
-                                    rules.with(|p| match p.default_outbound {
-                                        xrz_model::DefaultOutbound::Proxy => "代理 · 跟随当前节点",
-                                        xrz_model::DefaultOutbound::Direct => "直连",
-                                    })
-                                })
-                                .ui_hint()
-                                .w(px(144.0))
-                                .text_color(|| theme().muted_foreground),
-                            )
-                            .child(when(move || count.get() > 1, || view().w(px(52.0))))
-                            .child(view().w(px(26.0)))
-                    },
+                    move || !no_rules.get() || browser.filtered(),
+                    crate::ui::hairline,
                 ))
-                .child(preset_block(browser, geo, toasts.clone(), nav)),
+                .child(
+                    view()
+                        .items_start()
+                        .child(crate::ui::disclosure_button("从预设添加", presets_open)),
+                )
+                .child(when(presets_open, {
+                    let toasts = toasts.clone();
+                    move || preset_block(browser, geo, toasts.clone(), nav)
+                })),
         )
         .flex_1()
         .min_h_0()
@@ -701,6 +676,9 @@ fn rules_panel(
                                 .child(
                                     text(move || {
                                         rules.with(|prefs| {
+                                            if prefs.rules.is_empty() {
+                                                return "尚无规则".to_owned();
+                                            }
                                             let enabled = prefs
                                                 .rules
                                                 .iter()
@@ -719,34 +697,45 @@ fn rules_panel(
                                         compact_button(
                                             "跳到预设",
                                             || true,
-                                            move || list_ref.scroll_to_end(false),
+                                            move || {
+                                                presets_open.set(true);
+                                                list_ref.scroll_to_end(false);
+                                            },
                                         )
                                     },
+                                ))
+                                .child(when(move || count.get() > 1, || micro_label_zh("首条命中")))
+                                .child(crate::ui::detail_button(
+                                    compare,
+                                    "查看运行对照",
+                                    "收起运行对照",
                                 )),
                         )
-                        .child(
-                            text(move || format!("规则档 · {} · 首条命中 ↓", status.get()))
-                                .test_id("routing-draft-status")
-                                .text_xs()
-                                .text_color(|| theme().muted_foreground),
-                        )
+                        .child(when(
+                            move || compare.get() || status.get().1,
+                            move || {
+                                text(move || status.get().0)
+                                    .test_id("routing-draft-status")
+                                    .ui_hint()
+                                    .text_color(|| theme().muted_foreground)
+                            },
+                        ))
                         .child(when(
                             {
-                                let condition_session = session.clone();
-                                move || evidence::running_rules_fact(&condition_session).is_some()
-                            },
-                            {
-                                let text_session = session.clone();
+                                let session = session.clone();
                                 move || {
-                                    let session = text_session.clone();
-                                    text(move || {
-                                        evidence::running_rules_fact(&session).unwrap_or_default()
-                                    })
-                                    .text_xs()
-                                    .font_family(mono_family)
-                                    .test_id("routing-running-fact")
-                                    .text_color(move || theme().muted_foreground)
+                                    compare.get()
+                                        && evidence::running_rules_fact(&session).is_some()
                                 }
+                            },
+                            move || {
+                                let session = session.clone();
+                                text(move || {
+                                    evidence::running_rules_fact(&session).unwrap_or_default()
+                                })
+                                .ui_hint()
+                                .test_id("routing-running-fact")
+                                .text_color(|| theme().muted_foreground)
                             },
                         )),
                 )
@@ -912,39 +901,23 @@ fn rule_row(
         .child(when(
             move || !browser.narrow.get(),
             move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .min_w(px(48.0))
-                    .child(dynamic(move || {
-                        let glyph = rule.with(|r| {
-                            match r.as_ref().filter(|r| !r.pattern.is_empty()).map(|r| r.kind) {
-                                Some(xrz_model::RuleKind::Domain) => IconName::Globe,
-                                Some(xrz_model::RuleKind::Ip) => IconName::Nodes,
-                                Some(xrz_model::RuleKind::Port) => IconName::Plug,
-                                None => IconName::Routing,
-                            }
-                        });
-                        crate::ui::icon_dynamic(glyph, 14.0, || theme().muted_foreground)
-                    }))
-                    .child(
-                        text(move || {
-                            rule.with(|rule| {
-                                rule.as_ref()
-                                    .map(|rule| {
-                                        if rule.pattern.is_empty() {
-                                            "条件"
-                                        } else {
-                                            rule.kind.label()
-                                        }
-                                    })
-                                    .unwrap_or_default()
-                            })
+                view().flex_row().items_center().gap_1().w(px(40.0)).child(
+                    text(move || {
+                        rule.with(|rule| {
+                            rule.as_ref()
+                                .map(|rule| {
+                                    if rule.pattern.is_empty() {
+                                        "条件"
+                                    } else {
+                                        rule.kind.label()
+                                    }
+                                })
+                                .unwrap_or_default()
                         })
-                        .text_xs()
-                        .text_color(move || theme().muted_foreground),
-                    )
+                    })
+                    .text_xs()
+                    .text_color(move || theme().muted_foreground),
+                )
             },
         ))
         .child(
@@ -1236,15 +1209,29 @@ fn dns_panel(
         let open_edit = open_edit.clone();
         move || open_edit(None)
     };
-    let strategy = radio_group().flex_row().flex_wrap().gap_2().children(
-        [
-            QueryStrategy::UseIp,
-            QueryStrategy::UseIpv4,
-            QueryStrategy::UseIpv6,
-        ]
-        .into_iter()
-        .map(|option| strategy_chip(dns, option)),
-    );
+    let details = signal(false);
+    let empty = move || dns.with(DnsPrefs::is_empty);
+    let servers = move || dns.with(|p| !p.servers.is_empty());
+    let draft_fact = move || {
+        text(move || dns.with(evidence::draft_dns_fact))
+            .ui_hint()
+            .test_id("dns-draft-fact")
+            .text_color(|| theme().muted_foreground)
+    };
+    let running = computed(move || evidence::running_config(&session));
+    let differs = computed(move || {
+        running.with(|config| {
+            config.as_ref().is_some_and(|config| {
+                dns.with(|prefs| {
+                    if prefs.is_empty() {
+                        !config["dns"].is_null()
+                    } else {
+                        config["dns"] != xrz_model::assemble::assemble_dns(prefs)
+                    }
+                })
+            })
+        })
+    });
 
     view()
         .gap_3()
@@ -1253,86 +1240,98 @@ fn dns_panel(
             crate::ui::add_button("添加服务器", add),
             "",
         ))
+        .child(when(empty, move || {
+            dynamic(move || {
+                if details.get() {
+                    draft_fact().into_element()
+                } else {
+                    text("使用系统解析")
+                        .ui_hint()
+                        .text_color(|| theme().muted_foreground)
+                        .into_element()
+                }
+            })
+        }))
+        .child(when(differs, || {
+            text("草稿与运行中的 DNS 配置不同")
+                .ui_hint()
+                .text_color(warning_color)
+        }))
         .child(dns_list(draft, open_edit))
         .child(dns_settings::preset_row(dns, toasts))
         .child(crate::ui::hairline())
-        .child(super::shared::setting_row_dynamic_hint(
-            "查询策略",
-            strategy,
-            text(move || {
-                dns.with(|prefs| {
-                    if prefs.servers.is_empty() {
-                        "添加 DNS 服务器后可选择查询策略".to_owned()
-                    } else {
-                        prefs.query_strategy.hint().to_owned()
-                    }
-                })
-            })
-            .ui_hint()
-            .text_color(|| theme().muted_foreground)
-            .into_element(),
-        ))
-        .child(dns_settings::cache_row(dns))
-        .child(crate::ui::hairline())
+        .child(when(servers, move || {
+            let strategy = radio_group().flex_row().flex_wrap().gap_2().children(
+                [
+                    QueryStrategy::UseIp,
+                    QueryStrategy::UseIpv4,
+                    QueryStrategy::UseIpv6,
+                ]
+                .into_iter()
+                .map(|option| strategy_chip(dns, option)),
+            );
+            super::shared::setting_row("查询策略", strategy, "")
+        }))
+        .child(when(move || !empty(), move || dns_settings::cache_row(dns)))
+        .child(when(move || !empty(), crate::ui::hairline))
         .child(dns_settings::hosts_section(dns, open_host))
         .child(crate::ui::hairline())
-        .child(setting_card(vec![
+        .child(when(
+            move || {
+                draft.rules.with(|rules| {
+                    rules.mode == xrz_model::RoutingMode::Rules
+                        && rules.domain_strategy != xrz_model::DomainStrategy::AsIs
+                        && rules
+                            .active_rules()
+                            .any(|rule| !rule.resolved_conditions().ips.is_empty())
+                })
+            },
+            || {
+                text("IP 规则可能先在本机解析域名，再走代理")
+                    .ui_hint()
+                    .text_color(crate::ui::warning_color)
+            },
+        ))
+        .child(view().items_start().child(
+            crate::ui::disclosure_button("高级设置与运行对照", details).test_id("dns-advanced"),
+        ))
+        .child(when(details, move || {
             view()
-                .flex_col()
-                .gap_1()
+                .gap_2()
+                .child(when(empty, move || dns_settings::cache_row(dns)))
+                .child(when(servers, move || {
+                    text(move || dns.with(|prefs| prefs.query_strategy.hint()))
+                        .ui_hint()
+                        .text_color(|| theme().muted_foreground)
+                }))
                 .child(super::shared::fact_line(
-                    crate::ui::IconName::Routing,
+                    IconName::Routing,
                     "路由匹配",
                     "内核 DNS · 随内核重启生效",
                 ))
                 .child(super::shared::fact_line(
-                    crate::ui::IconName::Plug,
+                    IconName::Plug,
                     "直连拨号",
                     "系统 DNS · 不改变系统设置",
                 ))
+                .child(when(move || !empty(), draft_fact))
                 .child(when(
+                    move || running.with(Option::is_some),
                     move || {
-                        draft.rules.with(|rules| {
-                            rules.mode == xrz_model::RoutingMode::Rules
-                                && rules.domain_strategy != xrz_model::DomainStrategy::AsIs
-                                && rules
-                                    .active_rules()
-                                    .any(|rule| !rule.resolved_conditions().ips.is_empty())
+                        text(move || {
+                            running.with(|value| {
+                                value
+                                    .as_ref()
+                                    .map(evidence::dns_fact_from_config)
+                                    .unwrap_or_default()
+                            })
                         })
-                    },
-                    || {
-                        text("IP 规则可能先在本机解析域名，再走代理")
-                            .ui_hint()
-                            .text_color(crate::ui::warning_color)
+                        .ui_hint()
+                        .test_id("dns-kernel-fact")
+                        .text_color(|| theme().muted_foreground)
                     },
                 ))
-                .into_element(),
-            text(move || dns.with(evidence::draft_dns_fact))
-                .text_xs()
-                .font_family(mono_family)
-                .test_id("dns-draft-fact")
-                .text_color(move || theme().muted_foreground)
-                .into_element(),
-            when(
-                {
-                    let condition_session = session.clone();
-                    move || evidence::running_dns_fact(&condition_session).is_some()
-                },
-                {
-                    let text_session = session.clone();
-                    move || {
-                        let session = text_session.clone();
-                        text(move || evidence::running_dns_fact(&session).unwrap_or_default())
-                            .text_xs()
-                            .font_family(mono_family)
-                            .test_id("dns-kernel-fact")
-                            .text_color(move || theme().muted_foreground)
-                            .into_element()
-                    }
-                },
-            )
-            .into_element(),
-        ]))
+        }))
         .into_element()
 }
 
@@ -1653,9 +1652,10 @@ mod dns_fact_tests {
     #[test]
     fn draft_and_kernel_dns_facts_are_distinct() {
         let empty = DnsPrefs::default();
+        assert_eq!(draft_dns_fact(&empty), "当前草稿 DNS：使用系统解析");
         assert_eq!(
-            draft_dns_fact(&empty),
-            "当前草稿 DNS：使用系统解析（不写 dns 块）"
+            dns_fact_from_config(&serde_json::json!({})),
+            "当前内核 DNS 配置：使用系统解析"
         );
         let mut configured = DnsPrefs::default();
         configured
