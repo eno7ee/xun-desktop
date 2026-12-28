@@ -24,6 +24,8 @@ sh scripts/ci-local.sh focus crates/xrz-app/tests/console/console_stage.rs singl
 - 直接推送分支（包括 `main`）不触发远程 CI。若分支已有 PR，更新 PR 仍触发 `pull_request` 检查，包括纯文档改动。同一 PR 的新运行会取消进行中的旧运行。
 - 远程构建使用 Actions → `ci` → Run workflow，或推送 `v*` 发布标签。手动构建不发布，平台选项和依赖见[产物门禁](specs/SPEC-artifact-gating.md#契约)。
 - 只需未签名 Windows 测试包时，手动选择 Linux `none`、勾选 Windows 和未签名测试包（`windows_test`），不勾选 macOS。同次双平台检查通过后下载 `xun-desktop-windows`。
+- 手动勾选 `fast` 时，所选平台都生成 `fast-xun-desktop-*` 开发包，不签名、不公证。只对 `nsh package` 的 runner 关闭 LTO、设置 16 个代码生成单元、优化等级 2 和调试信息 0。保留 `describe`、双平台门禁与归档检查。包附 `FAST-BUILD.txt`，不得用作正式候选。Linux 本地用 `FAST_BUILD=true sh scripts/ci-local.sh linux-bundle`，输出 `.nsh/linux-fast/`，与 `.nsh/linux-release/` 分开。
+- 对照相同提交、平台、构建模式和缓存状态的 Job Summary：`cache exact` 为 rust-cache 键命中，`Fresh`、`Compiling` 为 Cargo 详细日志行数，`final crate to finish` 从入口 crate 开始编译计到整个 profile 完成，包含可能重叠的依赖、代码生成、LTO 和链接。缺少对应行时查看原始构建日志。打包工作区独立解析依赖；标准 Cargo 使用根 `target/`，自定义 Cargo 可能另选目录。
 - Linux 快门测试使用 `CARGO_PROFILE_TEST_DEBUG=0 sh scripts/ci-local.sh tests-linux`，本机默认测试配置不变。保留调试断言和符号名，但回溯可能缺少源码行号；排错时去掉变量重跑对应目标。Job Summary 记录缓存精确命中及测试前后工作区所在分区的可用空间（不是峰值）。对照日志中 Cargo 的 `Finished`、nextest 的 `Summary` 和缓存传输耗时，冷缓存与热缓存分开比较。
 - Windows 门禁也使用 `CARGO_PROFILE_TEST_DEBUG=0`，排错需要源码行号时取消该变量。PR 即使测试失败也可保存 Rust 依赖缓存，其他 PR、主分支与标签不会读取该 PR 的缓存。检查始终重新执行。
 - Linux、Windows 同时排队，打包等待两项都通过。按触发类型、缓存命中和完成阶段分组，分别比较创建到完成的时长、各任务排队时间与 runner 总用时。Windows Job Summary 中 `exact` 表示缓存键精确命中，`fresh` 和 `rebuilt` 分别统计首次编译命令实际复用和重建的 Cargo 产物，包含工作区目标。更换缓存键后先记录冷启动，再对比至少三次仅修改项目源码的热启动。正式发布和远端分支保护需单独验收。
@@ -34,6 +36,12 @@ Windows 的 `windows_registry` 测试会改动当前用户的代理设置，只�
 ### 正式候选包验收
 
 从同一次构建下载并解包四个 artifact，保留各自目录名，在其父目录之外执行 `python3 -B scripts/release.py --verify ARTIFACTS`。记录提交、运行链接、系统与架构、文件摘要。预检不写候选目录、不访问发布接口。不同构建即使版本相同也不能混用。按[签名与公证规则](release/signing.md)对照随包说明与实际签名，再验证应用对内核和资源的使用。
+
+**重复验收同一批包**：在与远程 `main` 一致的干净检出中，用具有 Actions 和仓库读取权限的 GitHub CLI 执行 `python3 -B scripts/candidate.py RUN_ID --out ARTIFACTS`。目标目录必须尚不存在，父目录必须存在。仅接受 24 小时内首次手动运行的完整签名候选。脚本逐份核对 GitHub 摘要、解包并执行上述预检，复查来源后才保留结果。保存命令输出中的 artifact ID 和摘要。后续本地检查可重复使用这个目录。原生签名与公证仍须实测；此命令不触发工作流，标签发布仍全量构建。
+
+若 macOS 任务没有执行任何步骤，可用 `python3 -B scripts/candidate.py RUN_ID --diagnose-macos` 核对当前 `main` 近 24 小时首次手动运行的托管 ARM64 容量注释，单独记录排队时间。获授权后可只重跑未分配机器的任务排查；保留运行 ID、尝试序号和提交。诊断包不替代完整验收，不切换 Intel 架构或跳过门禁。
+
+**归档复验**：使用相同工具版本、相同输入文件及权限，固定 `SOURCE_DATE_EPOCH` 为同一提交的 `git log -1 --format=%ct`。Linux 将第一轮 `.nsh/linux-release/` 移至独立目录，再次打包，在第二轮输出目录用 `sha256sum -c 第一轮目录/SHA256SUMS-linux.txt` 核对四个包。Windows 在两份相同的签名后 `bundle` 目录上分别执行 `bash scripts/windows-archive.sh`，比较最终 ZIP 的 SHA-256。记录编译输入、工具和时间基准；签名后不得修改程序字节。
 
 | 平台 | 原生验收 |
 | --- | --- |

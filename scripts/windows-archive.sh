@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-(cd bundle && rm -f "XUN Desktop.zip" && python3 -m zipfile -c "XUN Desktop.zip" "XUN Desktop")
+rm -f "bundle/XUN Desktop.zip"
+python3 -B scripts/windows_zip.py
 cp "bundle/XUN Desktop/XUN Desktop.exe" "bundle/XUN Desktop.exe"
 cmp "bundle/XUN Desktop/XUN Desktop.exe" "bundle/XUN Desktop.exe"
 ls -lR bundle

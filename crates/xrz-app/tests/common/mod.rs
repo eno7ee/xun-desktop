@@ -8,6 +8,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use nsh_engine::{Clock, EngineConfig, Root};
 use nsh_testing::Headless;
 use xrz_model::{ConsoleView, Node, Settings, Store};
 use xrz_share::parse;
@@ -29,6 +30,14 @@ pub fn assert_button_names(app: &Headless, expected: &[&str]) {
     for name in expected {
         assert!(names.contains(name), "缺少按钮「{name}」：{names:?}");
     }
+}
+
+pub fn manual_ui(root: Root) -> Headless {
+    Headless::start(EngineConfig {
+        clock: Clock::manual(std::time::SystemTime::now()),
+        ..EngineConfig::new(root)
+    })
+    .unwrap()
 }
 
 pub struct BackendGuard;
@@ -69,17 +78,11 @@ pub fn kernel_bin() -> Option<PathBuf> {
 }
 
 pub fn wait_enabled(app: &mut Headless, selector: &str, expected: bool, msg: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if app.screen().enabled(selector).unwrap_or(!expected) == expected {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{msg}：{selector} enabled={expected}"
-        );
-        app.wait(Duration::from_millis(50)).expect("推进 UI");
-    }
+    let what = format!("{msg}：{selector} enabled={expected}");
+    app.wait_until(&what, Duration::from_secs(10), |screen| {
+        screen.enabled(selector) == Ok(expected)
+    })
+    .unwrap();
 }
 
 pub(crate) fn wait_for_saved_view(app: &mut Headless, dir: &Path, expected: ConsoleView) {

@@ -80,7 +80,7 @@ fn resizing_preserves_probe_action_and_stats_summary() {
     let _guard = common::EnvGuard::acquire();
     let (data_dir, _socks_port) = common::preset_data_dir("stage-compact", &["香港 01"]);
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::manual_ui(Root::of::<xrz_app::App>());
     app.set_viewport(Size::new(Points(640.0), Points(480.0)))
         .expect("设最小视口");
     app.wait_for_within("已停止", Duration::from_secs(10))
@@ -145,7 +145,7 @@ fn collapsed_section_opens_on_press_and_stays_open() {
     let _guard = common::EnvGuard::acquire();
     let (data_dir, socks_port) = common::preset_data_dir("stage-fold", &["香港 01"]);
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::manual_ui(Root::of::<xrz_app::App>());
     app.set_viewport(Size::new(Points(640.0), Points(480.0)))
         .expect("设最小视口");
     app.wait_for_within("已停止", Duration::from_secs(10))
@@ -190,7 +190,7 @@ fn expanding_ports_keeps_switch_and_section_anchor() {
     let _guard = common::EnvGuard::acquire();
     let (data_dir, _socks_port) = common::preset_data_dir("stage-anchor", &["香港 01"]);
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::manual_ui(Root::of::<xrz_app::App>());
     app.set_viewport(Size::new(Points(560.0), Points(720.0)))
         .expect("设默认视口");
     app.wait_for_within("已停止", Duration::from_secs(10))

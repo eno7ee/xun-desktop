@@ -20,7 +20,7 @@
   第四段来自 `build`。发布 tag 必须为 `v{应用版本}`，不一致时阻断发布，不静默改写。
 - `nsh.json` 的 `version` 必须与 `crates/xrz-app/Cargo.toml` 的
   `package.version` 一致；发布检查带 `--cargo-manifest`，不一致时失败。
-- `nsh package` 在 `.nsh/rust` 生成独立 workspace 并解析自己的锁文件，不消费
+- 当前 Rust 应用由 `nsh package` 在 `.nsh/rust-describe` 生成独立 workspace 并解析自己的锁文件，不消费
   仓库的 `Cargo.lock`；依赖版本由该次解析与钉版 nsh 共同决定。
 - 产物检查读取实际文件：目录、可执行体、`nsh/app.json` 的 name/id/version/schemes 和主窗策略（居中、禁止恢复位置、默认及最小和最大尺寸、调整大小、最大化和关闭行为须与 `nsh.json` 一致）、
   图标、压缩包条目、Windows 图标组与 VERSIONINFO、macOS `Info.plist`。命令退出 0
@@ -36,6 +36,11 @@
 | Windows | `XUN Desktop/` | `XUN Desktop.exe` | `XUN Desktop.zip` |
 | Linux（NSH 原始输出） | `XUN Desktop/` | `XUNDesktop` | `XUN Desktop.tar.gz` |
 | macOS | `XUN Desktop.app/` | `Contents/MacOS/XUNDesktop` | 无（发布 job 用 `ditto` 生成 `xun-desktop-{version}-macos-{arch}.zip`） |
+
+## 归档可复现性
+
+- Linux 四种发行包与 Windows 最终 ZIP 使用同一个时间基准：`SOURCE_DATE_EPOCH`，默认取检出提交的提交时间。Linux 只调整临时目录的时间与归档元数据；Windows 按路径排序、使用 UTC 时间写 ZIP，不改动签名后的文件。macOS 保留原生签名、公证、装订与 `ditto` 流程。
+- 对同一批已验证输入、相同工具版本和时间基准，重复封装并核对原始 SHA-256。不同编译输出、签名时间戳、工具链或独立解析的 NSH 锁文件仍可能造成差异。不得修改已生成的二进制或忽略差异以通过验收。
 
 ## Linux 发布契约
 

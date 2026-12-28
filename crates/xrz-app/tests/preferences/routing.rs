@@ -3171,7 +3171,7 @@ fn assert_primary_action_anchor_stable(
 fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_preview() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("routing-form-stability", Settings::default());
-    let mut app = start_app();
+    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionRoutingHost>());
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(900.0),
         nsh_core::Points(760.0),
@@ -3300,10 +3300,7 @@ fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_previ
 fn save_bar_keeps_primary_action_anchor_and_discard_behavior() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("network-save-stability", Settings::default());
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SectionNetworkHost,
-    >()))
-    .unwrap();
+    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionNetworkHost>());
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(900.0),
         nsh_core::Points(760.0),
@@ -3374,10 +3371,7 @@ fn save_bar_keeps_primary_action_anchor_and_discard_behavior() {
 #[test]
 fn diagnostics_save_bar_keeps_primary_action_stable_across_draft_states() {
     let _data = common::DataDirGuard::acquire("settings-diagnostics-layout");
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SectionDiagnosticsHost,
-    >()))
-    .unwrap();
+    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionDiagnosticsHost>());
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(900.0),
         nsh_core::Points(760.0),

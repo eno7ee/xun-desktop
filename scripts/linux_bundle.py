@@ -3,6 +3,7 @@
 
 import argparse
 from dataclasses import dataclass
+import gzip
 import hashlib
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import xml.etree.ElementTree as ET
 import check_nsh_package as nsh
 import geo_assets
 import prepare_misans
+from package_time import source_epoch
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path("usr/lib/xun-desktop")
@@ -175,7 +177,14 @@ def required_glibc(root, maximum=None):
     return ".".join(map(str, required))
 
 
-def make_deb(root, expected, version, work, out, glibc, arch):
+def stamp_tree(root, epoch):
+    for path in [root, *root.rglob("*")]:
+        if path.is_symlink():
+            raise ValueError(f"unexpected symlink: {path}")
+        os.utime(path, (epoch, epoch))
+
+
+def make_deb(root, expected, version, work, out, glibc, arch, epoch):
     archive = out / f"xun-desktop-{version}-linux-{arch.name}.deb"
     control = root / "DEBIAN"
     control.mkdir()
@@ -188,7 +197,9 @@ Maintainer: XUN Desktop <371765039+eno7ee@users.noreply.github.com>
 Depends: libc6 (>= {glibc}), libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4, libgcc-s1, xdg-utils
 Description: XUN Desktop client with the XUN kernel
 """)
-    run("dpkg-deb", "-Zzstd", "--root-owner-group", "--build", root, archive)
+    stamp_tree(root, epoch)
+    run("dpkg-deb", "-Zzstd", "--root-owner-group", "--build", root, archive,
+        env={**os.environ, "SOURCE_DATE_EPOCH": str(epoch)})
     shutil.rmtree(control)
     for field, value in [("Package", "xun-desktop"), ("Version", version), ("Architecture", arch.deb)]:
         if output("dpkg-deb", "-f", archive, field) != value:
@@ -197,13 +208,17 @@ Description: XUN Desktop client with the XUN kernel
     verify_tree(expected, work / "deb")
 
 
-def make_rpm(root, expected, version, work, out, arch):
+def make_rpm(root, expected, version, work, out, arch, epoch):
+    stamp_tree(root, epoch)
     top = work / "rpm"
     top.mkdir()
     spec = top / "xun-desktop.spec"
     spec.write_text(f"""%global debug_package %{{nil}}
 %global _build_id_links none
 %global __os_install_post %{{nil}}
+%global _buildhost xun-desktop
+%global use_source_date_epoch_as_buildtime 1
+%global source_date_epoch_from_changelog 0
 Name: xun-desktop
 Version: {version}
 Release: 1
@@ -229,7 +244,7 @@ cp -a "$XRZ_ROOT/usr" "%{{buildroot}}/"
 /usr/share/metainfo/*.xml
 """)
     run("rpmbuild", "-bb", "--target", arch.name, "--define", f"_topdir {top}", "--define", "_binary_payload w6.zstdio", spec,
-        env={**os.environ, "XRZ_ROOT": str(root)})
+        env={**os.environ, "XRZ_ROOT": str(root), "SOURCE_DATE_EPOCH": str(epoch)})
     name = f"xun-desktop-{version}-1.{arch.name}.rpm"
     archive = out / f"xun-desktop-{version}-linux-{arch.name}.rpm"
     shutil.copyfile(top / "RPMS" / arch.name / name, archive)
@@ -244,13 +259,21 @@ cp -a "$XRZ_ROOT/usr" "%{{buildroot}}/"
     verify_tree(expected, extracted)
 
 
-def archive_owner(info):
+def archive_metadata(info, epoch):
     info.uid = info.gid = 0
     info.uname = info.gname = "root"
+    info.mtime = epoch
     return info
 
 
-def portable(root, config, runtime, work, out, arch):
+def write_tar(root, archive, stem, epoch):
+    with archive.open("wb") as dest, gzip.GzipFile(
+            filename="", mode="wb", fileobj=dest, compresslevel=6, mtime=epoch) as stream:
+        with tarfile.open(fileobj=stream, mode="w") as bundle:
+            bundle.add(root, arcname=stem, filter=lambda info: archive_metadata(info, epoch))
+
+
+def portable(root, config, runtime, work, out, arch, epoch):
     if sha(runtime) != arch.runtime_sha256:
         raise ValueError("unexpected AppImage runtime checksum")
     verify_executable(runtime, arch, executable=False)
@@ -265,15 +288,16 @@ def portable(root, config, runtime, work, out, arch):
     expected = inventory(root)
     stem = f"xun-desktop-{config['version']}-linux-{arch.name}"
     archive = out / f"{stem}.tar.gz"
-    with tarfile.open(archive, "w:gz", compresslevel=6) as bundle:
-        bundle.add(root, arcname=stem, filter=archive_owner)
+    stamp_tree(root, epoch)
+    write_tar(root, archive, stem, epoch)
     with tarfile.open(archive) as bundle:
         bundle.extractall(work / "tar", filter="data")
     verify_tree(expected, work / "tar" / stem)
 
     image = out / f"{stem}.AppImage"
     fs = work / "app.squashfs"
-    run("mksquashfs", root, fs, "-noappend", "-all-root", "-comp", "zstd", "-no-progress")
+    run("mksquashfs", root, fs, "-noappend", "-all-root", "-comp", "zstd", "-no-progress",
+        "-mkfs-time", str(epoch), env={k: v for k, v in os.environ.items() if k != "SOURCE_DATE_EPOCH"})
     with image.open("wb") as dest:
         for part in (runtime, fs):
             with part.open("rb") as source:
@@ -293,6 +317,7 @@ def main():
     if platform.system() != "Linux" or arch is None:
         parser.error("requires Linux x86_64 or aarch64")
     config = nsh.load_config(ROOT / "nsh.json")
+    epoch = source_epoch()
     validate_version(config["version"], args.tag)
     nsh.check("linux", args.source, ROOT / "nsh.json",
               cargo_manifest=ROOT / "crates/xrz-app/Cargo.toml")
@@ -306,9 +331,9 @@ def main():
         stage(args.source, args.kernel, config, root, arch)
         expected = inventory(root)
         glibc = required_glibc(root, os.getenv("XRZ_MAX_GLIBC"))
-        make_deb(root, expected, config["version"], work, out, glibc, arch)
-        make_rpm(root, expected, config["version"], work, out, arch)
-        portable(root, config, args.runtime, work, out, arch)
+        make_deb(root, expected, config["version"], work, out, glibc, arch, epoch)
+        make_rpm(root, expected, config["version"], work, out, arch, epoch)
+        portable(root, config, args.runtime, work, out, arch, epoch)
     checksums = "".join(f"{sha(p)}  {p.name}\n" for p in sorted(out.iterdir()))
     (out / "SHA256SUMS-linux.txt").write_text(checksums)
     print(checksums)

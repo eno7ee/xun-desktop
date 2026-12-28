@@ -59,6 +59,9 @@ class PushScopeTests(unittest.TestCase):
         for path in [
             "KERNEL_VERSION",
             "scripts/release.py",
+            "scripts/candidate.py",
+            "scripts/package_time.py",
+            "scripts/windows_zip.py",
             "scripts/linux_bundle.py",
             "scripts/geo_assets.py",
             "resources/geo/geosite.dat",
@@ -66,6 +69,7 @@ class PushScopeTests(unittest.TestCase):
             "scripts/macos_bundle.py",
             "scripts/macos-check.sh",
             "scripts/macos-archive.sh",
+            "scripts/nsh_package.py",
             "scripts/check_nsh_package.py",
             "scripts/check_windows_resources.py",
             "scripts/prepare_misans.py",

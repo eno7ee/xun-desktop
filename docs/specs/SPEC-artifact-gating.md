@@ -8,6 +8,7 @@
 - 推送 `v*` tag 构建全部平台；手动 dispatch 只上传 artifact，默认 Linux 双架构和 Windows，可选单个平台或 Linux 单架构，macOS 需勾选。没有选中任何平台时拒绝运行。每次候选构建均重跑检查，不复用同名历史 check-run。不得用 `always()` 绕过依赖失败。
 - 分支 push 不触发远程 CI。PR 仍按 `pull_request` 事件检查，包括纯文档改动，同一 PR 的新运行取消进行中的旧运行，不打包。
 - 手动构建 Windows 时可勾选 `windows_test` 生成未签名测试包，不读取 Windows 签名凭据、不签名、不发布。默认关闭，不影响发布标签的签名要求。
+- 手动 `fast` 默认关闭。开启后对所选平台仅更改 NSH runner 的编译配置，强制测试包，不读取签名和公证凭据。保留两个检查、内核、资源与平台归档验收。artifact 名加 `fast-` 前缀并附 `FAST-BUILD.txt`，不符合候选清单。标签始终使用正式配置。
 - 保留 `linux` 的 clippy 与 Wasm 检查、`linux`/`windows` 的测试与错误门槛、`windows` 的 feature 组合；`windows` 同时运行 `xrz-model` 文件替换测试；保留 `windows-bundle` 的 artifact 名称 `xun-desktop-windows` 与 14 天保留期。
 - `windows` 常规测试在 nextest 实际执行阶段启用 `--no-fail-fast`，无重试，完整保留首个及其他失败，并继续以非零退出阻止后续打包。无论成功或失败都写入 Step Summary：失败时只记录失败测试名与汇总，不写入原始未脱敏日志；保留原退出码、tee 错误与现有 SKIP 提示。
 - 正式工作流与独立预览使用 Python UTF-8 模式及 UTF-8 标准流。Windows 在 MSVC 编译前向运行器临时目录实跑 Geo 脚本，以验证可选资源和中文输出；打包仍独立校验并注入。传给 Bash 的 Windows 版本号不带换行。
@@ -19,6 +20,8 @@
 
 ## 验证
 
+- `scripts/candidate.py` 只读获取可复验的完整候选，独立于标签发布。只接受本仓库 `main` 当前提交、24 小时内手动运行 `ci.yml` 的首次尝试；双检查和所有平台须成功，Windows 签名及 macOS 签名、公证、归档步骤须成功，发布步骤须跳过。核对四份 artifact 的来源、大小、GitHub 摘要、内容与签名状态说明，下载后复查来源。失败不输出候选，不拼包。步骤证据不能代替原生验签，标签仍走全套构建与签名。
+- macOS 容量诊断只识别首次尝试、未获托管运行器、无执行步骤、其他门禁及打包成功且有明确容量注释的任务；不触发重试，不把诊断包纳入复用。
 - 按[正式候选包验收](../verification.md#正式候选包验收)只读预检同次构建的四个 artifact。Windows 包内说明须与独立说明一致，归档不得含临时安装器。签名、公证、系统安装和退出恢复须另验。
 - 静态核对依赖图与触发条件覆盖成功、失败、取消、跳过与 macOS 跳过；本地不能模拟 GitHub 调度时列为平台待验收。
 - 检查 diff：现有检查、artifact 契约、sidecar 流程、权限与事件范围未意外变化。
