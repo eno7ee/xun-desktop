@@ -392,7 +392,11 @@ enum Leftover {
     None,
     Unreadable,
     Recheck,
-    Confirmed(ProxySnapshot),
+    Changed,
+    Confirmed {
+        snapshot: ProxySnapshot,
+        matches_last_write: bool,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -506,7 +510,15 @@ impl ProxyService {
         if self.has_conflicts() {
             self.leftover.set(Leftover::Recheck);
         } else if observed.snapshot.enabled() {
-            self.leftover.set(Leftover::Confirmed(observed.snapshot));
+            let fingerprint = data.settings().sysproxy.applied_fingerprint;
+            let state = match fingerprint {
+                Some(expected) if expected != observed.snapshot.fingerprint() => Leftover::Changed,
+                _ => Leftover::Confirmed {
+                    snapshot: observed.snapshot,
+                    matches_last_write: fingerprint.is_some(),
+                },
+            };
+            self.leftover.set(state);
         } else {
             self.leftover.set(Leftover::None);
             if let Err(error) = retry_marker_with(data) {
@@ -610,13 +622,34 @@ impl ProxyService {
     }
 
     pub fn leftover(&self) -> bool {
-        self.leftover
-            .with(|state| matches!(state, Leftover::Confirmed(_) | Leftover::Recheck))
+        self.leftover.with(|state| {
+            matches!(
+                state,
+                Leftover::Confirmed { .. } | Leftover::Recheck | Leftover::Changed
+            )
+        })
     }
 
     pub(crate) fn needs_leftover_recheck(&self) -> bool {
         self.leftover
-            .with(|state| matches!(state, Leftover::Recheck))
+            .with(|state| matches!(state, Leftover::Recheck | Leftover::Changed))
+    }
+
+    pub(crate) fn leftover_changed(&self) -> bool {
+        self.leftover
+            .with(|state| matches!(state, Leftover::Changed))
+    }
+
+    pub(crate) fn matches_last_write(&self) -> bool {
+        self.leftover.with(|state| {
+            matches!(
+                state,
+                Leftover::Confirmed {
+                    matches_last_write: true,
+                    ..
+                }
+            )
+        })
     }
 
     pub(crate) fn has_conflicts(&self) -> bool {
@@ -786,6 +819,8 @@ impl ProxyService {
             parts.push("正在核对并还原系统代理，结果尚未确认。".to_owned());
         } else if self.unreadable() {
             parts.push("系统代理状态未知；可只读核对，读取失败不会修改系统设置。".to_owned());
+        } else if self.leftover_changed() {
+            parts.push("当前代理与上次写入不一致，请在系统设置中核对。".to_owned());
         } else if self.needs_leftover_recheck() {
             parts.push(
                 "遗留标记待处理；请在控制台重新检查，确认已关闭后只清除本机标记。".to_owned(),
@@ -860,9 +895,13 @@ impl ProxyService {
 
     fn mark_active(&self, data: &DataStore) -> Result<(), String> {
         self.active.set(true);
-        data.set_sysproxy_enabled(true).inspect_err(|_| {
-            self.marker_failure.set(Some(MarkerFailure::Local));
-        })
+        let fingerprint = self
+            .applied
+            .with(|snapshot| snapshot.as_ref().map(ProxySnapshot::fingerprint));
+        let result = data.save_proxy_marker(true, fingerprint);
+        self.marker_failure
+            .set(result.as_ref().err().map(|_| MarkerFailure::Local));
+        result
     }
 
     pub(crate) fn blocked(&self) -> bool {
@@ -1138,7 +1177,9 @@ impl ProxyService {
             self.readonly_job.replace(None);
             self.readonly_checking.set(false);
             self.network_changed.set(false);
-            if let Leftover::Confirmed(expected) = self.leftover.get()
+            if let Leftover::Confirmed {
+                snapshot: expected, ..
+            } = self.leftover.get()
                 && !matches!(&result, Ok(state) if state.conflicts.is_empty() && state.snapshot == expected)
             {
                 self.leftover.set(Leftover::Recheck);
@@ -1274,6 +1315,9 @@ impl ProxyService {
             }
             JobOutcome::PrefsApplied { applied } => {
                 self.record_applied(applied);
+                if let Err(message) = self.mark_active(data) {
+                    toasts.failure("系统代理已更新，但状态标记保存失败", message);
+                }
             }
             JobOutcome::PrefsFailed {
                 reason,
@@ -1474,7 +1518,7 @@ impl ProxyService {
             return Err("没有待重试的标记保存操作".into());
         }
         let result = if self.active() {
-            data.set_sysproxy_enabled(true)
+            self.mark_active(data)
         } else {
             retry_marker_with(data)
         };
@@ -1492,7 +1536,10 @@ impl ProxyService {
             toasts.info("系统代理正在切换，请稍后再试");
             return;
         }
-        let Leftover::Confirmed(expected) = self.leftover.get() else {
+        let Leftover::Confirmed {
+            snapshot: expected, ..
+        } = self.leftover.get()
+        else {
             return;
         };
         let receiver = match self.spawn_write_job("sysproxy-leftover", move |backend, sender| {

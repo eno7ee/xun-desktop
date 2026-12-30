@@ -36,6 +36,77 @@ pub(crate) fn tech_input(
     field(value, label, on_change).font_family(mono_family)
 }
 
+pub(crate) fn compact_select(label: &'static str, id: &'static str) -> nsh_ui::SelectElement {
+    nsh_ui::select()
+        .accessibility_label(label)
+        .trigger_test_id(id)
+        .cover(Some(false))
+        .variant(nsh_ui::InputVariant::Unstyled)
+        .trigger_class(Some(
+            "h-8 px-2 rounded-(--radius-tile) hover:bg-accent active:bg-action-hover focus-visible:bg-focus-fill".into(),
+        ))
+        .value_class(Some("text-sm font-medium".into()))
+        .icon_class(Some("text-muted-foreground size-3.5".into()))
+        .item_class(Some(
+            "selected:bg-selection-fill focus:bg-focus-fill".into(),
+        ))
+}
+
+pub(crate) fn settings_select(
+    label: &'static str,
+    id: &'static str,
+    options: &'static [&'static str],
+    value: Signal<&'static str>,
+    error: Memo<Option<String>>,
+) -> impl IntoElement {
+    let select = compact_select(label, id)
+        .w_full()
+        .items(
+            options
+                .iter()
+                .map(|&item| nsh_ui::SelectItem::new(item, item))
+                .collect::<Vec<_>>(),
+        )
+        .value(move || nsh_ui::SelectValue::from(value.get()))
+        .on_change(move |choice: &Option<SharedString>| {
+            if let Some(&item) = options
+                .iter()
+                .find(|&&item| Some(item) == choice.as_deref())
+            {
+                value.set(item);
+            }
+        })
+        .render_value(move |entry: &nsh_ui::SelectEntry| {
+            view()
+                .flex_1()
+                .min_w_0()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(label)
+                        .text_xs()
+                        .flex_shrink_0()
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text(entry.title.clone())
+                        .ui_data()
+                        .truncate()
+                        .min_w_0()
+                        .flex_1()
+                        .text_color(|| theme().foreground),
+                )
+        });
+    nsh_ui::field()
+        .invalid(move || error.get().is_some())
+        .child(select)
+        .child(
+            nsh_ui::field_error()
+                .errors(move || error.get().into_iter().collect::<nsh_ui::FieldErrors>()),
+        )
+}
+
 pub(crate) fn category_picker(
     matches: impl Fn(&str) -> Vec<String> + 'static,
     select: impl Fn(&str) + 'static,

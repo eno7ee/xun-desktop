@@ -219,6 +219,65 @@ fn directory() -> std::path::PathBuf {
 }
 
 #[test]
+fn verified_marker_survives_restart_and_blocks_a_changed_proxy() {
+    let runtime = nsh_core::element::reactive::Runtime::default();
+    let _entered = runtime.enter();
+    Owner::detached().run(|| {
+        let dir = directory().with_extension("fingerprint");
+        let backend = Arc::new(RestartBackend::default());
+        let data = DataStore::open_in(&dir);
+        let proxy = ProxyService::with_backend(&data, backend.clone());
+        let toasts = Toasts::new();
+        data.set_sysproxy_pending(true).unwrap();
+        let first = ProxySnapshot::MacOs {
+            enabled: true,
+            state_raw: "private-endpoint".into(),
+        };
+        proxy.settle_outcome(
+            JobOutcome::OnApplied {
+                snapshot: ProxySnapshot::MacOs {
+                    enabled: false,
+                    state_raw: "private-prior".into(),
+                },
+                applied: Some(first.clone()),
+                config: ProxyConfig::single("127.0.0.1:10809"),
+            },
+            &data,
+            &toasts,
+        );
+        let store = xrz_model::Store::new(&dir);
+        assert_eq!(
+            store.load_settings().sysproxy.applied_fingerprint,
+            Some(first.fingerprint())
+        );
+        let saved = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(!saved.contains("private-endpoint") && !saved.contains("private-prior"));
+        proxy.settle_outcome(
+            JobOutcome::PrefsApplied {
+                applied: Some(backend.snapshot().unwrap()),
+            },
+            &data,
+            &toasts,
+        );
+        let reopened = DataStore::open_in(&dir);
+        let matched = ProxyService::with_backend(&reopened, backend.clone());
+        assert!(matched.matches_last_write() && !matched.active());
+        backend.external.store(true, Ordering::SeqCst);
+        let changed = ProxyService::with_backend(&reopened, backend.clone());
+        assert!(changed.leftover_changed() && changed.needs_leftover_recheck());
+        changed.restore_leftover(&toasts);
+        assert_eq!(changed.pending(), None);
+        assert_eq!(backend.clears.load(Ordering::SeqCst), 0);
+        assert!(store.load_settings().sysproxy.enabled);
+        backend.clears.store(2, Ordering::SeqCst);
+        changed.settle_checked(&reopened, read_state(backend.as_ref()).unwrap(), None);
+        let saved = store.load_settings().sysproxy;
+        assert!(!saved.enabled && !saved.pending && saved.applied_fingerprint.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    });
+}
+
+#[test]
 fn dirty_takeover_retries_only_the_marker_and_still_requires_recovery() {
     let runtime = nsh_core::element::reactive::Runtime::default();
     let _entered = runtime.enter();

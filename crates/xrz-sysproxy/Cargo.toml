@@ -16,5 +16,6 @@ winreg = "0.55"
 windows-sys = { version = "0.59", features = ["Win32_Networking_WinInet"] }
 
 [dependencies]
+sha2 = "0.10"
 # 默认绕过列表的单一事实源（词汇层，纯 std，无平台依赖）。
 xrz-share = { path = "../xrz-share" }

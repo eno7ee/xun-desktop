@@ -343,13 +343,19 @@ fn domain_picker(dialog: RuleDialog, primary: bool) -> impl IntoElement {
     } else {
         (dialog.extra_matcher, dialog.domains)
     };
-    nsh_base::select()
+    let id = if primary {
+        "rule-domain-mode"
+    } else {
+        "rule-extra-domain-mode"
+    };
+    crate::ui::compact_select("域名匹配方式", id)
+        .min_w(px(144.0))
         .items(|| {
             DomainMatch::ALL
-                .map(|m| nsh_base::SelectItem::new(m.label(), m.label()))
+                .map(|m| nsh_ui::SelectItem::new(m.label(), m.label()))
                 .to_vec()
         })
-        .value(move || nsh_base::SelectValue::from(matcher.get().label()))
+        .value(move || nsh_ui::SelectValue::from(matcher.get().label()))
         .on_change(move |choice: &Option<SharedString>| {
             if let Some(mode) = DomainMatch::ALL
                 .into_iter()
@@ -366,70 +372,6 @@ fn domain_picker(dialog: RuleDialog, primary: bool) -> impl IntoElement {
                 dialog.error.set(None);
             }
         })
-        .accessibility_label("域名匹配方式")
-        .cover(false)
-        .offset(px(4.0))
-        .popup_style(|s| {
-            s.p_1()
-                .rounded(|| theme().radius)
-                .border(crate::ui::stroke_width)
-                .border_color(|| theme().border)
-                .bg(|| theme().popover)
-                .shadow_md()
-        })
-        .item_class("rounded-sm focus:bg-focus-fill")
-        .render_item(move |entry: &nsh_base::SelectEntry| {
-            let item = entry.value.clone();
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .child(view().w_4().child(when(
-                    move || item.as_ref() == matcher.get().label(),
-                    || {
-                        crate::ui::icon_dynamic(
-                            crate::ui::IconName::Check,
-                            14.0,
-                            crate::ui::success_color,
-                        )
-                    },
-                )))
-                .child(
-                    text(entry.title.clone())
-                        .text_sm()
-                        .text_color(|| theme().popover_foreground),
-                )
-        })
-        .trigger(
-            view()
-                .test_id(if primary {
-                    "rule-domain-mode"
-                } else {
-                    "rule-extra-domain-mode"
-                })
-                .flex_row()
-                .gap_2()
-                .items_center()
-                .justify_between()
-                .min_w(px(144.0))
-                .px_2()
-                .h_8()
-                .rounded(move || px(crate::ui::radius_tile()))
-                .focus_visible(crate::ui::keyboard_focus)
-                .hover(|s| s.bg(|| theme().accent))
-                .child(
-                    text(move || matcher.get().label())
-                        .ui_label()
-                        .text_color(|| theme().foreground),
-                )
-                .child(crate::ui::icon_dynamic(
-                    crate::ui::IconName::ChevronDown,
-                    14.0,
-                    || theme().muted_foreground,
-                )),
-        )
 }
 
 fn match_example(dialog: RuleDialog) -> String {

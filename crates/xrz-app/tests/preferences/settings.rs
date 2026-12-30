@@ -9,7 +9,7 @@ use nsh_testing::Headless;
 use crate::common::EnvGuard;
 
 fn start_app() -> Headless {
-    Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap()
+    common::desktop_app()
 }
 
 macro_rules! start_section {

@@ -96,7 +96,7 @@ jobs:
           key: linux-test-debug0-v1
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
-          tool: nextest@0.9.154
+          tool: nextest@0.9.155
       - name: 准备 Linux 原生后端与 GNOME 隔离测试依赖
         run: |
           sudo apt-get update
@@ -154,7 +154,7 @@ jobs:
           cache-on-failure: ${{ github.event_name == 'pull_request' }}
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
-          tool: nextest@0.9.154
+          tool: nextest@0.9.155
       - name: MSVC 编译与测试
         shell: bash
         env:
@@ -201,7 +201,7 @@ jobs:
         name: 安装 NSH
         uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
-          version: v0.11.1
+          version: v0.12.0
       - name: 安装 Linux 构建依赖
         run: |
           sudo apt-get update
@@ -453,7 +453,7 @@ jobs:
       - name: 安装 nextest
         uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
-          tool: nextest@0.9.154
+          tool: nextest@0.9.155
       - name: 测试（macOS 不安装内核，内核门控测试 SKIP）
         run: |
           # 两条 -p 合并为一次调用；doc tests 由 cargo test --doc 补位。

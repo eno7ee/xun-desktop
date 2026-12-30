@@ -14,7 +14,7 @@ Fresh installs include a small offline [GeoSite list](resources/geo/domains.txt)
 
 ## Development
 
-Use Rust 1.101.0, cargo-nextest 0.9.154 and NSH 0.11.1. Linux development needs GIO and pkg-config. Native windows also require GTK 4.14+, WebKitGTK 6.0 and Clang development packages.
+Use Rust 1.101.0, cargo-nextest 0.9.155 and NSH 0.12.0. Linux development needs GIO and pkg-config. Native windows also require GTK 4.14+, WebKitGTK 6.0 and Clang development packages.
 
 ```sh
 sh scripts/ci-local.sh focus xrz-app

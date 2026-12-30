@@ -29,6 +29,11 @@ fn leftover_actions(proxy: crate::proxy::ProxyService) -> impl IntoElement {
         let clearing = proxy.leftover() && !proxy.needs_leftover_recheck();
         let (message, action) = if proxy.marker_failed() {
             ("本机状态标记尚未保存。重试只更新标记。", "重试保存标记")
+        } else if proxy.leftover_changed() {
+            (
+                "当前代理与上次写入不一致，未修改系统设置。请在系统设置中核对后重新检查。",
+                "重新检查",
+            )
         } else if proxy.needs_leftover_recheck() {
             (
                 "遗留标记待处理。重新检查确认系统代理已关闭后，只清除本机标记。",
@@ -38,6 +43,11 @@ fn leftover_actions(proxy: crate::proxy::ProxyService) -> impl IntoElement {
             (
                 "未能确认系统代理状态。请在系统设置中核对，再重新检查。",
                 "重新检查",
+            )
+        } else if proxy.matches_last_write() {
+            (
+                "当前代理与上次写入一致。关闭前会再次核对，无法恢复接管前的设置。",
+                "关闭当前系统代理",
             )
         } else {
             (

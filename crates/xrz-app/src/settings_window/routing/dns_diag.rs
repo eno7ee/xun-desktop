@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nsh_base::{SelectItem, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use xrz_core::{EXPLAIN_TIMEOUT, ExplainOutcome, ExplainReport};
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,8 +18,7 @@ use crate::session::KernelSession;
 use crate::settings_window::shared::{setting_card, setting_row};
 use crate::ui::{
     IconName, Typography, default_button, destructive_button, destructive_color, disclosure_button,
-    icon_dynamic, keyboard_focus, micro_label_zh, mono_family, primary_button_dynamic, radius_tile,
-    warning_color,
+    icon_dynamic, micro_label_zh, mono_family, primary_button_dynamic, radius_tile, warning_color,
 };
 
 use super::evidence::{self, DiagnosticError, DnsEvidence};
@@ -178,19 +177,17 @@ impl Panel {
 
         let dns_for_items = self.dns;
         let dns_for_value = self.dns;
-        let dns_for_trigger = self.dns;
         let selected_for_value = self.selected;
-        let selected_for_trigger = self.selected;
-        let scope_select = nsh_base::select()
+        let scope_select = crate::ui::compact_select("下次测试范围", "dns-diag-server")
             .w_full()
             .items(move || {
                 let prefs = dns_for_items.get();
-                let mut items = vec![SelectItem::new(
+                let mut items = vec![nsh_ui::SelectItem::new(
                     "all",
                     evidence::diagnostic_scope_label(&prefs, None),
                 )];
                 for (index, server) in prefs.servers.iter().enumerate() {
-                    items.push(SelectItem::new(
+                    items.push(nsh_ui::SelectItem::new(
                         index.to_string(),
                         format!("#{} {}", index + 1, server.address),
                     ));
@@ -204,7 +201,7 @@ impl Panel {
                     .filter(|&index| index < prefs.servers.len())
                     .map(|index| index.to_string())
                     .unwrap_or_else(|| "all".to_owned());
-                nsh_base::SelectValue::from(value)
+                nsh_ui::SelectValue::from(value)
             })
             .on_change(move |choice: &Option<SharedString>| {
                 let next = choice.as_ref().and_then(|value| {
@@ -216,44 +213,14 @@ impl Panel {
                 });
                 self.selected.set(next);
             })
-            .accessibility_label("下次测试范围")
-            .cover(false)
-            .offset(px(4.0))
-            .trigger(
-                view()
-                    .test_id("dns-diag-server")
-                    .w_full()
-                    .h_8()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .rounded(move || px(radius_tile()))
-                    .focus_visible(keyboard_focus)
-                    .hover(|s| s.bg(move || theme().accent))
-                    .child(
-                        text(move || {
-                            let prefs = dns_for_trigger.get();
-                            match selected_for_trigger
-                                .get()
-                                .filter(|&index| index < prefs.servers.len())
-                            {
-                                Some(index) => {
-                                    format!("#{} {}", index + 1, prefs.servers[index].address)
-                                }
-                                None => evidence::diagnostic_scope_label(&prefs, None),
-                            }
-                        })
-                        .ui_data()
-                        .truncate()
-                        .min_w_0()
-                        .flex_1()
-                        .text_color(move || theme().foreground),
-                    )
-                    .child(icon_dynamic(IconName::ChevronDown, 14.0, || {
-                        theme().muted_foreground
-                    })),
-            );
+            .render_value(|entry: &nsh_ui::SelectEntry| {
+                text(entry.title.clone())
+                    .ui_data()
+                    .truncate()
+                    .min_w_0()
+                    .flex_1()
+                    .text_color(|| theme().foreground)
+            });
 
         let running_config = self.running;
         let show_config = signal(false);

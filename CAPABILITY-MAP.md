@@ -25,7 +25,7 @@
 | 启停、代理与退出 | `session.rs`、`proxy.rs`、`exit.rs` → `console/stage.rs`、`console/system_proxy.rs`、`tray.rs`、`exit_ui.rs` | `console_stage`、`proxy_ui`、`proxy::restart_tests`、`proxy_no_snapshot`、`exit_flow`、`exit_ui` | 停机恢复失败→返回应用→核对可用处置；需隔离授权 |
 | 流量与历史 | `traffic.rs`、`session.rs`、`ui/sparkline.rs` → `console/traffic_tape.rs`、`console/signal_strip.rs` | `traffic::`、`ui::sparkline::` 单元、`console_stage` | 缺样、损坏账本、跨日、重启后清空速率历史 |
 | 本机网络变化 | `network_watch.rs` → `probes.rs`、`proxy.rs`、`events.rs` | `workspace_lifetime`、`network_watch::`、`proxy_guard` | 接口变化、休眠恢复、代理只读核对与真实外网状态分开验证 |
-| 显式探测 | `probes.rs` → `console/stage/receipt.rs`、`ui/latency.rs` | `probes::` 单元、`console_stage`、`console_sections`、`console_panel` | 未测、过期、切换节点，未触发不发起外部探测 |
+| 显式探测 | `probes.rs` → `console/stage/receipt.rs`、`settings_window/diagnostics/report.rs`、`ui/latency.rs` | `probes::` 单元、`console_stage`、`console_sections`、`console_panel`、`logs::overview_runs` | 未测、过期、切换节点，未触发不发起外部探测 |
 | 错误记录与日志 | `session.rs`、`ui/error_records.rs` → `ui/toast.rs`、`notifications.rs`、`settings_window/diagnostics.rs` | `logs`、`ui::toast::`、`log_actions_escape` | 通知消失后再定位，复制原文前核对筛选范围与风险 |
 | 脱敏诊断报告 | `settings_window/diagnostics/snapshot.rs` → `settings_window/diagnostics/report.rs` | `settings_window::diagnostics`、`logs::diagnostic_export` | 核对节点归属、检测时效和未验证状态；分别比对 Markdown、JSON 的预览、复制与导出内容 |
 | 分流草稿与规则 | `settings_window/routing.rs` → `settings_window/routing/` 下的 `navigator.rs`、`editor.rs`、`advanced.rs`、`presets.rs`、`history.rs`、`rule_io.rs`、`save.rs` | `settings`、`routing`、`routing_controls`、`geo` | 跨区留稿、定位与焦点、预设顺序、回退、保存与重启 |

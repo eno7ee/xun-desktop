@@ -29,7 +29,9 @@ pub use buttons::{
 };
 pub(crate) use export::save_private;
 pub use fields::text_field;
-pub(crate) use fields::{category_picker, clear_search, no_matching_nodes, tech_input};
+pub(crate) use fields::{
+    category_picker, clear_search, compact_select, no_matching_nodes, settings_select, tech_input,
+};
 pub use icons::{IconName, icon, icon_dynamic};
 pub use latency::{LatencyCell, latency_column};
 pub use sparkline::{RateHistory, RateSample};
@@ -416,98 +418,6 @@ pub(crate) fn brand_mark(size: f32) -> impl IntoElement {
     } else {
         mark.bind_motion(&motion().entering(motion::brand_entry()))
     }
-}
-
-pub(crate) fn settings_select(
-    label: &'static str,
-    id: &'static str,
-    options: &'static [&'static str],
-    value: Signal<&'static str>,
-    error: Memo<Option<String>>,
-) -> impl IntoElement {
-    use nsh_base::{SelectEntry, SelectItem, select};
-
-    select()
-        .w_full()
-        .items(
-            options
-                .iter()
-                .map(|&item| SelectItem::new(item, item))
-                .collect::<Vec<_>>(),
-        )
-        .value(move || nsh_base::SelectValue::from(value.get()))
-        .on_change(move |choice: &Option<SharedString>| {
-            if let Some(choice) = choice
-                && let Some(&item) = options.iter().find(|&&item| item == choice.as_ref())
-            {
-                value.set(item);
-            }
-        })
-        .accessibility_label(label)
-        .cover(false)
-        .offset(px(4.0))
-        .trigger(
-            view()
-                .test_id(id)
-                .w_full()
-                .h_8()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .rounded(move || px(radius_tile()))
-                .focus_visible(keyboard_focus)
-                .hover(|s| s.bg(move || theme().accent))
-                .optional_accessibility_description(move || error.get().map(Into::into))
-                .accessibility_state(move || nsh_core::AccessibilityState {
-                    invalid: error.get().is_some(),
-                    ..Default::default()
-                })
-                .child(
-                    text(label)
-                        .text_xs()
-                        .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(
-                    text(move || value.get())
-                        .ui_data()
-                        .truncate()
-                        .min_w_0()
-                        .flex_1()
-                        .text_color(|| theme().foreground),
-                )
-                .child(icon_dynamic(IconName::ChevronDown, 14.0, || {
-                    theme().muted_foreground
-                })),
-        )
-        .popup_style(|s| {
-            s.p_1()
-                .rounded(move || theme().radius)
-                .border(stroke_width)
-                .border_color(|| theme().border)
-                .bg(|| theme().popover)
-                .shadow_md()
-        })
-        .item_class("rounded-sm focus:bg-focus-fill")
-        .render_item(move |entry: &SelectEntry| {
-            let item = entry.value.clone();
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .child(view().w_4().flex_shrink_0().child(when(
-                    move || item.as_ref() == value.get(),
-                    || icon_dynamic(IconName::Check, 14.0, accent::accent_primary),
-                )))
-                .child(
-                    text(entry.title.clone())
-                        .text_sm()
-                        .text_color(|| theme().popover_foreground),
-                )
-        })
 }
 
 pub(crate) fn metadata_chip(label: &'static str, value: &str) -> View {
