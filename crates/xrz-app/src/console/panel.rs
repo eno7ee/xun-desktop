@@ -35,13 +35,9 @@ impl PanelState {
     }
 }
 
-pub(crate) fn add_node_button(open: Rc<dyn Fn()>) -> View {
-    crate::ui::icon_button(crate::ui::IconName::Plus)
-        .role(AccessibilityRole::Button)
-        .label("添加节点")
+pub(crate) fn add_node_button(open: Rc<dyn Fn()>) -> impl IntoElement {
+    crate::ui::icon_button("添加节点", crate::ui::IconName::Plus, move || open())
         .test_id("console-add-node")
-        .tooltip(nsh_base::tooltip().child(text("添加节点").text_sm()))
-        .on_press(move || open())
 }
 
 pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
@@ -139,18 +135,9 @@ pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
                                     .child(when(
                                         move || !large.get(),
                                         move || {
-                                            crate::ui::search_button(move || search_visible.get())
-                                                .role(AccessibilityRole::Button)
-                                                .element_ref(&focus.search_toggle)
-                                                .label(move || {
-                                                    if search_visible.get() {
-                                                        "收起并清空搜索"
-                                                    } else {
-                                                        "搜索节点"
-                                                    }
-                                                })
-                                                .test_id("toggle-search")
-                                                .on_press(move || {
+                                            crate::ui::search_button(
+                                                move || search_visible.get(),
+                                                move || {
                                                     if search_visible.get_untracked() {
                                                         query.set(String::new());
                                                         expanded.set(false);
@@ -158,7 +145,10 @@ pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
                                                         expanded.set(true);
                                                         after_answer(move || focus.search.focus());
                                                     }
-                                                })
+                                                },
+                                            )
+                                            .element_ref(&focus.search_toggle)
+                                            .test_id("toggle-search")
                                         },
                                     ))
                                     .child(add_node_button(open))

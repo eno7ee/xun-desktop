@@ -1,10 +1,7 @@
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use super::{
-    IconName, Typography, icon_dynamic, keyboard_focus, mono_family, motion, radius_control,
-    radius_tile,
-};
+use super::{IconName, Typography, mono_family, radius_control};
 
 fn field(value: Signal<String>, label: &'static str, on_change: impl Fn(&str) + 'static) -> Input {
     input()
@@ -163,23 +160,10 @@ pub(crate) fn clear_search(
     when(
         move || query.with(|text| !text.is_empty()),
         move || {
-            nsh_base::button()
-                .accessibility_label("清空搜索")
-                .size(px(28.0))
-                .flex_shrink_0()
-                .rounded(|| px(radius_tile()))
-                .items_center()
-                .justify_center()
-                .focus_visible(keyboard_focus)
-                .hover(|s| s.bg(|| theme().accent))
-                .active(motion::press_compact)
-                .on_press(move || {
-                    query.set(String::new());
-                    focus();
-                })
-                .child(icon_dynamic(IconName::Clear, 16.0, || {
-                    theme().muted_foreground
-                }))
+            super::icon_button("清空搜索", IconName::Clear, move || {
+                query.set(String::new());
+                focus();
+            })
         },
     )
 }

@@ -621,12 +621,9 @@ impl Toasts {
                                     .flex_1()
                                     .text_color(|| theme().foreground),
                             )
-                            .child(
-                                super::icon_button(IconName::Clear)
-                                    .role(AccessibilityRole::Button)
-                                    .label("关闭")
-                                    .on_press(move || open.set(false)),
-                            ),
+                            .child(super::icon_button("关闭", IconName::Clear, move || {
+                                open.set(false)
+                            })),
                     )
                     .child(
                         text("记录仅在本次运行期间保留，详情可能包含敏感信息。")
@@ -1010,13 +1007,11 @@ impl Toasts {
                                 })
                             },
                         ))
-                        .child(
-                            super::icon_button(IconName::Clear)
-                                .flex_shrink_0()
-                                .role(AccessibilityRole::Button)
-                                .label("关闭通知")
-                                .on_press(move || close.dismiss(item.get().0)),
-                        )
+                        .child(super::icon_button(
+                            "关闭通知",
+                            IconName::Clear,
+                            move || close.dismiss(item.get().0),
+                        ))
                 },
             ))
     }

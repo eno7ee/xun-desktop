@@ -600,15 +600,13 @@ fn bypass_label(value: Signal<String>) -> View {
                                         .text_color(|| theme().foreground),
                                 )
                                 .child(
-                                    crate::ui::small_action(move || {
+                                    crate::ui::small_icon_button(label, move || {
                                         let mut next = entries.get_untracked();
                                         next.retain(|entry| entry != &item);
                                         value.set(next.join(";"));
                                     })
-                                    .accessibility_label(label)
-                                    .min_w(px(32.0))
-                                    .min_h(px(32.0))
-                                    .justify_center()
+                                    .w(px(32.0))
+                                    .h(px(32.0))
                                     .child(
                                         crate::ui::icon_dynamic(
                                             crate::ui::IconName::Clear,

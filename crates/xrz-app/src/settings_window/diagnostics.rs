@@ -702,9 +702,10 @@ fn logs_actions(
     let preview = Rc::new(preview);
     view()
         .child(
-            crate::ui::small_action(move || open.set(true))
-                .accessibility_label("日志操作")
-                .min_h(px(28.0))
+            crate::ui::small_icon_button("日志操作", move || open.set(true))
+                .has_popup(true)
+                .expanded(move || open.get())
+                .w(px(32.0))
                 .child(crate::ui::icon_dynamic(IconName::Ellipsis, 16.0, || {
                     theme().foreground
                 })),

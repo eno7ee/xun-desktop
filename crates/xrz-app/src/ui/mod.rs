@@ -21,7 +21,8 @@ mod typography;
 mod theme_contrast;
 
 pub(crate) use buttons::{
-    add_button, compact_icon_button, detail_button, disclosure_button, quiet_button, small_action,
+    add_button, compact_icon_button, detail_button, disclosure_button, icon_button, quiet_button,
+    reorder_button, search_button, small_action, small_icon_button,
 };
 pub use buttons::{
     compact_button, default_button, default_button_dynamic, destructive_button, primary_button,
@@ -120,30 +121,17 @@ pub fn radius_row() -> f32 {
     (radius_card() - LIST_INSET).max(radius_tile())
 }
 
-pub(crate) fn hover_tooltip(content: impl Fn() -> String + 'static) -> nsh_base::TooltipElement {
-    nsh_base::tooltip()
-        .placement(Placement::Bottom)
-        .offset(px(10.0))
-        .margin(px(8.0))
-        .child(
-            view()
-                .max_w(px(280.0))
-                .px_2()
-                .py_1()
-                .rounded(|| px(radius_tile()))
-                .bg(|| theme().foreground)
-                .whitespace_normal()
-                .child(
-                    text(content)
-                        .text_xs()
-                        .whitespace_normal()
-                        .text_color(|| theme().background),
-                ),
-        )
+pub(crate) fn action_tooltip(content: impl IntoReactive<SharedString>) -> nsh_ui::TooltipElement {
+    nsh_ui::tooltip()
+        .max_w(px(280.0))
+        .px_2()
+        .py_1()
+        .rounded(|| px(radius_tile()))
+        .child(text(content))
 }
 
-pub(crate) fn reading_tooltip(description: String) -> nsh_base::TooltipElement {
-    hover_tooltip(move || description.clone())
+pub(crate) fn hover_tooltip(content: impl IntoReactive<SharedString>) -> nsh_ui::TooltipElement {
+    action_tooltip(content).placement(Placement::Bottom)
 }
 
 pub fn focus_fill() -> AdaptiveColor {
@@ -335,34 +323,33 @@ pub fn semantic_chip(
         .text_color(tint)
 }
 
-pub fn icon_button(glyph: IconName) -> View {
-    let icon = match glyph {
-        IconName::Plus => icons::add_icon(|| theme().muted_foreground),
-        _ => icon_dynamic(glyph, 16.0, || theme().muted_foreground),
-    };
-    icon_trigger().child(icon)
-}
-
-pub(crate) fn search_button(open: impl Fn() -> bool + Copy + 'static) -> View {
-    icon_trigger().child(icons::search_indicator(open))
-}
-
-fn icon_trigger() -> View {
+fn more_trigger(glyph_size: f32) -> View {
     view()
-        .group_named(icons::ICON_GROUP)
-        .w(px(28.0))
-        .h(px(28.0))
-        .px_0()
-        .py_0()
         .flex_row()
         .items_center()
         .justify_center()
-        .rounded(move || px(radius_tile()))
         .focus_visible(keyboard_focus)
         .hover(|s| s.bg(move || theme().accent))
         .active(motion::press_compact)
         .transition()
         .duration(motion::feedback)
+        .tooltip(action_tooltip("更多操作"))
+        .child(icon_dynamic(IconName::Ellipsis, glyph_size, || {
+            theme().muted_foreground
+        }))
+}
+
+fn node_menu_trigger() -> View {
+    more_trigger(16.0)
+        .size(px(28.0))
+        .rounded(|| px(radius_tile()))
+}
+
+pub(crate) fn row_menu_trigger() -> View {
+    more_trigger(14.0)
+        .label("更多操作")
+        .size(px(26.0))
+        .rounded_full()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -393,10 +380,11 @@ pub(crate) fn notice_dot() -> impl IntoElement {
         )
 }
 
-pub(crate) fn menu_trigger(glyph: IconName) -> View {
+pub(crate) fn menu_trigger(label: &'static str, glyph: IconName) -> View {
     view()
-        .w(px(32.0))
-        .h(px(32.0))
+        .label(label)
+        .tooltip(action_tooltip(label))
+        .size(px(COMPACT_CONTROL_HEIGHT))
         .flex_row()
         .items_center()
         .justify_center()

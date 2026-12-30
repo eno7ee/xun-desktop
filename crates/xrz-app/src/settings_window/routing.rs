@@ -19,7 +19,7 @@ use save::{change_summary, save_actions};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use nsh_base::{button, menu, menu_item, radio_group, theme};
+use nsh_base::{menu, menu_item, radio_group, theme};
 use nsh_core::prelude::*;
 use xrz_model::routing::parse_domain_list;
 use xrz_model::{
@@ -31,10 +31,10 @@ use crate::nav::Nav;
 use crate::session::KernelSession;
 use crate::switch::SwitchFlow;
 use crate::ui::{
-    IconName, Toasts, Typography, compact_button, destructive_color, icon, keyboard_focus,
-    menu_action, menu_item_surface, menu_popup, micro_label_zh, mono_family, preference_switch,
-    preference_switch_dynamic, primary_button_dynamic, radio_chip, radius_tile, success_color,
-    warning_color,
+    IconName, Toasts, Typography, compact_button, destructive_color, menu_action,
+    menu_item_surface, menu_popup, micro_label_zh, mono_family, preference_switch,
+    preference_switch_dynamic, primary_button_dynamic, radio_chip, radius_tile, row_menu_trigger,
+    success_color, warning_color,
 };
 
 use super::shared::{SaveError, inline_error, save_bar_with_summary, setting_card};
@@ -1111,23 +1111,6 @@ fn remove_item(label: &'static str) -> nsh_base::MenuItemElement {
         .child(text(label).text_sm().text_color(destructive_color))
 }
 
-fn row_menu_trigger() -> impl IntoElement {
-    view()
-        .label("更多操作")
-        .tooltip(nsh_base::tooltip().child(text("更多操作").text_xs()))
-        .w(px(26.0))
-        .h(px(26.0))
-        .px_0()
-        .py_0()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .focus_visible(keyboard_focus)
-        .hover(|s| s.bg(move || theme().accent))
-        .child(icon(IconName::Ellipsis, 14.0, theme().muted_foreground))
-}
-
 fn rule_menu(
     rule: Memo<Option<RoutingRule>>,
     rules: Signal<RoutingPrefs>,
@@ -1475,40 +1458,15 @@ fn reorder_controls(
             view()
                 .flex_row()
                 .child(
-                    icon_button(IconName::ChevronUp, labels.0, up.clone())
+                    crate::ui::reorder_button(IconName::ChevronUp, labels.0, up.clone())
                         .disabled(move || index() == 0),
                 )
                 .child(
-                    icon_button(IconName::ChevronDown, labels.1, down.clone())
+                    crate::ui::reorder_button(IconName::ChevronDown, labels.1, down.clone())
                         .disabled(move || index().saturating_add(1) >= len()),
                 )
         },
     )
-}
-
-fn icon_button(
-    glyph: IconName,
-    label: &'static str,
-    on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    button()
-        .accessibility_label(label)
-        .tooltip(nsh_base::tooltip().child(text(label).text_xs()))
-        .transition_colors()
-        .duration(crate::ui::motion::feedback)
-        .disabled_style(|s| s.bg(AdaptiveColor::TRANSPARENT).opacity(0.35))
-        .w(px(26.0))
-        .h(px(26.0))
-        .px_0()
-        .py_0()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .focus_visible(keyboard_focus)
-        .hover(|s| s.bg(move || theme().accent))
-        .on_press(on_press)
-        .child(icon(glyph, 14.0, theme().muted_foreground))
 }
 
 struct DnsDialog {

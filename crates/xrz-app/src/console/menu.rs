@@ -11,9 +11,7 @@ use xrz_model::ConsoleView;
 
 pub fn more_menu(data: DataStore, nav: Nav) -> impl IntoElement {
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
-    let trigger = menu_trigger(IconName::Ellipsis)
-        .test_id("console-menu")
-        .label("更多操作");
+    let trigger = menu_trigger("更多操作", IconName::Ellipsis).test_id("console-menu");
     #[cfg(not(target_arch = "wasm32"))]
     let updater = use_context::<crate::updater::Updater>().expect("Updater context 由 App 提供");
     #[cfg(not(target_arch = "wasm32"))]

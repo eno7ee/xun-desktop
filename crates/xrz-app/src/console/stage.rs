@@ -793,7 +793,7 @@ fn node_identity() -> impl IntoElement {
             .gap_2()
             .child(
                 text(name.clone())
-                    .tooltip(crate::ui::reading_tooltip(name))
+                    .tooltip(crate::ui::hover_tooltip(name))
                     .test_id("console-node-name")
                     .text_center()
                     .flex_shrink(1.0)
@@ -1003,7 +1003,7 @@ fn copy_address_chip(address: String, toasts: &Toasts) -> impl IntoElement {
                 .min_w_0()
                 .flex_shrink(1.0)
                 .flex_row()
-                .tooltip(crate::ui::reading_tooltip(address))
+                .tooltip(crate::ui::hover_tooltip(address))
                 .child(address_part(host).min_w_0().flex_shrink(1.0).truncate())
                 .child(
                     address_part(port)
@@ -1127,22 +1127,19 @@ fn port_edit(ports: Memo<LocalPorts>, nav: Nav) -> AnyElement {
             PortIssue::Socks(_) => "修改 SOCKS5 端口",
             PortIssue::Unknown => return None,
         };
+        let side = || {
+            px(if compact() {
+                24.0
+            } else {
+                crate::ui::COMPACT_CONTROL_HEIGHT
+            })
+        };
         Some(
-            crate::ui::small_action(move || nav.repair_port(issue))
+            crate::ui::small_icon_button(label, move || nav.repair_port(issue))
                 .test_id("edit-failed-port")
-                .accessibility_label(label)
-                .tooltip(crate::ui::reading_tooltip(label.to_owned()))
-                .flex_shrink_0()
                 .mr(px(CONTENT_INSET))
-                .size(|| {
-                    px(if compact() {
-                        24.0
-                    } else {
-                        crate::ui::COMPACT_CONTROL_HEIGHT
-                    })
-                })
-                .items_center()
-                .justify_center()
+                .w(side)
+                .h(side)
                 .child(crate::ui::icon_dynamic(IconName::Edit, 16.0, || {
                     theme().muted_foreground
                 })),
@@ -1221,7 +1218,7 @@ fn listen_chip(
             "port-http"
         })
         .accessibility_label(label)
-        .tooltip(crate::ui::reading_tooltip(hint).placement(Placement::Top))
+        .tooltip(crate::ui::action_tooltip(hint))
         .flex_1()
         .min_w_0()
         .min_h(px(36.0))
