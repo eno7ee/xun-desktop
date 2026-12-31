@@ -68,7 +68,7 @@ pub(super) fn fixed_node_picker(fixed: Signal<Option<String>>) -> impl IntoEleme
     let trigger = view()
         .test_id("rule-fixed-node")
         .w_full()
-        .h_8()
+        .min_h(px(crate::ui::COMPACT_CONTROL_HEIGHT))
         .flex_row()
         .items_center()
         .gap_2()
@@ -78,13 +78,7 @@ pub(super) fn fixed_node_picker(fixed: Signal<Option<String>>) -> impl IntoEleme
         .border_color(move || theme().input)
         .focus_visible(keyboard_focus)
         .hover(|s| s.bg(move || theme().accent))
-        .label("固定出口节点")
-        .child(
-            text("出口")
-                .text_xs()
-                .flex_shrink_0()
-                .text_color(|| theme().muted_foreground),
-        )
+        .label("代理出口")
         .child(
             text(move || label.get())
                 .ui_data()

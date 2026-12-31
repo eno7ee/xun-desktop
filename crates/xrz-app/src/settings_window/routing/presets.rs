@@ -26,7 +26,6 @@ pub(super) fn preset_header(
         .gap_2()
         .child(
             crate::ui::disclosure_button("从预设添加", open)
-                .px_0()
                 .min_h(px(crate::ui::COMPACT_CONTROL_HEIGHT)),
         )
         .child(when(

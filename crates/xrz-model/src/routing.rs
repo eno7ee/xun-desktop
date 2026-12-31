@@ -1032,8 +1032,18 @@ impl RoutingPrefs {
         if trimmed.is_empty() {
             return Err("规则内容为空".to_owned());
         }
-        let value: serde_json::Value = serde_json::from_str(trimmed)
-            .map_err(|error| format!("规则 JSON 解析失败：{error}"))?;
+        let value: serde_json::Value = serde_json::from_str(source).map_err(|error| {
+            let reason = if error.is_eof() {
+                "JSON 不完整，请补全内容"
+            } else {
+                "JSON 格式有误，请检查引号和分隔符"
+            };
+            format!(
+                "{reason}（第 {} 行，第 {} 列）",
+                error.line(),
+                error.column().max(1)
+            )
+        })?;
         let rules = match &value {
             serde_json::Value::Array(items) => items.as_slice(),
             serde_json::Value::Object(map) => {
@@ -4378,6 +4388,10 @@ mod tests {
 
         assert!(prefs.preview_rule_import("").is_err());
         assert!(prefs.preview_rule_import("not json").is_err());
+        assert_eq!(
+            prefs.preview_rule_import("\n{").unwrap_err(),
+            "JSON 不完整，请补全内容（第 2 行，第 1 列）"
+        );
         assert!(
             prefs
                 .preview_rule_import(r#"{"format":"other","version":1,"rules":[]}"#)

@@ -320,6 +320,7 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
                     bypass_label(bypass_text),
                     bypass_control(bypass_text, bypass_dirty, apply_bypass, reset_bypass),
                 )
+                .items_start()
                 .into_element(),
             ],
         )
@@ -372,16 +373,13 @@ fn proxy_status_panel(
                     )
                     .test_id("sysproxy-readonly-check"),
                 )
-                .child(dynamic({
-                    let proxy = proxy.clone();
-                    move || {
-                        if proxy.network_changed() {
-                            meta_text("网络已变化").into_element()
-                        } else {
-                            view().into_element()
-                        }
-                    }
-                })),
+                .child(when(
+                    {
+                        let proxy = proxy.clone();
+                        move || proxy.network_changed()
+                    },
+                    || meta_text("网络已变化"),
+                )),
         )
 }
 
@@ -422,7 +420,7 @@ fn network_row(
     )
 }
 
-fn network_columns(label: impl IntoElement, control: impl IntoElement) -> impl IntoElement {
+fn network_columns(label: impl IntoElement, control: impl IntoElement) -> View {
     view()
         .flex_row()
         .items_center()
@@ -568,6 +566,7 @@ fn bypass_label(value: Signal<String>) -> View {
                     .expandable(true)
                     .expanded(move || expanded.get())
                     .test_id("bypass-items")
+                    .min_w(|| px(24.0 + 32.0 * font_scale()))
                     .accessibility_label(move || {
                         Some(SharedString::from(if expanded.get() {
                             "收起绕过条目".to_owned()

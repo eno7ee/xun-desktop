@@ -25,15 +25,19 @@ pub fn general_section() -> impl IntoElement {
                     auto_connect_switch(data.clone(), toasts.clone()),
                     {
                         let data = data.clone();
-                        let hidden = computed(move || !data.settings().auto_connect);
-                        text("使用上次节点 · 系统代理单独开启")
-                            .ui_hint()
-                            .text_color(|| theme().muted_foreground)
-                            .accessibility_elements_hidden(hidden)
-                            .style_when(hidden, |s| s.invisible())
-                            .into_element()
+                        when(
+                            move || data.settings().auto_connect,
+                            || {
+                                text("使用上次节点 · 系统代理单独开启")
+                                    .ui_hint()
+                                    .text_color(|| theme().muted_foreground)
+                            },
+                        )
+                        .into_element()
                     },
                 )
+                .min_h(|| px((20.0 + 18.0) * font_scale() + 4.0))
+                .content_center()
                 .into_element(),
                 crate::ui::hairline().into_element(),
                 #[cfg(any(target_os = "windows", target_os = "macos"))]

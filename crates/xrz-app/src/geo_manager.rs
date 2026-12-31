@@ -107,6 +107,7 @@ pub fn clear_downloader() {
 struct GeoDownload {
     data: DataStore,
     dir: PathBuf,
+    source: Option<GeoSource>,
     events: Receiver<GeoPhase>,
     cancel: Arc<AtomicBool>,
 }
@@ -185,7 +186,7 @@ impl GeoManager {
     pub fn phase(&self) -> GeoPhase {
         let phase = self.phase.get();
         #[cfg(not(target_arch = "wasm32"))]
-        if phase != GeoPhase::Idle && !self.target_current() {
+        if phase != GeoPhase::Idle && self.previous_target().is_some() {
             return GeoPhase::Idle;
         }
         phase
@@ -211,10 +212,20 @@ impl GeoManager {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn target_current(&self) -> bool {
+    fn previous_target(&self) -> Option<&'static str> {
         self.download.with(|slot| {
-            slot.as_ref()
-                .is_some_and(|job| job.data.geo_asset_dir().as_ref() == Some(&job.dir))
+            let job = slot.as_ref()?;
+            if job.data.geo_asset_dir().as_ref() != Some(&job.dir) {
+                Some("原目录的 geo 资产")
+            } else if job
+                .source
+                .as_ref()
+                .is_some_and(|source| !job.data.uses_geo_source(source))
+            {
+                Some("上一个来源的 geo 资产")
+            } else {
+                None
+            }
         })
     }
 
@@ -264,6 +275,7 @@ impl GeoManager {
         self.download.replace(Some(GeoDownload {
             data: data.clone(),
             dir: dir.clone(),
+            source: (request != GeoRequest::Bundled).then(|| settings.geo_source.clone()),
             events,
             cancel: cancel.clone(),
         }));
@@ -444,12 +456,9 @@ impl GeoManager {
                 self.phase.set(event);
                 continue;
             }
-            let current = self.target_current();
-            let scope = if current {
-                "geo 资产"
-            } else {
-                "原目录的 geo 资产"
-            };
+            let previous = self.previous_target();
+            let current = previous.is_none();
+            let scope = previous.unwrap_or("geo 资产");
             match &event {
                 GeoPhase::Current(message) if current => toasts.info(*message),
                 GeoPhase::Done { saved_at: Some(_) } if current => {
@@ -702,6 +711,38 @@ pub fn read_meta(dir: &std::path::Path) -> Option<GeoMeta> {
 mod tests {
     use super::*;
     use crate::update::UpdateError;
+
+    #[test]
+    fn current_receipt_belongs_to_the_exact_custom_source() {
+        let runtime = nsh_core::element::reactive::Runtime::default();
+        let _entered = runtime.enter();
+        let dir = std::env::temp_dir().join(xrz_model::Node::new_id());
+        Owner::detached().run(|| {
+            let data = DataStore::open_in(&dir);
+            let source = GeoSource::Custom {
+                url: "https://a.example.test/".into(),
+            };
+            data.set_geo_source(source.clone()).unwrap();
+            data.set_geo_asset_dir(Some(dir.clone())).unwrap();
+            let manager = GeoManager::new();
+            manager.download.replace(Some(GeoDownload {
+                data: data.clone(),
+                dir: dir.clone(),
+                source: Some(source),
+                events: channel().1,
+                cancel: Arc::new(AtomicBool::new(false)),
+            }));
+            let receipt = GeoPhase::Current("域名库已是最新版本");
+            manager.phase.set(receipt.clone());
+            assert_eq!(manager.phase(), receipt);
+            data.set_geo_source(GeoSource::Custom {
+                url: "https://b.example.test/".into(),
+            })
+            .unwrap();
+            assert_eq!(manager.phase(), GeoPhase::Idle);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn geo_pair_is_updated_even_when_metadata_cannot_be_saved() {

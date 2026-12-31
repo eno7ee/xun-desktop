@@ -208,10 +208,15 @@ fn custom_geo_source_rejects_http_and_invalid_without_saving() {
     assert!(seen.lock().expect("capture").is_empty());
     assert_eq!(store.load_settings().geo_asset_dir, None);
 
+    app.set_environment("放大规则库提示", |env| env.font_scale = 1.5)
+        .unwrap();
+    let files = |app: &Headless| app.screen().layout("id:geo-files").unwrap().unwrap().bounds;
+    let before = files(&app);
     app.press("保存来源").unwrap();
     common::wait_enabled(&mut app, "保存来源", false, "保存来源后应禁用");
     app.wait_for_gone("id:geo-source-url-error", Duration::from_secs(5))
         .unwrap();
+    assert_eq!(files(&app), before);
     assert_eq!(
         store.load_settings().geo_source,
         xrz_model::geo::GeoSource::Custom {
@@ -772,6 +777,63 @@ fn settings_page_downloads_geo_assets_with_default_dir_backfill() {
 }
 
 #[test]
+fn geo_update_times_do_not_imply_probe_expiration() {
+    use std::time::SystemTime;
+    use xrz_app::geo_manager::GeoMeta;
+
+    let _data = common::DataDirGuard::acquire("geo-update-times");
+    let dir = xrz_app::data::data_dir();
+    let geo = dir.join("geo");
+    std::fs::create_dir_all(&geo).unwrap();
+    let store = xrz_model::Store::new(&dir);
+    let mut settings = store.load_settings();
+    settings.geo_asset_dir = Some(geo.clone());
+    store.save_settings(&settings).unwrap();
+    let now = SystemTime::now();
+    let history = [
+        (
+            "geosite.dat",
+            GeoMeta {
+                source: "Loyalsoldier".into(),
+                updated_at: now - Duration::from_secs(13 * 60),
+            },
+        ),
+        (
+            "geoip.dat",
+            GeoMeta {
+                source: "MetaCubeX".into(),
+                updated_at: now - Duration::from_secs(2 * 86400),
+            },
+        ),
+    ];
+    for (name, _) in &history {
+        std::fs::write(geo.join(name), asset_bytes(name)).unwrap();
+    }
+    std::fs::write(
+        geo.join("geo-meta.json"),
+        serde_json::to_vec(&std::collections::BTreeMap::from(history)).unwrap(),
+    )
+    .unwrap();
+    let mut app = start_kernel_settings();
+    app.wait_for("id:geo-row-geoip >> text:已就绪").unwrap();
+    for (id, expected) in [
+        ("geosite", "13 分钟前更新 · Loyalsoldier"),
+        ("geoip", "2 天前更新 · MetaCubeX"),
+    ] {
+        let row = format!("id:geo-row-{id}");
+        assert_eq!(
+            app.screen()
+                .count(&format!("{row} >> text:/过期|历史读数/")),
+            Ok(0)
+        );
+        assert_eq!(
+            app.screen().count(&format!("{row} >> text:{expected}")),
+            Ok(1)
+        );
+    }
+}
+
+#[test]
 fn geo_status_line_shows_meta_source_and_age_after_download() {
     let _guard = EnvGuard::acquire();
     let (data_dir, _port) = common::preset_data_dir("geo-meta", &[]);
@@ -793,7 +855,7 @@ fn geo_status_line_shows_meta_source_and_age_after_download() {
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within(
-        "id:geo-files >> text:/刚刚 · Loyalsoldier/",
+        "id:geo-files >> text:/刚刚更新 · Loyalsoldier/",
         Duration::from_secs(10),
     )
     .unwrap();
@@ -804,7 +866,7 @@ fn geo_status_line_shows_meta_source_and_age_after_download() {
         for selector in [
             format!("text:{file}"),
             "text:已就绪".into(),
-            "text:/刚刚 · Loyalsoldier/".into(),
+            "text:/刚刚更新 · Loyalsoldier/".into(),
             format!("label:{action}"),
         ] {
             assert_eq!(
@@ -919,6 +981,13 @@ fn geo_download_failure_shows_reason_and_allows_retry() {
     app.wait_for_within("text:/下载失败：网络不可达/", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("text:全部更新", Duration::from_secs(10))
+        .unwrap();
+    app.press("label:geo 来源：MetaCubeX").unwrap();
+    app.wait_for_gone("id:geo-error", Duration::from_secs(5))
+        .unwrap();
+    assert_geo_selection(&app, "MetaCubeX");
+    app.press("全部更新").unwrap();
+    app.wait_for_within("id:geo-error", Duration::from_secs(10))
         .unwrap();
 
     let _ = std::fs::remove_dir_all(&data_dir);

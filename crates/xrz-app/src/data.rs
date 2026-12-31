@@ -821,6 +821,12 @@ impl DataStore {
         self.mutate_settings(|settings| settings.geo_source = source)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn uses_geo_source(&self, source: &GeoSource) -> bool {
+        self.settings
+            .with(|settings| &settings.geo_source == source)
+    }
+
     pub(crate) fn assemble_current(&self) -> Result<AssembledConfig, String> {
         let nodes = self.nodes();
         let node = self.current_node();

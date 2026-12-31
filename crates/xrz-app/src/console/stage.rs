@@ -984,7 +984,7 @@ fn copy_address_chip(address: String, toasts: &Toasts) -> impl IntoElement {
     let port = format!(":{port}");
     crate::ui::button_shell()
         .test_id("console-node-addr")
-        .px_0()
+        .px_2()
         .min_w_0()
         .max_w(relative(1.0))
         .flex_shrink(1.0)

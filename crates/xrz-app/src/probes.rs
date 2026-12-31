@@ -1294,15 +1294,7 @@ pub fn relative_label(at: SystemTime) -> String {
     let Ok(age) = at.elapsed() else {
         return "时间未知".into();
     };
-    let label = if age < Duration::from_secs(60) {
-        "刚刚".to_owned()
-    } else if age < Duration::from_secs(3600) {
-        format!("{} 分钟前", age.as_secs() / 60)
-    } else if age < Duration::from_secs(24 * 3600) {
-        format!("{} 小时前", age.as_secs() / 3600)
-    } else {
-        format!("{} 天前", age.as_secs() / (24 * 3600))
-    };
+    let label = crate::clock::relative_time(age);
     match ReadingAge::from_elapsed(Some(age)) {
         ReadingAge::Historical => format!("{label} · 历史读数"),
         ReadingAge::Stale => format!("{label} · 可能已过期"),

@@ -192,11 +192,7 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
     super::shared::section_scroll(vec![
         super::shared::setting_group_with_header(
             "内核版本",
-            Some(
-                crate::ui::disclosure_button("内核更新凭据", credentials)
-                    .px_0()
-                    .into_element(),
-            ),
+            Some(crate::ui::disclosure_button("内核更新凭据", credentials).into_element()),
             vec![
                 #[cfg(not(target_arch = "wasm32"))]
                 maintenance::update_card(&session, data.clone(), toasts.clone()).into_element(),
@@ -445,15 +441,19 @@ fn geo_update_controls(
                                     .min_h(px(36.0)),
                             ),
                     )
-                    .child(view().min_h(px(18.0)).child(when(
-                        move || url_error.get().is_some(),
-                        move || {
-                            text(move || url_error.get().unwrap_or_default())
-                                .text_xs()
-                                .text_color(destructive_color())
-                                .test_id("geo-source-url-error")
-                        },
-                    )))
+                    .child(
+                        view()
+                            .min_h(|| px((16.0 * font_scale()).max(18.0)))
+                            .child(when(
+                                move || url_error.get().is_some(),
+                                move || {
+                                    text(move || url_error.get().unwrap_or_default())
+                                        .text_xs()
+                                        .text_color(destructive_color())
+                                        .test_id("geo-source-url-error")
+                                },
+                            )),
+                    )
                     .into_element()
             }
         }))
@@ -466,7 +466,7 @@ fn geo_update_controls(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(crate::ui::disclosure_button("存储位置与恢复", locations).px_0())
+                .child(crate::ui::disclosure_button("存储位置与恢复", locations))
                 .child(geo_status(data, download_draft)),
         )
 }
@@ -504,6 +504,7 @@ fn geo_status(data: DataStore, draft: KernelDraft) -> impl IntoElement {
             _ if draft.geo_dir_changed(&data.geo_asset_dir()) => {
                 col.child(meta_text("请先保存目录"))
             }
+            _ if draft.url_error().is_some() && !geo.downloading() => col.hidden(),
             crate::geo_manager::GeoPhase::Idle => col.hidden(),
             crate::geo_manager::GeoPhase::Current(message) => col.child(meta_text(message)),
             crate::geo_manager::GeoPhase::Downloading {
@@ -682,11 +683,11 @@ fn geo_file_row(
                         && let Some(meta) = details.history.get(file.file_name())
                     {
                         let _beat = tick.nonce();
-                        return state.child(meta_text(format!(
-                            "{} · {}",
-                            crate::probes::relative_label(meta.updated_at),
-                            meta.source
-                        )));
+                        let updated = match meta.updated_at.elapsed() {
+                            Ok(age) => format!("{}更新", crate::clock::relative_time(age)),
+                            Err(_) => "更新时间未知".to_owned(),
+                        };
+                        return state.child(meta_text(format!("{updated} · {}", meta.source)));
                     }
                     state
                 })),

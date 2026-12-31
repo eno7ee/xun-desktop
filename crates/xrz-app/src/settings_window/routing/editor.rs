@@ -411,6 +411,112 @@ fn match_example(dialog: RuleDialog) -> String {
     }
 }
 
+fn rule_field_label(label: &'static str) -> impl IntoElement {
+    text(label)
+        .ui_hint()
+        .min_w(|| px(52.0 * font_scale()))
+        .flex_shrink_0()
+        .text_color(|| theme().muted_foreground)
+}
+
+fn rule_options<T: Copy + PartialEq + 'static>(
+    label: &'static str,
+    selected: Signal<T>,
+    choices: [(T, &'static str); 3],
+) -> View {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .child(rule_field_label(label))
+        .child(
+            radio_group()
+                .flex_1()
+                .min_w(px(244.0))
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .children(choices.map(|(value, name)| {
+                    radio_chip(
+                        name,
+                        label,
+                        || true,
+                        move || selected.get() == value,
+                        move || selected.set(value),
+                    )
+                })),
+        )
+}
+
+fn proxy_outlet(fixed: Signal<Option<String>>, missing: Memo<bool>) -> View {
+    let picker = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(180.0))
+                .child(node_picker::fixed_node_picker(fixed)),
+        )
+        .child(when(
+            move || fixed.get().is_some(),
+            move || {
+                compact_button("跟随当前节点", || true, move || fixed.set(None))
+                    .test_id("rule-fixed-node-follow")
+            },
+        ));
+    view()
+        .test_id("rule-fixed-node-row")
+        .flex_row()
+        .items_start()
+        .flex_wrap()
+        .gap_3()
+        .child(
+            view()
+                .min_h(px(crate::ui::COMPACT_CONTROL_HEIGHT))
+                .justify_center()
+                .child(rule_field_label("代理出口")),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(180.0))
+                .gap_1()
+                .child(picker)
+                .child(when(
+                    move || fixed.get().is_some() && !missing.get(),
+                    || micro_label_zh("固定出口 · 不随当前节点切换"),
+                ))
+                .child(when(
+                    move || missing.get(),
+                    || {
+                        text("固定节点已丢失，请重新选择或改为跟随当前节点")
+                            .test_id("rule-fixed-node-missing")
+                            .text_xs()
+                            .text_color(warning_color)
+                    },
+                )),
+        )
+}
+
+fn preview_value(label: &'static str, value: String) -> View {
+    view()
+        .flex_row()
+        .max_w(relative(1.0))
+        .gap_1()
+        .child(micro_label_zh(label))
+        .child(
+            text(value)
+                .text_xs()
+                .min_w_0()
+                .flex_shrink(1.0)
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
 fn condition_preview(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> impl IntoElement {
     dynamic(move || {
         let merged =
@@ -421,6 +527,8 @@ fn condition_preview(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> im
         let mut row = view()
             .test_id("rule-condition-preview")
             .flex_row()
+            .flex_1()
+            .min_w_0()
             .flex_wrap()
             .gap_1()
             .items_center();
@@ -459,7 +567,7 @@ fn condition_preview(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> im
             if index > 0 {
                 row = row.child(micro_label_zh("且"));
             }
-            row = row.child(crate::ui::metadata_chip(name, &value));
+            row = row.child(preview_value(name, value));
         }
         let action = match dialog.action.get() {
             RuleAction::Proxy if dialog.fixed_node.with(Option::is_some) => "固定代理",
@@ -467,11 +575,17 @@ fn condition_preview(dialog: RuleDialog, conditions: Memo<RuleConditions>) -> im
         };
         row = row
             .child(super::route_arrow())
-            .child(crate::ui::metadata_chip("动作", action));
+            .child(preview_value("动作", action.to_owned()));
         if let Some(warning) = warning {
             row = row.child(text(warning).ui_hint().text_color(warning_color));
         }
-        row
+        view()
+            .flex_row()
+            .items_start()
+            .mt_1()
+            .gap_3()
+            .child(rule_field_label("规则预览"))
+            .child(row)
     })
 }
 
@@ -723,7 +837,7 @@ fn advanced_fields(
                         error,
                     ))
                     .child(when(move || dialog.extra_matcher.get() == DomainMatch::Category,
-                        move || super::category_search(geo, domains, error, true)))
+                        move || super::category_search(geo, domains, Some(error), true)))
             },
         ))
         .child(when(
@@ -922,7 +1036,7 @@ pub(super) fn rule_dialog(
     };
     let close = move || open.set(false);
     let confirm = submit;
-    super::super::shared::form_dialog(open, title, 460.0, move || {
+    super::super::shared::form_dialog(open, title, 500.0, move || {
         let conditions = computed(move || dialog.conditions());
         let primary_input = element_ref();
         after_answer(move || primary_input.focus());
@@ -939,83 +1053,65 @@ pub(super) fn rule_dialog(
         });
         let body = view()
             .w_full()
-            .min_h(px(288.0))
+            .min_h(|| px(288.0 + 40.0 * (font_scale() - 1.0).max(0.0)))
             .flex_col()
             .gap_3()
+            .child(rule_options(
+                "匹配目标",
+                kind,
+                [
+                    (RuleKind::Domain, "域名"),
+                    (RuleKind::Ip, "IP"),
+                    (RuleKind::Port, "端口"),
+                ],
+            ))
             .child(
                 view()
                     .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .child(micro_label_zh("匹配目标"))
-                    .child(
-                        radio_group()
-                            .flex_row()
-                            .gap_2()
-                            .child(radio_chip(
-                                "域名",
-                                "匹配目标",
-                                || true,
-                                move || kind.get() == RuleKind::Domain,
-                                move || kind.set(RuleKind::Domain),
-                            ))
-                            .child(radio_chip(
-                                "IP",
-                                "匹配目标",
-                                || true,
-                                move || kind.get() == RuleKind::Ip,
-                                move || kind.set(RuleKind::Ip),
-                            ))
-                            .child(radio_chip(
-                                "端口",
-                                "匹配目标",
-                                || true,
-                                move || kind.get() == RuleKind::Port,
-                                move || kind.set(RuleKind::Port),
-                            )),
-                    ),
-            )
-            .child(
-                view()
-                    .gap_1()
+                    .gap_2()
+                    .items_start()
+                    .flex_wrap()
+                    .child(when(
+                        move || kind.get() == RuleKind::Domain,
+                        move || {
+                            view()
+                                .h_9()
+                                .justify_center()
+                                .child(domain_picker(dialog, true))
+                        },
+                    ))
                     .child(
                         view()
-                            .flex_row()
-                            .gap_2()
-                            .items_center()
-                            .child(when(
-                                move || kind.get() == RuleKind::Domain,
-                                move || domain_picker(dialog, true),
-                            ))
+                            .flex_1()
+                            .min_w(px(156.0))
+                            .gap_1()
                             .child(
-                                view().flex_1().min_w_0().child(
-                                    crate::ui::tech_input(
-                                        pattern,
-                                        "规则匹配内容",
-                                        move |text: &str| {
-                                            pattern.set(text.to_owned());
-                                            error.set(None);
-                                        },
-                                    )
-                                    .test_id("rule-pattern")
-                                    .element_ref(&primary_input)
-                                    .placeholder("输入匹配内容"),
-                                ),
+                                crate::ui::tech_input(
+                                    pattern,
+                                    "规则匹配内容",
+                                    move |text: &str| {
+                                        pattern.set(text.to_owned());
+                                        error.set(None);
+                                    },
+                                )
+                                .test_id("rule-pattern")
+                                .element_ref(&primary_input)
+                                .placeholder("输入匹配内容"),
+                            )
+                            .child(
+                                text(move || match_example(dialog))
+                                    .test_id("rule-match-example")
+                                    .ui_hint()
+                                    .truncate()
+                                    .text_color(|| theme().muted_foreground),
                             ),
-                    )
-                    .child(
-                        text(move || match_example(dialog))
-                            .test_id("rule-match-example")
-                            .ui_hint()
-                            .truncate()
-                            .text_color(|| theme().muted_foreground),
                     ),
             )
             .child(when(
                 move || {
                     kind.get() == RuleKind::Domain && dialog.matcher.get() == DomainMatch::Category
                 },
-                move || super::category_search(geo, pattern, error, true),
+                move || super::category_search(geo, pattern, Some(error), true),
             ))
             .child(when(
                 move || protocol.get().is_some() && pattern.with(|text| text.trim().is_empty()),
@@ -1029,109 +1125,43 @@ pub(super) fn rule_dialog(
             .child(
                 view()
                     .flex_col()
-                    .gap_1()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .child(super::route_arrow())
-                            .child(
-                                radio_group()
-                                    .flex_row()
-                                    .gap_2()
-                                    .child(radio_chip(
-                                        "直连",
-                                        "规则动作",
-                                        || true,
-                                        move || action.get() == RuleAction::Direct,
-                                        move || action.set(RuleAction::Direct),
-                                    ))
-                                    .child(radio_chip(
-                                        "代理",
-                                        "规则动作",
-                                        || true,
-                                        move || action.get() == RuleAction::Proxy,
-                                        move || action.set(RuleAction::Proxy),
-                                    ))
-                                    .child(radio_chip(
-                                        "拦截",
-                                        "规则动作",
-                                        || true,
-                                        move || action.get() == RuleAction::Block,
-                                        move || action.set(RuleAction::Block),
-                                    )),
-                            ),
-                    )
+                    .mt_1()
+                    .gap_3()
+                    .child(rule_options(
+                        "规则动作",
+                        action,
+                        [
+                            (RuleAction::Direct, "直连"),
+                            (RuleAction::Proxy, "代理"),
+                            (RuleAction::Block, "拦截"),
+                        ],
+                    ))
                     .child(when(
                         move || action.get() == RuleAction::Proxy,
-                        move || {
-                            view()
-                                .test_id("rule-fixed-node-row")
-                                .flex_col()
-                                .gap_1()
-                                .child(when(
-                                    move || fixed_node.get().is_some(),
-                                    || micro_label_zh("固定出口 · 不随当前节点切换"),
-                                ))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            view()
-                                                .flex_1()
-                                                .min_w(px(180.0))
-                                                .child(node_picker::fixed_node_picker(fixed_node)),
-                                        )
-                                        .child(when(
-                                            move || fixed_node.get().is_some(),
-                                            move || {
-                                                compact_button(
-                                                    "跟随当前节点",
-                                                    || true,
-                                                    move || fixed_node.set(None),
-                                                )
-                                                .test_id("rule-fixed-node-follow")
-                                            },
-                                        )),
-                                )
-                                .child(when(
-                                    move || picker_missing.get(),
-                                    || {
-                                        text("固定节点已丢失，请重新选择或改为跟随当前节点")
-                                            .test_id("rule-fixed-node-missing")
-                                            .text_xs()
-                                            .text_color(warning_color)
-                                    },
-                                ))
-                        },
+                        move || proxy_outlet(fixed_node, picker_missing),
                     )),
             )
             .child(
                 view()
                     .element_ref(&advanced_header)
+                    .mt_1()
                     .flex_row()
                     .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(
-                        compact_button(
-                            "高级条件",
-                            || true,
-                            move || {
-                                advanced_open.update(|open| *open = !*open);
-                                if advanced_open.get_untracked() {
-                                    advanced_header.reveal(
-                                        nsh_core::RevealOptions::default()
-                                            .vertical(nsh_core::ScrollAlignment::Start)
-                                            .animated(false),
-                                    );
-                                }
-                            },
-                        )
+                        crate::ui::quiet_button("高级条件", move || {
+                            advanced_open.update(|open| *open = !*open);
+                            if advanced_open.get_untracked() {
+                                advanced_header.reveal(
+                                    nsh_core::RevealOptions::default()
+                                        .vertical(nsh_core::ScrollAlignment::Start)
+                                        .animated(false),
+                                );
+                            }
+                        })
+                        .flex_row()
+                        .gap_2()
                         .child(dynamic(move || {
                             let icon = if advanced_open.get() {
                                 crate::ui::IconName::ChevronUp

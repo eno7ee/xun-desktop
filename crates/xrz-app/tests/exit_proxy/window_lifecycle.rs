@@ -227,6 +227,8 @@ fn windows_more_menu_exit_quits_instead_of_hiding() {
     app.press("id:console-menu").expect("打开更多操作");
     app.wait_for_within("role:menuitem[退出应用]", Duration::from_secs(10))
         .expect("更多操作末尾应提供退出应用");
+    let left = |id| app.screen().layout(id).unwrap().unwrap().bounds.left().0;
+    assert!((left("text:退出应用") - left("text:设置…")).abs() <= 1.);
     app.press("role:menuitem[退出应用]").expect("点击退出应用");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !app.quit() {

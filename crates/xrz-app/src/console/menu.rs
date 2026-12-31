@@ -108,7 +108,7 @@ pub fn more_menu(data: DataStore, nav: Nav) -> impl IntoElement {
         let exit = use_context::<crate::exit::ExitFlow>().expect("ExitFlow context 由 App 提供");
         let proxy = use_context::<crate::proxy::ProxyService>().expect("ProxyService");
         m = m.child(menu_separator());
-        m = m.child(crate::ui::menu_text("退出应用").on_select(move || {
+        m = m.child(item(IconName::Exit, "退出应用").on_select(move || {
             crate::focus_main_window();
             exit.begin(&session, &proxy, &data);
         }));

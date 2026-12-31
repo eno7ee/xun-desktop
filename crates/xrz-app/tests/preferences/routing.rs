@@ -22,6 +22,24 @@ fn pump(app: &mut Headless) {
     app.wait(Duration::from_millis(250)).expect("推进 UI 泵");
 }
 
+fn form_bounds(app: &Headless, selector: &str) -> nsh_core::Bounds<nsh_core::Points> {
+    let screen = app.screen();
+    let bounds = |id: &str| {
+        screen
+            .layout(id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("未找到 {id}"))
+            .bounds
+    };
+    let viewport = bounds("id:settings-form-scroll");
+    let item = bounds(selector);
+    assert!(
+        item.is_contained_within(&viewport),
+        "{selector} 未完整显示：{item:?}，视区 {viewport:?}"
+    );
+    item
+}
+
 fn wait_port(port: u16, msg: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -471,6 +489,19 @@ fn presets_follow_the_rule_instead_of_the_window_bottom() {
     let mut app = start_app();
     app.wait_for_within("从预设添加", Duration::from_secs(5))
         .unwrap();
+    let trigger = app
+        .screen()
+        .layout("role:button[从预设添加]")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let label = app
+        .screen()
+        .layout("text:从预设添加")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!((label.left().0 - trigger.left().0 - 8.).abs() <= 1.);
     for hidden in [
         "id:routing-fallback",
         "id:routing-draft-status",
@@ -747,6 +778,50 @@ fn nav_opens_rules_and_dns_sections() {
     app.press("规则").unwrap();
     app.wait_for_within("text:geoip:private", Duration::from_secs(10))
         .unwrap();
+}
+
+#[test]
+fn rule_groups_align_and_keep_the_preview_visible_at_desktop_scales() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset("routing-group-spacing", Settings::default());
+    for scale in [1., 1.25, 1.5] {
+        let mut config =
+            EngineConfig::new(Root::of::<xrz_app::settings_window::SectionRoutingHost>());
+        config.viewport = nsh_core::Size::new(nsh_core::Points(960.), nsh_core::Points(720.));
+        config.environment.font_scale = scale;
+        config.environment.pixel_ratio = 1.5;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("添加规则").unwrap();
+        app.press("添加规则").unwrap();
+        app.wait_for("id:rule-domain-mode").unwrap();
+        app.press("id:rule-domain-mode").unwrap();
+        app.press("role:option[原始表达式]").unwrap();
+        app.type_text("id:rule-pattern", "geosite:openai").unwrap();
+        app.wait_for("id:rule-condition-preview").unwrap();
+        pump(&mut app);
+        let rect = |id| form_bounds(&app, id);
+        let action = rect("label:规则动作：直连");
+        let outlet = rect("id:rule-fixed-node");
+        let advanced = rect("id:rule-advanced-toggle");
+        let preview = rect("id:rule-condition-preview");
+        for item in [rect("label:匹配目标：域名"), outlet, preview] {
+            assert!((item.left().0 - action.left().0).abs() <= 1.);
+        }
+        for id in [
+            "text:规则动作",
+            "label:规则动作：代理",
+            "label:规则动作：拦截",
+        ] {
+            assert!((rect(id).center().y.0 - action.center().y.0).abs() <= 1.);
+        }
+        let hint = rect("id:rule-match-example");
+        assert!((rect("id:rule-pattern").left().0 - hint.left().0).abs() <= 1.);
+        assert!(action.top().0 - hint.bottom().0 >= 15.);
+        assert!(outlet.top().0 - action.bottom().0 >= 11.);
+        assert!(advanced.top().0 - outlet.bottom().0 >= 15.);
+        assert!(preview.top().0 - advanced.bottom().0 >= 15.);
+        super::assert_form_actions(&app, &["取消", "加入草稿"]);
+    }
 }
 
 #[test]
@@ -1124,6 +1199,50 @@ fn invalid_port_rule_stays_in_dialog_and_saves_nothing() {
 }
 
 #[test]
+fn dns_feedback_stays_visible_until_the_invalid_field_is_corrected() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset("dns-feedback", Settings::default());
+    let mut app = start_app();
+    app.wait_for("从预设添加").unwrap();
+    app.press("DNS").unwrap();
+    app.wait_for("添加服务器").unwrap();
+    for (entry, field, valid, other, value, error) in [
+        (
+            "添加服务器",
+            "id:dns-address",
+            "udp://127.0.0.1:53",
+            "id:dns-domains",
+            "example.test",
+            "text:地址不能为空",
+        ),
+        (
+            "添加映射",
+            "id:dns-host-domain",
+            "example.test",
+            "id:dns-host-ips",
+            "192.0.2.1",
+            "text:hosts 域名不能为空",
+        ),
+    ] {
+        app.press(entry).unwrap();
+        app.wait_for(field).unwrap();
+        pump(&mut app);
+        let actions = bounds_of(&mut app, "settings-form-actions");
+        app.press("加入草稿").unwrap();
+        app.wait_for(error).unwrap();
+        pump(&mut app);
+        form_bounds(&app, error);
+        app.type_text(other, value).unwrap();
+        assert!(app.screen().matches(error).unwrap());
+        assert_frame_stable(actions, bounds_of(&mut app, "settings-form-actions"), entry);
+        app.type_text(field, valid).unwrap();
+        app.wait_for_gone(error, Duration::from_secs(5)).unwrap();
+        app.press("取消").unwrap();
+        app.wait_for_gone(field, Duration::from_secs(5)).unwrap();
+    }
+}
+
+#[test]
 fn dns_server_add_duplicate_and_save() {
     let _guard = EnvGuard::acquire();
     let dir = preset("routing-dns", Settings::default());
@@ -1145,6 +1264,7 @@ fn dns_server_add_duplicate_and_save() {
     app.press("label:允许回落").unwrap();
     app.wait_for_within("text:/仍会使用列表中的第一台/", Duration::from_secs(10))
         .unwrap();
+    form_bounds(&app, "text:/仍会使用列表中的第一台/");
     app.press("加入草稿").unwrap();
     app.wait_for_within(
         "text:https://dns.example/dns-query",
@@ -3956,6 +4076,7 @@ fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_previ
     app.wait_for_within("id:rule-import-preview", Duration::from_secs(5))
         .unwrap();
     pump(&mut app);
+    form_bounds(&app, "id:rule-import-preview >> text:#1");
     assert_frame_stable(card, bounds_of(&mut app, "settings-form-card"), "导入预览");
     assert_frame_stable(
         body,
@@ -3973,6 +4094,7 @@ fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_previ
     app.wait_for_within("id:rule-import-error", Duration::from_secs(5))
         .unwrap();
     pump(&mut app);
+    form_bounds(&app, "id:rule-import-error");
     assert_frame_stable(card, bounds_of(&mut app, "settings-form-card"), "导入校验");
     assert_frame_stable(
         body,
