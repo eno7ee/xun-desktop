@@ -2,7 +2,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use xrz_model::settings::AppearanceMode;
 
-use crate::data::DataStore;
+use crate::data::{DataStore, Preference};
 use crate::login_item::LoginItemService;
 use crate::ui::{Toasts, Typography, preference_switch};
 
@@ -26,7 +26,7 @@ pub fn general_section() -> impl IntoElement {
                     {
                         let data = data.clone();
                         when(
-                            move || data.settings().auto_connect,
+                            move || data.display_preferences().auto_connect,
                             || {
                                 text("使用上次节点 · 系统代理单独开启")
                                     .ui_hint()
@@ -113,15 +113,10 @@ fn bool_pref_switch(
 
 fn auto_connect_switch(data: DataStore, toasts: Toasts) -> impl IntoElement {
     let for_value = data.clone();
-    let for_set = (data, toasts);
     bool_pref_switch(
         "打开应用时启动内核",
-        move || for_value.settings().auto_connect,
-        move |enabled| {
-            if let Err(message) = for_set.0.set_auto_connect(enabled) {
-                for_set.1.failure("设置保存失败", message);
-            }
-        },
+        move || for_value.display_preferences().auto_connect,
+        move |enabled| data.request_preference(Preference::AutoConnect(enabled), &toasts),
     )
 }
 
@@ -129,29 +124,20 @@ fn background_alert_switch(data: DataStore, toasts: Toasts) -> impl IntoElement 
     let read = data.clone();
     bool_pref_switch(
         "后台异常通知",
-        move || read.settings().background_alerts,
-        move |enabled| {
-            if let Err(message) = data.set_background_alerts(enabled) {
-                toasts.failure("设置保存失败", message);
-            }
-        },
+        move || read.display_preferences().background_alerts,
+        move |enabled| data.request_preference(Preference::BackgroundAlerts(enabled), &toasts),
     )
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn start_minimized_switch(data: DataStore, toasts: Toasts) -> impl IntoElement {
     let for_value = data.clone();
-    let for_set = (data, toasts);
     crate::ui::segmented_choice(
         "启动方式",
         [(false, "正常", "正常"), (true, "最小化", "最小化")],
-        move || for_value.settings().start_minimized,
+        move || for_value.display_preferences().start_minimized,
         || true,
-        move |enabled| {
-            if let Err(message) = for_set.0.set_start_minimized(enabled) {
-                for_set.1.failure("设置保存失败", message);
-            }
-        },
+        move |enabled| data.request_preference(Preference::StartMinimized(enabled), &toasts),
     )
 }
 
@@ -163,13 +149,9 @@ fn close_to_tray_switch(data: DataStore, toasts: Toasts) -> impl IntoElement {
             (false, "退出应用", "退出应用"),
             (true, "隐藏到托盘", "隐藏到托盘"),
         ],
-        move || crate::can_hide_main_window() && read.settings().close_to_tray,
+        move || crate::can_hide_main_window() && read.display_preferences().close_to_tray,
         crate::can_hide_main_window,
-        move |enabled| {
-            if let Err(message) = data.set_close_to_tray(enabled) {
-                toasts.failure("设置保存失败", message);
-            }
-        },
+        move |enabled| data.request_preference(Preference::CloseToTray(enabled), &toasts),
     )
 }
 
@@ -177,7 +159,7 @@ fn close_to_tray_hint(data: DataStore) -> AnyElement {
     dynamic(move || {
         let message = if !crate::can_hide_main_window() {
             "不支持托盘隐藏 · 关闭主窗口将退出应用"
-        } else if data.settings().close_to_tray {
+        } else if data.display_preferences().close_to_tray {
             "从托盘恢复"
         } else {
             return view().hidden().into_element();
@@ -220,7 +202,7 @@ fn login_at_startup_hint(login_item: LoginItemService) -> AnyElement {
 
 fn appearance_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
     let source = data.clone();
-    let saved = computed(move || source.settings().appearance);
+    let saved = computed(move || source.display_preferences().appearance);
     let mut row = super::shared::choice_group();
     for (mode, label) in [
         (AppearanceMode::System, "跟随系统"),
@@ -234,11 +216,7 @@ fn appearance_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
             "外观模式",
             || true,
             move || saved.get() == mode,
-            move || {
-                if let Err(message) = data.set_appearance(mode) {
-                    toasts.failure("外观模式保存失败", message);
-                }
-            },
+            move || data.request_preference(Preference::Appearance(mode), &toasts),
         )));
     }
     row
@@ -251,11 +229,7 @@ fn accent_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
         let toasts = toasts.clone();
         row = row.child(super::shared::choice_cell(crate::ui::accent_choice(
             accent,
-            move || {
-                if let Err(message) = data.set_accent(accent.id()) {
-                    toasts.failure("设置保存失败", message);
-                }
-            },
+            move || data.request_preference(Preference::Accent(accent.id().into()), &toasts),
         )));
     }
     row

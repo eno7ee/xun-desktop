@@ -898,7 +898,7 @@ impl ExitFlow {
     }
 
     fn save_pending(data: &DataStore) -> bool {
-        data.node_save_pending() || data.console_view_save_pending()
+        data.node_save_pending() || data.preference_save_pending()
     }
 
     fn defer_exit_for_save(&self, data: &DataStore) -> bool {
@@ -906,8 +906,8 @@ impl ExitFlow {
             self.notice_node_saving();
             return true;
         }
-        if data.console_view_save_pending() {
-            self.notice_view_saving();
+        if data.preference_save_pending() {
+            self.notice_saving("偏好正在保存", "请等待偏好保存完成后再退出。");
             return true;
         }
         false
@@ -915,10 +915,6 @@ impl ExitFlow {
 
     fn notice_node_saving(&self) {
         self.notice_saving("节点正在保存", "请等待保存完成或取消保存后再退出。");
-    }
-
-    fn notice_view_saving(&self) {
-        self.notice_saving("视图偏好正在保存", "请等待视图偏好保存完成后再退出。");
     }
 
     fn notice_saving(&self, title: &'static str, description: &'static str) {

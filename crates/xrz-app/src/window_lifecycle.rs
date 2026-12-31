@@ -77,8 +77,11 @@ pub(super) fn setup_lifecycle(
         let (e, s, p, d) = (exit.clone(), session.clone(), proxy.clone(), data.clone());
         window.on_close_press(move |_reason| {
             let active = e.request_in_progress() || s.is_exiting();
-            if main_close_decision(can_hide_main_window(), d.settings().close_to_tray, active)
-                == MainCloseDecision::Hide
+            if main_close_decision(
+                can_hide_main_window(),
+                d.display_preferences().close_to_tray,
+                active,
+            ) == MainCloseDecision::Hide
             {
                 hide_main_window(&close_window, nav);
             } else {

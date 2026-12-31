@@ -418,6 +418,7 @@ pub fn run_host_loop_with_policy_and_cancel<F: KernelFactory>(
 
 struct HostEvents {
     tx: Sender<KernelEvent>,
+    background: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     wake: Option<Arc<tokio::sync::Notify>>,
     switching: bool,
@@ -427,6 +428,7 @@ impl From<Sender<KernelEvent>> for HostEvents {
     fn from(tx: Sender<KernelEvent>) -> Self {
         Self {
             tx,
+            background: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             wake: None,
             switching: false,
@@ -1314,6 +1316,8 @@ impl LogTail {
 pub struct KernelSession {
     recovering: Signal<bool>,
     #[cfg(not(target_arch = "wasm32"))]
+    background: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
     wake: Arc<tokio::sync::Notify>,
     #[cfg(not(target_arch = "wasm32"))]
     owner: Owner,
@@ -1356,9 +1360,12 @@ impl KernelSession {
         #[cfg(not(target_arch = "wasm32"))]
         let wake = Arc::new(tokio::sync::Notify::new());
         #[cfg(not(target_arch = "wasm32"))]
+        let background = Arc::new(AtomicBool::new(false));
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let events = HostEvents {
                 wake: Some(wake.clone()),
+                background: background.clone(),
                 ..event_tx.into()
             };
             let host_cancel = Arc::clone(&start_cancel);
@@ -1379,6 +1386,8 @@ impl KernelSession {
         drop((event_tx, command_rx));
         Self {
             recovering: signal(false),
+            #[cfg(not(target_arch = "wasm32"))]
+            background,
             #[cfg(not(target_arch = "wasm32"))]
             wake,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1459,6 +1468,13 @@ impl KernelSession {
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn observe_events(&self) {
+        let background = self.background.clone();
+        effect(move || {
+            background.store(
+                lifecycle() == nsh_core::platform::Lifecycle::Background,
+                Ordering::Relaxed,
+            );
+        });
         let session = self.clone();
         spawn(async move {
             loop {

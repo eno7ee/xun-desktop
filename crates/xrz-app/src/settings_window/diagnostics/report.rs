@@ -23,7 +23,7 @@ impl Snapshot {
              - 节点：{} 个 · {} · 规则启用 {}/{}\n\
              - DNS：{}\n\
              - 记录级别：{} · 探测偏好：{}\n\n\
-             ## 所选节点上次检测\n\n{}",
+             ## 所选节点上次检测\n\n",
             self.schema_version,
             env.os,
             env.arch,
@@ -44,11 +44,18 @@ impl Snapshot {
             saved.dns_description(),
             saved.log_level,
             saved.probe_mode,
-            probe.summary,
         );
-        if let Some(age) = probe.age {
-            let _ = write!(out, " · {age}");
+        if let Some(stats) = &probe.stats {
+            for line in stats.lines() {
+                let _ = writeln!(out, "- {line}");
+            }
+            out.push('\n');
         }
+        let description = probe.description();
+        if !description.is_empty() {
+            let _ = write!(out, "{description} · ");
+        }
+        out.push_str(probe.summary);
         if let Some(same) = session.selected_is_running_node {
             out.push_str(if same {
                 " · 与运行节点标识一致"
@@ -269,7 +276,7 @@ fn probe_action() -> impl IntoElement {
                 }
                 format!(
                     "下次检测：{}",
-                    ui::latency::probe_target(target.settings().probe.mode)
+                    ui::latency::probe_target(target.display_preferences().probe.mode)
                 )
             })
             .ui_hint()
@@ -325,15 +332,23 @@ pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
                 dynamic(move || {
                     snapshot.with(|s| {
                         let probe = &s.probe;
-                        let mut panel = view()
-                            .test_id("diagnostic-probe")
-                            .flex_col()
-                            .gap_3()
-                            .child(fact_line(
-                                IconName::Nodes,
-                                probe.summary,
-                                probe.age.unwrap_or(""),
-                            ));
+                        let mut panel = view().test_id("diagnostic-probe").flex_col().gap_3();
+                        if let Some(stats) = &probe.stats {
+                            panel = panel.child(
+                                view()
+                                    .flex_col()
+                                    .gap_1()
+                                    .test_id("diagnostic-stats")
+                                    .children(
+                                        stats.lines().into_iter().map(|line| text(line).ui_hint()),
+                                    ),
+                            );
+                        }
+                        panel = panel.child(fact_line(
+                            IconName::Nodes,
+                            probe.summary,
+                            probe.description(),
+                        ));
                         if s.session.selected_is_running_node == Some(false) {
                             panel = panel.child(
                                 text("所选节点与运行节点不同")

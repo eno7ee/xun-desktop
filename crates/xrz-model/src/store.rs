@@ -17,7 +17,7 @@ pub struct CorruptFallback {
     pub backup: std::io::Result<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConfigFile {
     Nodes,
     Settings,
@@ -40,22 +40,41 @@ pub enum LoadFailure {
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
-    fallbacks: Arc<Mutex<Vec<CorruptFallback>>>,
+    recovery: Arc<Mutex<Recovery>>,
+}
+
+#[derive(Debug, Default)]
+struct Recovery {
+    events: Vec<CorruptFallback>,
+    protected: HashSet<ConfigFile>,
 }
 
 impl Store {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            fallbacks: Arc::new(Mutex::new(Vec::new())),
+            recovery: Arc::default(),
         }
     }
 
     pub fn take_corrupt_fallbacks(&self) -> Vec<CorruptFallback> {
-        self.fallbacks
-            .lock()
-            .map(|mut events| std::mem::take(&mut *events))
-            .unwrap_or_default()
+        let mut state = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut state.events)
+    }
+
+    pub fn writable_path(&self, file: ConfigFile) -> std::io::Result<PathBuf> {
+        let state = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+        if state.protected.contains(&file) {
+            return Err(std::io::Error::new(
+                ErrorKind::PermissionDenied,
+                "请先保留并修复原配置文件，再重新打开应用",
+            ));
+        }
+        Ok(match file {
+            ConfigFile::Nodes => self.nodes_path(),
+            ConfigFile::Settings => self.settings_path(),
+            ConfigFile::NodePrefs => self.node_prefs_path(),
+        })
     }
 
     pub fn nodes_path(&self) -> PathBuf {
@@ -87,7 +106,7 @@ impl Store {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save_nodes(&self, nodes: &[Node]) -> std::io::Result<()> {
-        self.save_atomic(&self.nodes_path(), nodes)
+        self.save_atomic(&self.writable_path(ConfigFile::Nodes)?, nodes)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -108,7 +127,7 @@ impl Store {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save_settings(&self, settings: &Settings) -> std::io::Result<()> {
-        self.save_atomic(&self.settings_path(), settings)
+        self.save_atomic(&self.writable_path(ConfigFile::Settings)?, settings)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -123,17 +142,10 @@ impl Store {
         path: &Path,
         parse: impl FnOnce(&str) -> Option<T>,
     ) -> T {
-        let read = if file == ConfigFile::NodePrefs {
-            match Self::require_regular_file(path) {
-                Err(error) if error.kind() == ErrorKind::NotFound => return T::default(),
-                Err(error) => Err(error),
-                Ok(()) => std::fs::read(path),
-            }
-        } else {
-            match std::fs::read(path) {
-                Err(error) if error.kind() == ErrorKind::NotFound => return T::default(),
-                result => result,
-            }
+        let read = match Self::require_regular_file(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return T::default(),
+            Err(error) => Err(error),
+            Ok(()) => std::fs::read(path),
         };
         let cause = match read {
             Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(parse) {
@@ -142,20 +154,21 @@ impl Store {
             },
             Err(error) => LoadFailure::Unreadable(error),
         };
-        let backup = match (file, &cause) {
-            (ConfigFile::NodePrefs, LoadFailure::Unreadable(error)) => Err(error.kind().into()),
-            (ConfigFile::NodePrefs, LoadFailure::InvalidContent) => {
+        let backup = match &cause {
+            LoadFailure::Unreadable(error) => Err(error.kind().into()),
+            LoadFailure::InvalidContent => {
                 Self::require_regular_file(path).and_then(|()| Self::backup_corrupt(path))
             }
-            _ => Self::backup_corrupt(path),
         };
-        if let Ok(mut events) = self.fallbacks.lock() {
-            events.push(CorruptFallback {
-                file,
-                cause,
-                backup,
-            });
+        let mut state = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+        if backup.is_err() {
+            state.protected.insert(file);
         }
+        state.events.push(CorruptFallback {
+            file,
+            cause,
+            backup,
+        });
         T::default()
     }
 
@@ -506,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_file_is_backed_up_and_reported() {
+    fn unreadable_file_stays_protected_after_notification_and_permission_recovery() {
         let dir = temp_dir("corrupt-unreadable");
         let store = Store::new(&dir);
         std::fs::create_dir(store.nodes_path()).expect("用目录占位 nodes.json");
@@ -514,18 +527,39 @@ mod tests {
         let events = store.take_corrupt_fallbacks();
         assert_eq!(events.len(), 1, "读不出必须记事件");
         assert!(matches!(events[0].cause, LoadFailure::Unreadable(_)));
-        assert!(events[0].backup.as_ref().unwrap().is_dir());
-        let moved: Vec<_> = std::fs::read_dir(&dir)
-            .expect("dir")
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
-            .collect();
-        assert_eq!(moved.len(), 1, "占位目录应被挪去备份");
-        store
-            .save_nodes(&[sample_node("unreadable")])
-            .expect("save");
-        assert_eq!(store.load_nodes().len(), 1, "备份后可正常写回");
+        assert!(events[0].backup.is_err());
+        std::fs::remove_dir(store.nodes_path()).unwrap();
+        std::fs::write(store.nodes_path(), b"[ ]").unwrap();
+        assert!(
+            store
+                .clone()
+                .save_nodes(&[sample_node("unreadable")])
+                .is_err()
+        );
+        assert_eq!(std::fs::read(store.nodes_path()).unwrap(), b"[ ]");
+        store.save_settings(&Settings::default()).unwrap();
+        let reopened = Store::new(&dir);
+        assert!(reopened.load_nodes().is_empty());
+        reopened.save_nodes(&[sample_node("reopened")]).unwrap();
+        assert_eq!(reopened.load_nodes().len(), 1);
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn failed_backup_protects_restored_settings_after_events_are_taken() {
+        let dir = temp_dir("blocked-settings");
+        let store = Store::new(&dir);
+        let path = store.settings_path();
+        std::fs::write(&path, "{").unwrap();
+        store.load_or_backup(ConfigFile::Settings, &path, |_| {
+            std::fs::remove_file(&path).unwrap();
+            None::<Settings>
+        });
+        assert!(store.take_corrupt_fallbacks()[0].backup.is_err());
+        std::fs::write(&path, b"{ }").unwrap();
+        assert!(store.save_settings(&Settings::default()).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"{ }");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

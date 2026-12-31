@@ -13,8 +13,8 @@ use crate::ui::{
     warning_color,
 };
 
-const MAX_RULE_BYTES: u64 = 1024 * 1024;
-const PREVIEW_ROW_LIMIT: usize = 80;
+const MAX_RULE_BYTES: u64 = xrz_model::routing::MAX_RULE_FILE_BYTES as u64;
+const PREVIEW_PAGE_SIZE: usize = 50;
 
 #[derive(Clone, Copy)]
 pub(super) struct TransferState {
@@ -22,6 +22,7 @@ pub(super) struct TransferState {
     import_open: Signal<bool>,
     import_text: Signal<String>,
     import_error: Signal<Option<String>>,
+    import_page: Signal<usize>,
     picker: DraftPicker,
     export_open: Signal<bool>,
 }
@@ -33,6 +34,7 @@ impl TransferState {
             import_open: signal(false),
             import_text: signal(String::new()),
             import_error: signal(None),
+            import_page: signal(0),
             picker: DraftPicker::new(),
             export_open: signal(false),
         }
@@ -68,6 +70,7 @@ impl TransferState {
         self.picker.invalidate();
         self.import_text.set(text);
         self.import_error.set(None);
+        self.import_page.set(0);
     }
 
     fn finish_import(self, request: PickRequest, picked: PickResult, toasts: &Toasts) {
@@ -93,6 +96,7 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
         import_open,
         import_text,
         import_error,
+        import_page,
         ..
     } = state;
     let preview = computed(move || {
@@ -205,19 +209,14 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
                             )
                             .into_element()
                     }
-                    Some(Ok(plan)) => import_preview_view(plan).into_element(),
+                    Some(Ok(plan)) => import_preview_view(plan, import_page).into_element(),
                 }));
             let actions = dialog_footer(
                 close,
                 primary_button_dynamic(
                     || "应用到草稿",
-                    {
-                        let preview = preview;
-                        move || {
-                            preview.get().is_some_and(|result| {
-                                result.as_ref().is_ok_and(|plan| plan.can_apply())
-                            })
-                        }
+                    move || {
+                        preview.with(|result| matches!(result, Some(Ok(plan)) if plan.can_apply()))
                     },
                     move || apply(),
                 )
@@ -228,7 +227,7 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
     )
 }
 
-fn import_preview_view(plan: RuleImportPreview) -> impl IntoElement {
+fn import_preview_view(plan: RuleImportPreview, page_signal: Signal<usize>) -> impl IntoElement {
     let total = plan.items.len();
     let summary = format!(
         "将新增 {} 条 · 更新 {} 条 · 跳过重复 {} 条 · 无效 {} 条",
@@ -237,24 +236,56 @@ fn import_preview_view(plan: RuleImportPreview) -> impl IntoElement {
         plan.duplicates(),
         plan.invalid()
     );
-    let mut rows: Vec<AnyElement> = Vec::new();
-    let first = element_ref();
-    effect(move || super::reveal_feedback(first));
-    for (index, item) in plan.items.iter().take(PREVIEW_ROW_LIMIT).enumerate() {
-        rows.push(
-            import_item_row(item)
-                .when(index == 0, |row| row.element_ref(&first))
-                .into_element(),
-        );
-    }
-    if total > PREVIEW_ROW_LIMIT {
-        rows.push(
-            text(format!("另有 {} 项未展开", total - PREVIEW_ROW_LIMIT))
+    let page_count = total.div_ceil(PREVIEW_PAGE_SIZE).max(1);
+    let page = computed(move || page_signal.get().min(page_count - 1));
+    let page_start = computed(move || page.get() * PREVIEW_PAGE_SIZE);
+    let page_end = computed(move || (page_start.get() + PREVIEW_PAGE_SIZE).min(total));
+    let pager = when(page_count > 1, move || {
+        view()
+            .test_id("rule-import-pager")
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                compact_button(
+                    "上一页",
+                    move || page.get() > 0,
+                    move || {
+                        let current = page.get_untracked();
+                        page_signal.set(current.saturating_sub(1));
+                    },
+                )
+                .test_id("rule-import-prev"),
+            )
+            .child(
+                text(move || {
+                    format!(
+                        "第 {} / {} 页 · 第 {}–{} 项，共 {} 项",
+                        page.get() + 1,
+                        page_count,
+                        page_start.get() + 1,
+                        page_end.get(),
+                        total
+                    )
+                })
+                .test_id("rule-import-page")
                 .text_xs()
-                .text_color(move || theme().muted_foreground)
-                .into_element(),
-        );
-    }
+                .tabular_nums()
+                .text_color(move || theme().muted_foreground),
+            )
+            .child(
+                compact_button(
+                    "下一页",
+                    move || page.get() + 1 < page_count,
+                    move || {
+                        let next = (page.get_untracked() + 1).min(page_count - 1);
+                        page_signal.set(next);
+                    },
+                )
+                .test_id("rule-import-next"),
+            )
+    });
     view()
         .test_id("rule-import-preview")
         .flex_col()
@@ -265,19 +296,30 @@ fn import_preview_view(plan: RuleImportPreview) -> impl IntoElement {
                 .test_id("rule-import-summary")
                 .text_color(move || theme().foreground),
         )
-        .child(
+        .child(pager)
+        .child(dynamic(move || {
+            let first = element_ref();
+            effect(move || super::reveal_feedback(first));
+            let rows = plan.items[page_start.get()..page_end.get()]
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    import_item_row(item).when(index == 0, |row| row.element_ref(&first))
+                });
             scroll()
+                .test_id("rule-import-scroll")
                 .max_h(px(200.0))
-                .child(view().flex_col().gap_1().children(rows)),
-        )
+                .child(view().flex_col().gap_1().children(rows))
+        }))
 }
 
 fn import_item_row(item: &RuleImportItem) -> View {
-    let (badge, color) = match &item.status {
-        RuleImportStatus::Add => ("新增", success_color()),
-        RuleImportStatus::Update => ("更新", warning_color()),
-        RuleImportStatus::Duplicate => ("重复", theme().muted_foreground),
-        RuleImportStatus::Invalid(_) => ("无效", destructive_color()),
+    let badge = item.status.label();
+    let color = match item.status {
+        RuleImportStatus::Add => success_color(),
+        RuleImportStatus::Update => warning_color(),
+        RuleImportStatus::Duplicate => theme().muted_foreground,
+        RuleImportStatus::Invalid(_) => destructive_color(),
     };
     let kind = item.kind.map(|kind| kind.label()).unwrap_or("未知");
     let action = item.action.map(|action| action.label()).unwrap_or("未知");
@@ -286,10 +328,10 @@ fn import_item_row(item: &RuleImportItem) -> View {
         _ if item.enabled => item.detail.clone(),
         _ => format!("{} · 导入后停用", item.detail),
     };
-    let conditions_detail = (!item.conditions.is_empty())
+    let conditions = (!item.conditions.is_empty())
         .then(|| super::advanced::conditions_summary(&item.conditions));
-    let has_conditions = conditions_detail.is_some();
     view()
+        .test_id("rule-import-row")
         .flex_row()
         .items_center()
         .flex_wrap()
@@ -311,8 +353,8 @@ fn import_item_row(item: &RuleImportItem) -> View {
                 .text_xs()
                 .text_color(move || theme().muted_foreground),
         )
-        .child(when(has_conditions, move || {
-            text(conditions_detail.clone().unwrap_or_default())
+        .child(when(conditions.is_some(), move || {
+            text(conditions.clone().unwrap_or_default())
                 .text_xs()
                 .text_color(move || theme().muted_foreground)
         }))
@@ -442,7 +484,9 @@ mod tests {
                 .can_apply()
         );
         assert_eq!(state.rules.get(), RoutingPrefs::default());
+        state.import_page.set(2);
         state.edit_import("粘贴内容".into());
+        assert_eq!(state.import_page.get(), 0);
         let first = state.picker.begin();
         let cancelled = state.picker.begin();
         state.finish_import(cancelled, Ok(None), &toasts);

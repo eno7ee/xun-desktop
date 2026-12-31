@@ -1120,6 +1120,73 @@ fn local_ports() -> Memo<LocalPorts> {
     })
 }
 
+pub(super) fn local_port_menu(nav: Option<Nav>) -> impl IntoElement {
+    let ports = local_ports();
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    nsh_ui::popover()
+        .placement(Placement::Top)
+        .align(Align::End)
+        .trigger(compact_button("本地端口", || true, || {}).test_id("local-port-options"))
+        .child(
+            view()
+                .flex_col()
+                .gap_2()
+                .child(dynamic(move || {
+                    let ports = ports.get();
+                    view().flex_col().gap_2().children(
+                        [("SOCKS5", ports.socks), ("HTTP", ports.http)].map(
+                            |(protocol, (port, status))| {
+                                let address = format!("127.0.0.1:{port}");
+                                let label =
+                                    format!("复制 {protocol} 地址 {address}，{}", status.label());
+                                let (copy, copied) =
+                                    address_copy(address.clone(), "本地地址", &toasts);
+                                crate::ui::small_action(copy)
+                                    .accessibility_label(label)
+                                    .flex_col()
+                                    .items_start()
+                                    .child(
+                                        text(format!("{protocol} · {} · 点击复制", status.label()))
+                                            .ui_hint()
+                                            .text_color(|| theme().muted_foreground),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(
+                                                text(address)
+                                                    .font_family(mono_family)
+                                                    .ui_label()
+                                                    .text_color(|| theme().popover_foreground),
+                                            )
+                                            .child(crate::ui::icons::copy_indicator(copied)),
+                                    )
+                            },
+                        ),
+                    )
+                }))
+                .child(
+                    compact_button(
+                        "修改端口",
+                        move || nav.is_some(),
+                        move || {
+                            if let Some(nav) = nav.filter(|nav| !nav.sharing()) {
+                                match ports.get_untracked().issue {
+                                    Some(issue @ (PortIssue::Http(_) | PortIssue::Socks(_))) => {
+                                        nav.repair_port(issue)
+                                    }
+                                    _ => nav.open_settings_at(crate::nav::SettingsSection::Network),
+                                }
+                            }
+                        },
+                    )
+                    .test_id("open-local-ports"),
+                ),
+        )
+}
+
 fn port_edit(ports: Memo<LocalPorts>, nav: Nav) -> AnyElement {
     dynamic(move || {
         let issue = ports.get().issue?;

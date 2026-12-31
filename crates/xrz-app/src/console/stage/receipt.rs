@@ -1,4 +1,3 @@
-use super::is_advanced;
 use crate::data::DataStore;
 use crate::probes::{
     ProbeService, ProbeState, ProbeStats, ReadingAge, RelativeTimeTick, dns_failed, dns_text,
@@ -25,6 +24,15 @@ pub(super) fn fact_latency() -> impl IntoElement {
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
     let probes = use_context::<ProbeService>().expect("ProbeService context 由 App 提供");
     let tick = use_context::<RelativeTimeTick>().expect("RelativeTimeTick context 由 App 提供");
+    let source = data.clone();
+    let selection = computed(move || {
+        let prefs = source.display_preferences();
+        (
+            source.current_node(),
+            prefs.console_view == xrz_model::ConsoleView::Advanced,
+            prefs.probe.mode,
+        )
+    });
 
     dynamic(move || {
         let (act_data, act_session, act_toasts, act_probes, act_flow) = (
@@ -35,12 +43,11 @@ pub(super) fn fact_latency() -> impl IntoElement {
             flow.clone(),
         );
         let (mm_data, mm_toasts) = (data.clone(), toasts.clone());
-        let node = data.current_node();
+        let (node, advanced, selected_mode) = selection.get();
         let pending = flow
             .pending()
             .filter(|p| p.intent == crate::switch::SwitchIntent::Node);
         let switching = pending.is_some();
-        let advanced = is_advanced(&data);
 
         let probe = node.as_ref().and_then(|n| probes.state_of(&n.id));
         let progress = node.as_ref().and_then(|n| probes.round_progress(&n.id));
@@ -168,7 +175,7 @@ pub(super) fn fact_latency() -> impl IntoElement {
             .flex_shrink_0()
             .when(advanced, |v| {
                 v.child(dynamic(move || {
-                    mode_menu(mm_data.clone(), mm_toasts.clone()).into_element()
+                    mode_menu(mm_data.clone(), mm_toasts.clone(), selected_mode).into_element()
                 }))
             })
             .child(
@@ -279,7 +286,7 @@ pub(super) fn fact_latency() -> impl IntoElement {
                 );
             }
             receipt = receipt.child(header).child(below);
-            if probe.mode != data.settings().probe.mode {
+            if probe.mode != selected_mode {
                 receipt = receipt.child(
                     text("档位已更改，需重新检测")
                         .test_id("probe-mode-changed")
@@ -590,9 +597,7 @@ fn stats_readings(
     block
 }
 
-fn mode_menu(data: DataStore, toasts: Toasts) -> impl IntoElement {
-    let trigger_data = data.clone();
-    let label_data = data.clone();
+fn mode_menu(data: DataStore, toasts: Toasts, selected: ProbeMode) -> impl IntoElement {
     let mut m = menu_popup(menu().offset(px(4.0)).align(Align::End), Some(220.0)).trigger(
         view()
             .test_id("console-probe-mode")
@@ -605,14 +610,9 @@ fn mode_menu(data: DataStore, toasts: Toasts) -> impl IntoElement {
             .focus_visible(keyboard_focus)
             .hover(|s| s.bg(move || theme().accent))
             .role(AccessibilityRole::Button)
-            .label(move || {
-                SharedString::from(format!(
-                    "探测档位，当前 {}",
-                    label_data.settings().probe.mode.label()
-                ))
-            })
+            .label(format!("探测档位，当前 {}", selected.label()))
             .child(
-                text(move || trigger_data.settings().probe.mode.label())
+                text(selected.label())
                     .ui_hint()
                     .text_color(move || theme().muted_foreground),
             )
@@ -622,12 +622,10 @@ fn mode_menu(data: DataStore, toasts: Toasts) -> impl IntoElement {
         let data = data.clone();
         let toasts = toasts.clone();
         m = m.child(two_line_item(
-            Some(data.settings().probe.mode == mode),
+            Some(selected == mode),
             move || Some(mode.detail().into()),
             move || {
-                if let Err(error) = data.set_probe_mode(mode) {
-                    toasts.failure("保存探测档位失败", error);
-                }
+                data.request_preference(crate::data::Preference::Probe(mode), &toasts);
             },
             mode.label(),
             move || mode.detail().to_owned(),

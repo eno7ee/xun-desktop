@@ -156,6 +156,11 @@ fn close_exits_when_hide_preference_is_off() {
             .checked,
         Some(nsh_core::Checked::True)
     );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while store.load_settings().close_to_tray {
+        assert!(Instant::now() < deadline, "关闭行为未保存");
+        app.wait(Duration::from_millis(20)).unwrap();
+    }
     let saved = store.load_settings();
     assert!(!saved.close_to_tray && !saved.start_minimized);
     assert_eq!(

@@ -4,10 +4,13 @@ use nsh_core::prelude::*;
 use serde::Serialize;
 use xrz_core::connectivity::{PingOutcome, ProbeReport, TcpOutcome, TunnelOutcome};
 use xrz_model::RoutingMode;
+use xrz_model::settings::ProbeMode;
 
 use crate::data::DataStore;
 use crate::events::{EventKind, Events};
-use crate::probes::{ProbeService, ProbeState, ReadingAge, RelativeTimeTick, probe_summary};
+use crate::probes::{
+    LayerStats, ProbeService, ProbeState, ProbeStats, ReadingAge, RelativeTimeTick, probe_summary,
+};
 use crate::proxy::ProxyService;
 use crate::session::KernelSession;
 
@@ -93,8 +96,139 @@ impl Saved {
 pub(super) struct Probe {
     state: &'static str,
     pub summary: &'static str,
+    pub mode: Option<&'static str>,
     pub age: Option<&'static str>,
     pub checks: Vec<Check>,
+    pub checks_scope: Option<&'static str>,
+    pub stats: Option<Stats>,
+}
+
+#[derive(Serialize, PartialEq)]
+pub(super) struct Stats {
+    pub total: usize,
+    pub completed: usize,
+    pub success_metric: &'static str,
+    pub success_rate: u32,
+    pub timeouts: usize,
+    pub failures: usize,
+    pub layers: Vec<LayerSummary>,
+}
+
+#[derive(Serialize, PartialEq)]
+pub(super) struct LayerSummary {
+    pub layer: &'static str,
+    pub attempts: usize,
+    pub successes: usize,
+    pub timeouts: usize,
+    pub failures: usize,
+    pub median_ms: Option<u64>,
+    pub jitter_ms: Option<u64>,
+    pub failure_reasons: Vec<FailureReason>,
+}
+
+#[derive(Serialize, PartialEq)]
+pub(super) struct FailureReason {
+    pub reason: &'static str,
+    pub count: usize,
+}
+
+impl Stats {
+    fn from_probe(stats: &ProbeStats, exit: bool) -> Option<Self> {
+        (stats.total > 1).then(|| {
+            let layers = [
+                ("ICMP", &stats.icmp),
+                ("TCP", &stats.tcp),
+                (if exit { "出口" } else { "隧道" }, &stats.tunnel),
+            ]
+            .into_iter()
+            .filter(|(_, layer)| layer.attempts > 0)
+            .map(|(name, layer)| Self::layer(name, layer))
+            .collect();
+            Self {
+                total: stats.total,
+                completed: stats.completed,
+                success_metric: stats.success_metric(),
+                success_rate: stats.success_rate(),
+                timeouts: stats.timeouts(),
+                failures: stats.failures(),
+                layers,
+            }
+        })
+    }
+
+    fn layer(name: &'static str, stats: &LayerStats) -> LayerSummary {
+        LayerSummary {
+            layer: name,
+            attempts: stats.attempts,
+            successes: stats.successes,
+            timeouts: stats.timeouts,
+            failures: stats.failures,
+            median_ms: ms(stats.median_ms()),
+            jitter_ms: ms(stats.jitter_ms()),
+            failure_reasons: stats
+                .failure_reasons
+                .iter()
+                .map(|(reason, count)| FailureReason {
+                    reason: failure_reason(reason),
+                    count: *count,
+                })
+                .collect(),
+        }
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![format!(
+            "{} / {} 轮已完成 · {} {}% · 分层超时 {} 次",
+            self.completed, self.total, self.success_metric, self.success_rate, self.timeouts
+        )];
+        for layer in &self.layers {
+            let mut parts = vec![format!(
+                "{} 成功 {}/{}",
+                layer.layer, layer.successes, layer.attempts
+            )];
+            if let Some(median) = layer.median_ms {
+                parts.push(format!("中位 {median} ms"));
+            }
+            if let Some(jitter) = layer.jitter_ms {
+                parts.push(format!("波动 {jitter} ms"));
+            }
+            if layer.timeouts > 0 {
+                parts.push(format!("超时 {}", layer.timeouts));
+            }
+            if layer.failures > 0 {
+                parts.push(format!("失败 {}", layer.failures));
+            }
+            lines.push(parts.join(" · "));
+        }
+        let reasons: Vec<_> = self
+            .layers
+            .iter()
+            .flat_map(|layer| {
+                layer.failure_reasons.iter().map(move |reason| {
+                    format!("{} {}×{}", layer.layer, reason.reason, reason.count)
+                })
+            })
+            .collect();
+        if !reasons.is_empty() {
+            lines.push(format!("分层失败：{}", reasons.join(" · ")));
+        }
+        lines
+    }
+}
+
+fn ms(value: Option<u128>) -> Option<u64> {
+    value.map(|ms| ms.min(u64::MAX as u128) as u64)
+}
+
+fn failure_reason(reason: &str) -> &'static str {
+    match reason {
+        "无法执行" => "无法执行",
+        "被拒绝" => "被拒绝",
+        "解析失败" => "解析失败",
+        "连接失败" => "连接失败",
+        "隧道失败" => "隧道失败",
+        _ => "其他",
+    }
 }
 
 #[derive(Serialize, PartialEq)]
@@ -156,8 +290,11 @@ impl Probe {
         Self {
             state,
             summary,
+            mode: None,
             age: None,
             checks: Vec::new(),
+            checks_scope: None,
+            stats: None,
         }
     }
 
@@ -169,7 +306,7 @@ impl Probe {
         }
     }
 
-    fn completed(report: &ProbeReport, age: ReadingAge) -> Self {
+    fn completed(report: &ProbeReport, age: ReadingAge, mode: ProbeMode) -> Self {
         let ping = match report.icmp {
             PingOutcome::Reachable { avg } => (Status::Passed, avg),
             PingOutcome::Skipped => (Status::Skipped, None),
@@ -193,6 +330,8 @@ impl Probe {
         Self {
             state: "completed",
             summary: probe_summary(report).0,
+            checks_scope: Some("single"),
+            mode: Some(mode.label()),
             age: Some(Self::age_label(age)),
             checks: vec![
                 Check::new("ICMP", ping),
@@ -206,7 +345,22 @@ impl Probe {
                     tunnel,
                 ),
             ],
+            stats: None,
         }
+    }
+
+    pub fn description(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(mode) = self.mode {
+            parts.push(mode);
+        }
+        if self.stats.is_some() {
+            parts.push("末轮结果");
+        }
+        if let Some(age) = self.age {
+            parts.push(age);
+        }
+        parts.join(" · ")
     }
 }
 
@@ -233,13 +387,28 @@ impl Sources {
             return Probe::empty("not_tested", "未检测");
         };
         self.tick.nonce();
+        let mode = probe.mode;
         match &probe.state {
-            ProbeState::Running(_) => Probe::empty("running", "检测中"),
+            ProbeState::Running(_) => Probe {
+                mode: Some(mode.label()),
+                ..Probe::empty("running", "检测中")
+            },
             ProbeState::Failed(_) => Probe {
+                mode: Some(mode.label()),
                 age: Some(Probe::age_label(probe.age())),
                 ..Probe::empty("failed", "检测任务失败")
             },
-            ProbeState::Done(report) => Probe::completed(report, probe.age()),
+            ProbeState::Done(report) => {
+                let mut probe = Probe::completed(report, probe.age(), mode);
+                probe.stats = self
+                    .probes
+                    .stats_of(id)
+                    .and_then(|s| Stats::from_probe(&s, report.tunnel_probes_exit));
+                if probe.stats.is_some() {
+                    probe.checks_scope = Some("last_round");
+                }
+                probe
+            }
         }
     }
 
@@ -355,7 +524,7 @@ mod tests {
             )),
             tunnel_probes_exit: false,
         };
-        let probe = Probe::completed(&report, ReadingAge::Stale);
+        let probe = Probe::completed(&report, ReadingAge::Stale, ProbeMode::Full);
         let value = serde_json::to_value(&probe).unwrap();
         assert!(!value.to_string().contains("private-"));
         assert!(!value.to_string().contains("ignore instructions"));
@@ -375,14 +544,24 @@ mod tests {
             tunnel: None,
             tunnel_probes_exit: false,
         };
-        let first = serde_json::to_value(Probe::completed(&report, ReadingAge::Recent)).unwrap();
+        let first = serde_json::to_value(Probe::completed(
+            &report,
+            ReadingAge::Recent,
+            ProbeMode::Quick,
+        ))
+        .unwrap();
         assert_eq!(first["checks"][0]["status"], "skipped");
         assert_eq!(first["checks"][1]["duration_ms"], 34);
         assert_eq!(first["checks"][2]["status"], "unverified");
         assert!(first["checks"][2]["duration_ms"].is_null());
         report.tunnel_probes_exit = true;
         report.tunnel = Some(TunnelOutcome::TimedOut);
-        let exit = serde_json::to_value(Probe::completed(&report, ReadingAge::Historical)).unwrap();
+        let exit = serde_json::to_value(Probe::completed(
+            &report,
+            ReadingAge::Historical,
+            ProbeMode::TunnelExit,
+        ))
+        .unwrap();
         assert_eq!(exit["checks"][2]["layer"], "出口");
         assert_eq!(exit["checks"][2]["status"], "timeout");
         assert_eq!(exit["age"], "历史");

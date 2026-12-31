@@ -527,7 +527,7 @@ impl ProbeService {
             StartOutcome::Unsupported
         }
         #[cfg(not(target_arch = "wasm32"))]
-        match self.spawn_job(node, session, data.settings().probe.mode, rounds) {
+        match self.spawn_job(node, session, data.display_preferences().probe.mode, rounds) {
             SpawnOutcome::Started | SpawnOutcome::FailedToSpawn => {
                 self.update_batch(|batch| batch.dequeue(&node.id));
                 StartOutcome::Started
@@ -567,7 +567,7 @@ impl ProbeService {
                 return StartOutcome::NothingToProbe;
             }
             self.batch.set(Some(BatchRun {
-                mode: data.settings().probe.mode,
+                mode: data.display_preferences().probe.mode,
                 queued,
                 active: HashSet::new(),
                 done: HashSet::new(),

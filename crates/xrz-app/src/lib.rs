@@ -236,7 +236,16 @@ pub fn App() -> impl IntoElement {
     provide_context(exit_flow.clone());
     let drafts = use_context::<settings_window::SettingsDrafts>().expect("SettingsDrafts");
     let draft_data = services.data.clone();
-    exit_flow.watch_drafts(std::rc::Rc::new(move || drafts.unsaved(&draft_data)));
+    let editor = crate::import_dialog::EditSession::new();
+    provide_context(editor);
+    exit_flow.watch_drafts(std::rc::Rc::new(move || {
+        let mut scopes = editor.unsaved();
+        let settings = drafts.unsaved(&draft_data);
+        if !settings.is_empty() {
+            scopes.push(&settings);
+        }
+        scopes.join("、")
+    }));
     #[cfg(not(target_arch = "wasm32"))]
     crate::geo_manager::observe_geo_route(&services.session, &services.geo);
     #[cfg(not(target_arch = "wasm32"))]
@@ -308,11 +317,7 @@ pub fn App() -> impl IntoElement {
             dispatch_tray(action, &dispatch)
         });
         let tray = tray_deps.clone();
-        effect(move || {
-            nav.sharing();
-            tray.session.phase();
-            untracked(|| tray_pump(&tray));
-        });
+        effect(move || tray_pump(&tray));
     }
     observe_start_minimized(
         &services.data,
@@ -320,12 +325,8 @@ pub fn App() -> impl IntoElement {
     );
     let pump = services.clone();
     let pump_exit = exit_flow.clone();
-    #[cfg(not(target_arch = "wasm32"))]
-    let pump_tray = std::rc::Rc::clone(&tray_deps);
     set_interval(PUMP_INTERVAL, move || {
         pump.pump(Some(&pump_exit));
-        #[cfg(not(target_arch = "wasm32"))]
-        tray_pump(&pump_tray);
     });
     #[cfg(not(target_arch = "wasm32"))]
     if is_desktop() {
@@ -557,19 +558,15 @@ fn fallback_message(fallback: &xrz_model::CorruptFallback) -> (String, String) {
             "原文件已备份为 {}。",
             path.file_name().unwrap_or_default().to_string_lossy()
         ),
-        Err(error) if fallback.file == ConfigFile::NodePrefs => {
+        Err(error) => {
             let reason = match fallback.cause {
                 LoadFailure::Unreadable(_) => "未备份原文件。".to_owned(),
                 LoadFailure::InvalidContent => {
                     format!("原文件备份失败：{}。", io_copy::reason(error))
                 }
             };
-            format!("{reason}已暂停保存收藏与置顶。请手动保留原件，修复文件或访问权限后重启。")
+            format!("{reason}已暂停保存{what}。请手动保留原件，修复文件或访问权限后重启。")
         }
-        Err(error) => format!(
-            "原文件备份失败：{}。请先手动保留原文件再保存。",
-            io_copy::reason(error)
-        ),
     };
     (
         format!("{what}{problem}，已回退默认值"),
@@ -601,8 +598,9 @@ fn failed_backup_is_not_reported_as_corruption_or_success() {
         backup: Err(std::io::Error::from_raw_os_error(9999)),
     });
     assert!(title.contains("读取失败"));
-    assert!(detail.contains("备份失败"));
-    assert!(detail.contains("系统错误码 9999"));
+    assert!(detail.contains("未备份原文件"));
+    assert!(detail.contains("暂停保存节点"));
+    assert!(detail.contains("重启"));
     assert!(!detail.contains("已备份"));
 }
 
@@ -1617,6 +1615,16 @@ mod session_events_tests {
         events: Events,
     }
 
+    fn switch_data_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "xrz-switch-{}-{}",
+            std::process::id(),
+            xrz_model::Node::new_id()
+        ));
+        std::fs::create_dir(&dir).expect("独占切换测试目录");
+        dir
+    }
+
     fn bare() -> Bare {
         static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
         let dir = DIR.get_or_init(|| {
@@ -1704,7 +1712,7 @@ mod session_events_tests {
     #[test]
     fn unconfirmed_switch_keeps_the_launch_protected_after_rollback() {
         let bare = bare();
-        let dir = std::env::temp_dir().join(xrz_model::Node::new_id());
+        let dir = switch_data_dir();
         let session = &bare.session;
         let flow = &bare.flow;
         let (data, original, target) = Owner::detached().run(|| {
@@ -1748,7 +1756,7 @@ mod session_events_tests {
         for success in [false, true] {
             let bare = bare();
             let (session, flow) = (&bare.session, &bare.flow);
-            let dir = std::env::temp_dir().join(xrz_model::Node::new_id());
+            let dir = switch_data_dir();
             let data = Owner::detached().run(|| {
                 let data = DataStore::open_in(&dir);
                 observe_switch_settlement(
@@ -1833,7 +1841,7 @@ mod session_events_tests {
             let bare = bare();
             let session = &bare.session;
             let flow = &bare.flow;
-            let dir = std::env::temp_dir().join(xrz_model::Node::new_id());
+            let dir = switch_data_dir();
             let data = Owner::detached().run(|| {
                 let data = DataStore::open_in(&dir);
                 let toasts = Toasts::new();
@@ -1892,7 +1900,7 @@ mod session_events_tests {
     #[test]
     fn unconfirmed_restart_restores_saved_ports_without_waiting_for_exit() {
         let bare = bare();
-        let dir = std::env::temp_dir().join(xrz_model::Node::new_id());
+        let dir = switch_data_dir();
         let data = Owner::detached().run(|| {
             let data = DataStore::open_in(&dir);
             observe_switch_settlement(
@@ -1922,6 +1930,9 @@ mod session_events_tests {
             )));
         assert!(bare.flow.pending().is_none());
         assert_eq!(data.kernel_config(), previous);
+        let saved: xrz_model::Settings =
+            serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(saved.socks_port, previous.socks_port);
         assert!(bare.flow.configuration_busy(&bare.session));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1929,8 +1940,7 @@ mod session_events_tests {
     #[test]
     fn switch_verification_requires_the_same_launch_and_connection() {
         let bare = bare();
-        let dir = std::env::temp_dir().join(xrz_model::Node::new_id());
-        std::fs::create_dir(&dir).unwrap();
+        let dir = switch_data_dir();
         Owner::detached().run(|| {
             let data = DataStore::open_in(&dir);
             let url = xrz_share::parse(

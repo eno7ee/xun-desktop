@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
-use xrz_model::store::PreparedWrite;
+use xrz_model::store::{ConfigFile, PreparedWrite};
 use xrz_model::{
     AssembledConfig, ConsoleView, CorruptFallback, KernelConfigValues, KernelToken, Node, Settings,
     Store, SysProxyPrefs, assemble_with_nodes, geo::GeoSource, routing::RoutingMode,
@@ -19,9 +19,93 @@ mod bundled_geo;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use bundled_geo::{STARTER, is_starter, stage_bundled_site};
 #[cfg(not(target_arch = "wasm32"))]
-mod console_view;
+mod preferences;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const CONSOLE_VIEW_SAVE_FAILED_TITLE: &str = "保存视图偏好失败";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Preference {
+    View(ConsoleView),
+    AutoConnect(bool),
+    BackgroundAlerts(bool),
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    StartMinimized(bool),
+    CloseToTray(bool),
+    Appearance(xrz_model::settings::AppearanceMode),
+    Accent(String),
+    Probe(ProbeMode),
+    Fonts(xrz_model::settings::FontPrefs),
+    #[cfg(not(target_arch = "wasm32"))]
+    UpdateChannel(xrz_model::settings::UpdateChannel),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DisplayPreferences {
+    pub console_view: ConsoleView,
+    pub auto_connect: bool,
+    pub background_alerts: bool,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub appearance: xrz_model::settings::AppearanceMode,
+    pub accent: String,
+    pub probe: xrz_model::settings::ProbePrefs,
+    pub fonts: xrz_model::settings::FontPrefs,
+    pub update_channel: xrz_model::settings::UpdateChannel,
+}
+
+impl DisplayPreferences {
+    fn from_settings(s: &Settings) -> Self {
+        Self {
+            console_view: s.console_view,
+            auto_connect: s.auto_connect,
+            background_alerts: s.background_alerts,
+            start_minimized: s.start_minimized,
+            close_to_tray: s.close_to_tray,
+            appearance: s.appearance,
+            accent: s.accent.clone(),
+            probe: s.probe,
+            fonts: s.fonts.clone(),
+            update_channel: s.update_channel,
+        }
+    }
+
+    fn update(s: &mut Settings, changes: &[Preference]) {
+        let mut prefs = Self::from_settings(s);
+        for change in changes {
+            change.apply(&mut prefs);
+        }
+        s.console_view = prefs.console_view;
+        s.auto_connect = prefs.auto_connect;
+        s.background_alerts = prefs.background_alerts;
+        s.start_minimized = prefs.start_minimized;
+        s.close_to_tray = prefs.close_to_tray;
+        s.appearance = prefs.appearance;
+        s.accent = prefs.accent;
+        s.probe = prefs.probe;
+        s.fonts = prefs.fonts;
+        s.update_channel = prefs.update_channel;
+    }
+}
+
+impl Preference {
+    fn apply(&self, s: &mut DisplayPreferences) {
+        match self {
+            Self::View(view) => s.console_view = *view,
+            Self::AutoConnect(value) => s.auto_connect = *value,
+            Self::BackgroundAlerts(value) => s.background_alerts = *value,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Self::StartMinimized(value) => s.start_minimized = *value,
+            Self::CloseToTray(value) => s.close_to_tray = *value,
+            Self::Appearance(value) => s.appearance = *value,
+            Self::Accent(value) => s.accent.clone_from(value),
+            Self::Probe(mode) => s.probe.mode = *mode,
+            Self::Fonts(value) => s.fonts.clone_from(value),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::UpdateChannel(value) => s.update_channel = *value,
+        }
+    }
+}
 
 pub const DELETE_CURRENT_NODE_WHILE_RUNNING: &str =
     "当前节点正在使用中：先停止内核或切换到其他节点，再删除";
@@ -58,7 +142,7 @@ pub struct DataStore {
     node_prefs: Signal<Rc<NodePrefs>>,
     pending_node_saves: Rc<Cell<usize>>,
     #[cfg(not(target_arch = "wasm32"))]
-    console_view_save: console_view::ConsoleViewSave,
+    preferences: preferences::PreferenceSave,
     corrupt: Rc<[CorruptFallback]>,
     #[cfg(not(target_arch = "wasm32"))]
     bundled_geo_failure: Option<String>,
@@ -112,8 +196,8 @@ impl DataStore {
         let settings = signal(settings);
         let unsaved_choice = signal(None);
         #[cfg(not(target_arch = "wasm32"))]
-        let console_view_save = console_view::ConsoleViewSave::new(
-            store.settings_path(),
+        let preferences = preferences::PreferenceSave::new(
+            store.clone(),
             settings,
             unsaved_choice,
             Owner::current(),
@@ -127,7 +211,7 @@ impl DataStore {
             dir: dir.to_path_buf(),
             pending_node_saves: Rc::new(Cell::new(0)),
             #[cfg(not(target_arch = "wasm32"))]
-            console_view_save,
+            preferences,
             corrupt: corrupt.into(),
             #[cfg(not(target_arch = "wasm32"))]
             bundled_geo_failure: None,
@@ -157,34 +241,34 @@ impl DataStore {
         self.nodes.with(|_| ());
     }
 
-    pub(crate) fn console_view(&self) -> ConsoleView {
+    pub(crate) fn display_preferences(&self) -> DisplayPreferences {
+        let preferences = self.settings.with(DisplayPreferences::from_settings);
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.console_view_save.view()
-        }
+        let preferences = self.preferences.overlay(preferences);
+        preferences
+    }
+
+    pub(crate) fn console_view(&self) -> ConsoleView {
+        self.display_preferences().console_view
+    }
+
+    pub(crate) fn request_preference(&self, change: Preference, toasts: &crate::ui::Toasts) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.preferences.request(change, toasts);
         #[cfg(target_arch = "wasm32")]
-        {
-            self.settings.get().console_view
+        if let Err(message) = self.mutate_settings(|s| DisplayPreferences::update(s, &[change])) {
+            toasts.failure("设置保存失败", message);
         }
     }
 
     pub(crate) fn request_console_view(&self, view: ConsoleView, toasts: &crate::ui::Toasts) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.console_view_save.request(view, toasts);
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if let Err(message) = self.set_console_view(view) {
-                toasts.failure(CONSOLE_VIEW_SAVE_FAILED_TITLE, message);
-            }
-        }
+        self.request_preference(Preference::View(view), toasts);
     }
 
-    pub(crate) fn console_view_save_pending(&self) -> bool {
+    pub(crate) fn preference_save_pending(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.console_view_save.pending()
+            self.preferences.pending()
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -236,11 +320,7 @@ impl DataStore {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.corrupt.iter().any(|event| {
-                event.file == xrz_model::store::ConfigFile::NodePrefs && event.backup.is_err()
-            }) {
-                return Err("保存节点偏好失败：为保护原文件，已暂停保存收藏与置顶。请修复 node-prefs.json 后重启。".to_owned());
-            }
+            let path = self.store.writable_path(ConfigFile::NodePrefs).map_err(|_| "保存节点偏好失败：为保护原文件，已暂停保存收藏与置顶。请修复 node-prefs.json 后重启。".to_owned())?;
             let mut favorites: Vec<&String> = prefs.favorites.iter().collect();
             favorites.sort();
             let mut pinned: Vec<&String> = prefs.pinned.iter().collect();
@@ -251,7 +331,7 @@ impl DataStore {
             });
             let text = serde_json::to_string_pretty(&value)
                 .map_err(|_| "保存节点偏好失败：序列化失败".to_owned())?;
-            xrz_model::write_private(&self.store.node_prefs_path(), text.as_bytes())
+            xrz_model::write_private(&path, text.as_bytes())
                 .map_err(|e| format!("保存节点偏好失败：{}", crate::io_copy::reason(&e)))
         }
     }
@@ -358,7 +438,10 @@ impl DataStore {
             return Ok(None);
         }
         let _pending = PendingNodeSave::begin(&self.pending_node_saves);
-        let nodes_path = self.store.nodes_path();
+        let nodes_path = self
+            .store
+            .writable_path(ConfigFile::Nodes)
+            .map_err(|e| e.to_string())?;
         let (next, nodes_write) = blocking(move || prepare_nodes_write(&nodes_path, next))
             .await
             .unwrap_or_else(|_| Err("保存节点失败：后台任务未完成".to_owned()))?;
@@ -368,7 +451,13 @@ impl DataStore {
         let Some(first) = first else {
             return self.commit_node_save(next, nodes_write, None);
         };
-        let settings_path = self.store.settings_path();
+        let settings_path = match self.store.writable_path(ConfigFile::Settings) {
+            Ok(path) => path,
+            Err(error) => {
+                self.commit_node_save(next, nodes_write, None)?;
+                return Ok(Some(error.to_string()));
+            }
+        };
         for _ in 0..SETTINGS_PREPARE_RETRIES {
             let observed = self.settings();
             let path = settings_path.clone();
@@ -534,6 +623,8 @@ impl DataStore {
     }
 
     fn mutate_settings(&self, mutate: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.writable_settings_path()?;
         let mut settings = self.settings.get();
         mutate(&mut settings);
         self.store
@@ -654,6 +745,13 @@ impl DataStore {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn writable_settings_path(&self) -> Result<PathBuf, String> {
+        self.store
+            .writable_path(ConfigFile::Settings)
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn confirm_switch(
         &self,
         id: String,
@@ -664,7 +762,9 @@ impl DataStore {
         let unchanged = latest == original;
         latest.current_node = Some(id.clone());
         let result = if unchanged {
-            staged.commit()
+            self.store
+                .writable_path(ConfigFile::Settings)
+                .and_then(|_| staged.commit())
         } else {
             self.store.save_settings(&latest)
         };
@@ -752,10 +852,6 @@ impl DataStore {
         self.mutate_settings(|settings| settings.sysproxy = prefs.clone())
     }
 
-    pub(crate) fn set_background_alerts(&self, enabled: bool) -> Result<(), String> {
-        self.mutate_settings(|settings| settings.background_alerts = enabled)
-    }
-
     pub fn set_start_minimized(&self, enabled: bool) -> Result<(), String> {
         self.mutate_settings(|settings| settings.start_minimized = enabled)
     }
@@ -765,11 +861,8 @@ impl DataStore {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn set_update_channel(
-        &self,
-        channel: xrz_model::settings::UpdateChannel,
-    ) -> Result<(), String> {
-        self.mutate_settings(|settings| settings.update_channel = channel)
+    pub(crate) fn saved_update_channel(&self) -> xrz_model::settings::UpdateChannel {
+        self.settings.with(|settings| settings.update_channel)
     }
 
     pub fn set_probe_mode(&self, mode: ProbeMode) -> Result<(), String> {
@@ -781,23 +874,12 @@ impl DataStore {
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) fn set_console_view_prepare_hook(&self, hook: Option<console_view::PrepareHook>) {
-        self.console_view_save.set_prepare_hook(hook);
+    pub(crate) fn set_console_view_prepare_hook(&self, hook: Option<preferences::PrepareHook>) {
+        self.preferences.set_prepare_hook(hook);
     }
 
     pub fn set_routing_mode(&self, mode: RoutingMode) -> Result<(), String> {
         self.mutate_settings(|settings| settings.routing.mode = mode)
-    }
-
-    pub(crate) fn set_fonts(&self, fonts: xrz_model::settings::FontPrefs) -> Result<(), String> {
-        self.mutate_settings(|settings| settings.fonts = fonts)
-    }
-
-    pub(crate) fn set_appearance(
-        &self,
-        mode: xrz_model::settings::AppearanceMode,
-    ) -> Result<(), String> {
-        self.mutate_settings(|settings| settings.appearance = mode)
     }
 
     pub fn set_accent(&self, id: &str) -> Result<(), String> {
@@ -1484,6 +1566,55 @@ mod update_tests {
         }
 
         #[test]
+        fn recovery_blocks_all_settings_commits_but_can_still_add_a_node() {
+            with_save_store("protect-settings", |initial, dir| {
+                let path = initial.store.settings_path();
+                std::fs::create_dir(&path).unwrap();
+                let data = DataStore::open_in(dir);
+                std::fs::remove_dir(&path).unwrap();
+                let original = br#"{"auto_connect":true}"#;
+                std::fs::write(&path, original).unwrap();
+                assert!(data.set_auto_connect(false).is_err());
+                assert!(data.save_proxy_marker(true, None).is_err());
+                assert!(data.writable_settings_path().is_err());
+                let staged = PreparedWrite::new(&path, b"{}").unwrap();
+                assert!(
+                    data.confirm_switch("b".into(), data.settings(), staged)
+                        .is_err()
+                );
+                let warning =
+                    block_on(data.save_node_changes(vec![test_node("a", "A")], vec![], || true))
+                        .unwrap()
+                        .expect("首次选择无法保存");
+                assert!(warning.contains("修复"));
+                assert_eq!(data.nodes().len(), 1);
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+                let reopened = DataStore::open_in(dir);
+                assert!(reopened.settings().auto_connect);
+                reopened.set_auto_connect(false).unwrap();
+            });
+        }
+
+        #[test]
+        fn recovery_blocks_both_node_writers_without_blocking_other_files() {
+            with_save_store("protect-nodes", |initial, dir| {
+                let path = initial.store.nodes_path();
+                std::fs::create_dir(&path).unwrap();
+                let data = DataStore::open_in(dir);
+                std::fs::remove_dir(&path).unwrap();
+                std::fs::write(&path, b"[ ]").unwrap();
+                assert!(data.add_nodes(vec![test_node("a", "A")]).is_err());
+                assert!(
+                    block_on(data.save_node_changes(vec![test_node("b", "B")], vec![], || true))
+                        .is_err()
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), b"[ ]");
+                assert!(data.nodes().is_empty());
+                data.set_auto_connect(true).unwrap();
+            });
+        }
+
+        #[test]
         fn corrupt_node_prefs_survive_new_saves() {
             with_save_store("prefs-resave", |initial, dir| {
                 assert!(initial.corrupt_fallbacks().is_empty());
@@ -1779,6 +1910,8 @@ mod update_tests {
             let default = data.clone();
             let default_toasts = toasts.clone();
             let auto = data.clone();
+            let toggles = data.clone();
+            let notify = toasts.clone();
             view()
                 .flex_col()
                 .child(text(move || {
@@ -1786,7 +1919,7 @@ mod update_tests {
                         "view={:?} saved={:?} pending={} auto={}",
                         label.console_view(),
                         label.settings().console_view,
-                        label.console_view_save_pending(),
+                        label.preference_save_pending(),
                         label.settings().auto_connect,
                     )
                 }))
@@ -1802,6 +1935,15 @@ mod update_tests {
                     || true,
                     move || {
                         default.request_console_view(ConsoleView::Default, &default_toasts);
+                    },
+                ))
+                .child(default_button(
+                    "合并偏好",
+                    || true,
+                    move || {
+                        toggles.request_preference(Preference::Accent("honey".into()), &notify);
+                        toggles.request_preference(Preference::Probe(ProbeMode::Quick), &notify);
+                        toggles.request_preference(Preference::Accent("graphite".into()), &notify);
                     },
                 ))
                 .child(default_button(
@@ -1880,7 +2022,23 @@ mod update_tests {
                     }
                 }
             })));
-            view_body(data, toasts)
+            let flow = crate::exit::ExitFlow::new();
+            let session = crate::session::KernelSession::start();
+            let proxy = crate::proxy::ProxyService::with_backend(
+                &data,
+                Arc::new(xrz_sysproxy::platform_backend()),
+            );
+            view()
+                .flex_col()
+                .child(view_body(data.clone(), toasts))
+                .child(default_button(
+                    "尝试退出",
+                    || true,
+                    move || {
+                        flow.begin(&session, &proxy, &data);
+                        assert!(!session.is_exiting() && !flow.is_open());
+                    },
+                ))
         }
 
         fn start_gated(dir: &Path) -> Headless {
@@ -1925,6 +2083,82 @@ mod update_tests {
 
         fn prepare_count(dir: &Path) -> String {
             std::fs::read_to_string(dir.join("prepare-count")).expect("读取准备次数")
+        }
+
+        #[test]
+        fn pending_preferences_defer_exit_before_cleanup() {
+            let dir = temp_dir("preferences-exit");
+            let _guard = EnvGuard::set(&dir);
+            let mut app = start_gated(&dir);
+            app.answer_dialogs_myself();
+            app.press("text:合并偏好").unwrap();
+            wait_for_path(&mut app, &dir.join("prepare-entered"));
+            app.press("text:尝试退出").unwrap();
+            assert!(
+                app.pending_dialog()
+                    .unwrap()
+                    .title
+                    .as_deref()
+                    .unwrap()
+                    .contains("偏好正在保存")
+            );
+            app.answer_dialog(nsh_testing::DialogAnswer::Press("知道了".into()))
+                .unwrap();
+            assert!(!app.quit());
+            release(&dir);
+            app.wait_for_within("text:/pending=false/", Duration::from_secs(10))
+                .unwrap();
+            assert_eq!(
+                Store::new(&dir).load_settings().probe.mode,
+                ProbeMode::Quick
+            );
+            drop(app);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn preference_changes_coalesce_while_a_write_is_blocked() {
+            let dir = temp_dir("preferences-merge");
+            let _guard = EnvGuard::set(&dir);
+            let mut app = start_gated(&dir);
+            app.press("text:高级视图").unwrap();
+            wait_for_path(&mut app, &dir.join("prepare-entered"));
+            app.press("text:合并偏好").unwrap();
+            app.press("text:开启自动连接").unwrap();
+            assert!(app.shows("view=Advanced saved=Default pending=true auto=true"));
+            release(&dir);
+            app.wait_for_within(
+                "text:/view=Advanced saved=Advanced pending=false auto=true/",
+                Duration::from_secs(10),
+            )
+            .unwrap();
+            let saved = Store::new(&dir).load_settings();
+            assert_eq!(saved.accent, "graphite");
+            assert_eq!(saved.probe.mode, ProbeMode::Quick);
+            assert_eq!(saved.console_view, ConsoleView::Advanced);
+            assert!(saved.auto_connect);
+            assert_eq!(prepare_count(&dir), "2");
+            drop(app);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn recovery_blocks_background_preference_commit() {
+            let dir = temp_dir("preferences-protected");
+            let _guard = EnvGuard::set(&dir);
+            let path = dir.join("settings.json");
+            std::fs::create_dir(&path).unwrap();
+            let mut app =
+                Headless::start(EngineConfig::new(Root::of::<ConsoleViewFixture>())).unwrap();
+            app.wait_for("text:合并偏好").unwrap();
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::write(&path, b"{ }").unwrap();
+            app.press("text:合并偏好").unwrap();
+            app.wait_for("text:设置保存失败").unwrap();
+            assert_eq!(std::fs::read(path).unwrap(), b"{ }");
+            assert_eq!(tmp_files(&dir), 0);
+            drop(app);
+            std::fs::remove_dir_all(dir).unwrap();
         }
 
         #[test]

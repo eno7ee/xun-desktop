@@ -70,7 +70,7 @@ impl FontStack {
 
 pub(crate) fn mount_fonts(data: DataStore) {
     let fonts = nsh_core::element::global::<FontStack>();
-    let prefs = computed(move || data.settings().fonts);
+    let prefs = computed(move || data.display_preferences().fonts);
     fonts.set(FontStack::resolve(&prefs.get()));
     effect(move || fonts.set(FontStack::resolve(&prefs.get())));
     spawn(async {

@@ -203,10 +203,22 @@ jobs:
         with:
           version: v0.12.0
       - name: 安装 Linux 构建依赖
+        shell: bash
+        env:
+          DESKTOP_SMOKE: ${{ matrix.arch == 'x86_64' && env.FAST_BUILD == 'true' }}
         run: |
+          started=$SECONDS
+          packages=(
+            clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev
+            rpm rpm2cpio cpio squashfs-tools desktop-file-utils
+          )
+          if [ "$DESKTOP_SMOKE" = true ]; then
+            packages+=(xvfb xauth xdotool scrot openbox dbus-daemon)
+          fi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang libclang-dev libgtk-4-dev \
-            libwebkitgtk-6.0-dev rpm rpm2cpio cpio squashfs-tools desktop-file-utils
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          elapsed=$((SECONDS - started))
+          echo "Linux apt 总耗时：${elapsed} 秒" >> "$GITHUB_STEP_SUMMARY"
       # 恢复时 Cargo 向上查找根清单；保存时按 NSH 生成的工作区清理平台依赖。
       - &prepare-package-cache
         name: 准备 NSH 工作区目录
@@ -230,6 +242,27 @@ jobs:
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
           sh scripts/ci-local.sh linux-bundle
+      - name: 桌面 smoke（手动 fast x86_64）
+        id: desktop-smoke
+        if: matrix.arch == 'x86_64' && env.FAST_BUILD == 'true'
+        timeout-minutes: 2
+        run: |
+          evidence=$(mktemp -d "$RUNNER_TEMP/desktop.XXXXXXXX")/evidence
+          echo "evidence=$evidence" >> "$GITHUB_OUTPUT"
+          python3 -B scripts/desktop_smoke.py --bundle .nsh/linux-fast --out "$evidence"
+      - name: 上传桌面 smoke 证据
+        if: >-
+          !cancelled() && steps.desktop-smoke.outputs.evidence != '' &&
+          (steps.desktop-smoke.outcome == 'success' || steps.desktop-smoke.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-smoke-evidence-linux-x86_64
+          path: |
+            ${{ steps.desktop-smoke.outputs.evidence }}/*.png
+            ${{ steps.desktop-smoke.outputs.evidence }}/report.json
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
       - &clean-package-cache
         name: 排除应用库与嵌入资源
         if: github.ref_type != 'tag' && steps.package-cache.outputs.cache-hit != 'true'

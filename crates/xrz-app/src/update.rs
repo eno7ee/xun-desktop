@@ -3,7 +3,11 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256 as Hasher};
 use xrz_core::update::{
@@ -83,6 +87,46 @@ const CHUNK: usize = 64 * 1024;
 
 const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const APP_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone)]
+pub(crate) struct AppCheck {
+    deadline: Instant,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl PartialEq for AppCheck {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
+}
+
+impl Eq for AppCheck {}
+
+impl AppCheck {
+    pub(crate) fn new(timeout: Duration) -> Self {
+        Self {
+            deadline: Instant::now() + timeout,
+            cancelled: Arc::default(),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    fn budget(&self) -> Result<Duration, UpdateError> {
+        let remaining = self.remaining();
+        if remaining.is_zero() || self.cancelled.load(Ordering::Relaxed) {
+            return Err(UpdateError::Cancelled);
+        }
+        Ok(remaining)
+    }
+}
 
 #[derive(Clone)]
 pub struct Client {
@@ -141,7 +185,17 @@ impl Client {
         platform: Platform,
         channel: UpdateChannel,
     ) -> Result<AppRelease, UpdateError> {
+        self.check_app_with_budget(platform, channel, &AppCheck::new(APP_CHECK_TIMEOUT))
+    }
+
+    pub(crate) fn check_app_with_budget(
+        &self,
+        platform: Platform,
+        channel: UpdateChannel,
+        check: &AppCheck,
+    ) -> Result<AppRelease, UpdateError> {
         self.check_pages(
+            Some(check),
             |prerelease, release| {
                 let app = AppRelease::candidate(&release, prerelease, platform, channel)?;
                 Some(((app.version.clone(), !app.legacy_windows), app))
@@ -152,6 +206,7 @@ impl Client {
 
     fn check_for(&self, platform: Option<Platform>) -> Result<Release, UpdateError> {
         self.check_pages(
+            None,
             |prerelease, release| {
                 let version = xrz_core::update::parse_tag(&release.latest.tag).ok()?;
                 if prerelease || version.is_prerelease() {
@@ -166,6 +221,7 @@ impl Client {
 
     fn check_pages<K: Ord, T>(
         &self,
+        check: Option<&AppCheck>,
         rank: impl Fn(bool, Release) -> Option<(K, T)>,
         overflow: &'static str,
     ) -> Result<T, UpdateError> {
@@ -176,16 +232,17 @@ impl Client {
                 "{}/repos/{}/releases?per_page={PAGE_SIZE}&page={page}",
                 self.api_base, self.repo
             );
-            let mut response = match self.call(&url, Some("application/vnd.github+json")) {
-                Ok(response) => response,
-                Err(UpdateError::NotFound { .. }) if self.repo != APP_REPO => {
-                    return Err(UpdateError::NoRelease {
-                        repo: self.repo.clone(),
-                    });
-                }
-                Err(error) => return Err(error),
-            };
-            let body = read_limited(response.body_mut(), &url, MAX_TEXT_BYTES)?;
+            let mut response =
+                match self.call_with_budget(&url, Some("application/vnd.github+json"), check) {
+                    Ok(response) => response,
+                    Err(UpdateError::NotFound { .. }) if self.repo != APP_REPO => {
+                        return Err(UpdateError::NoRelease {
+                            repo: self.repo.clone(),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                };
+            let body = read_limited(response.body_mut(), &url, MAX_TEXT_BYTES, check)?;
             let releases: Vec<ReleaseJson> =
                 serde_json::from_slice(&body).map_err(|error| UpdateError::BadRelease {
                     detail: error.to_string(),
@@ -201,6 +258,9 @@ impl Client {
                 if best.as_ref().is_none_or(|(current, _)| rank > *current) {
                     best = Some((rank, release));
                 }
+            }
+            if let Some(check) = check {
+                check.budget()?;
             }
             if last {
                 return best
@@ -422,7 +482,7 @@ impl Client {
         text_limit: u64,
     ) -> Result<Sha256, UpdateError> {
         let mut response = self.call(url, Some("text/plain"))?;
-        let bytes = read_limited(response.body_mut(), url, text_limit)?;
+        let bytes = read_limited(response.body_mut(), url, text_limit, None)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| UpdateError::ChecksumEncoding)?;
         parse_checksum(text, asset).map_err(UpdateError::Checksum)
     }
@@ -432,7 +492,22 @@ impl Client {
         url: &str,
         accept: Option<&str>,
     ) -> Result<ureq::http::Response<ureq::Body>, UpdateError> {
+        self.call_with_budget(url, accept, None)
+    }
+
+    fn call_with_budget(
+        &self,
+        url: &str,
+        accept: Option<&str>,
+        check: Option<&AppCheck>,
+    ) -> Result<ureq::http::Response<ureq::Body>, UpdateError> {
         let mut request = self.agent.get(url);
+        if let Some(check) = check {
+            request = request
+                .config()
+                .timeout_global(Some(check.budget()?))
+                .build();
+        }
         if let Some(accept) = accept {
             request = request.header("Accept", accept);
         }
@@ -480,15 +555,30 @@ fn url_host(url: &str) -> Option<&str> {
     if host.is_empty() { None } else { Some(host) }
 }
 
-fn read_limited(body: &mut ureq::Body, url: &str, limit: u64) -> Result<Vec<u8>, UpdateError> {
+fn read_limited(
+    body: &mut ureq::Body,
+    url: &str,
+    limit: u64,
+    check: Option<&AppCheck>,
+) -> Result<Vec<u8>, UpdateError> {
     let mut bytes = Vec::new();
-    body.as_reader()
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| UpdateError::Transfer {
-            url: url.to_owned(),
-            detail: error.to_string(),
-        })?;
+    let mut reader = body.as_reader().take(limit.saturating_add(1));
+    let mut chunk = [0; 8192];
+    loop {
+        if let Some(check) = check {
+            check.budget()?;
+        }
+        let count = reader
+            .read(&mut chunk)
+            .map_err(|error| UpdateError::Transfer {
+                url: url.to_owned(),
+                detail: error.to_string(),
+            })?;
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
     if bytes.len() as u64 > limit {
         return Err(UpdateError::TooLarge {
             url: url.to_owned(),
@@ -1424,6 +1514,62 @@ mod tests {
             "/repos/owner/repo/releases?per_page=30&page=1"
         );
         assert_eq!(recorded[0].header("authorization"), None);
+    }
+
+    #[test]
+    fn app_check_rejects_incomplete_ranking_after_twenty_full_pages() {
+        let (base, requests) = serve(
+            (0..20)
+                .map(|_| {
+                    app_releases(vec![
+                        app_release_row(
+                            "1.2.3",
+                            &["xun-desktop-1.2.3-linux-x86_64.deb"]
+                        );
+                        30
+                    ])
+                })
+                .collect(),
+        );
+        assert!(
+            matches!(client(&base, None).check_app(LINUX), Err(UpdateError::BadRelease {detail}) if detail.contains("发行列表过长"))
+        );
+        assert_eq!(requests.lock().unwrap().len(), 20);
+    }
+
+    #[test]
+    fn app_check_cancels_before_request_and_between_pages() {
+        let check = AppCheck::new(Duration::from_secs(5));
+        let cancel = check.clone();
+        let (base, requests) = serve(vec![json(move |_| {
+            cancel.cancel();
+            serde_json::to_string(&vec![app_release_row("1.2.3", &[]); 30]).unwrap()
+        })]);
+        let client = client(&base, None);
+        for _ in 0..2 {
+            assert!(matches!(
+                client.check_app_with_budget(LINUX, UpdateChannel::Stable, &check),
+                Err(UpdateError::Cancelled)
+            ));
+        }
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn app_check_deadline_bounds_slow_release_response() {
+        let (base, _) = serve(vec![json(|_| {
+            thread::sleep(Duration::from_secs(2));
+            "[]".into()
+        })]);
+        let check = AppCheck::new(Duration::from_millis(200));
+        let start = Instant::now();
+        let result =
+            client(&base, None).check_app_with_budget(LINUX, UpdateChannel::Stable, &check);
+        assert!(matches!(
+            result,
+            Err(UpdateError::Network { .. } | UpdateError::Cancelled)
+        ));
+        assert!(start.elapsed() < Duration::from_millis(1500));
     }
 
     #[test]

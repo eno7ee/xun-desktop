@@ -39,6 +39,19 @@ class ProbeProcessTests(unittest.TestCase):
             pid = self.ready()
         self.assert_stopped(pid)
 
+    def test_desktop_exit_is_observed_without_disposing_the_guard(self):
+        with supervised([sys.executable, "-c", "import os;print(os.getpid())"], self.log,
+                        lifetime=5, watch_exit=True) as guard:
+            self.assertEqual(guard.wait(timeout=3), 0)
+            self.assert_stopped(self.ready())
+
+    def test_desktop_signalled_or_nonzero_exit_fails(self):
+        for command in ("raise SystemExit(2)", "import os,signal;os.kill(os.getpid(),signal.SIGTERM)"):
+            with self.subTest(command=command), self.assertRaises(RuntimeError):
+                with supervised([sys.executable, "-c", command], self.log,
+                                lifetime=5, watch_exit=True) as guard:
+                    self.assertNotEqual(guard.wait(timeout=3), 0)
+
     def test_missing_kernel_is_reported(self):
         with self.assertRaises(RuntimeError):
             with supervised([self.log.parent / "missing"], self.log):

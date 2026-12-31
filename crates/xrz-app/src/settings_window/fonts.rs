@@ -12,7 +12,7 @@ use crate::ui::{
 pub(super) fn choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
     let open = signal(false);
     let source = data.clone();
-    let saved = computed(move || source.settings().fonts);
+    let saved = computed(move || source.display_preferences().fonts);
     let mut modes = super::shared::choice_group();
     for (mode, label) in [
         (FontMode::System, "跟随系统"),
@@ -31,12 +31,13 @@ pub(super) fn choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
                     open.set(true);
                     return;
                 }
-                if let Err(error) = data.set_fonts(FontPrefs {
-                    mode,
-                    ..saved.get()
-                }) {
-                    toasts.failure("字体方案保存失败", error);
-                }
+                data.request_preference(
+                    crate::data::Preference::Fonts(FontPrefs {
+                        mode,
+                        ..saved.get()
+                    }),
+                    &toasts,
+                );
             },
         )));
     }
@@ -57,7 +58,9 @@ pub(super) fn choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
         .child(ui::app_dialog_named(
             open,
             || "自定义字体".to_owned(),
-            move || editor(open, data.clone(), saved.get()).into_element(),
+            move || {
+                editor(open, data.clone(), saved.get_untracked(), toasts.clone()).into_element()
+            },
         ))
 }
 
@@ -128,7 +131,12 @@ fn field(
         )
 }
 
-fn editor(open: Signal<bool>, data: DataStore, saved: FontPrefs) -> impl IntoElement {
+fn editor(
+    open: Signal<bool>,
+    data: DataStore,
+    saved: FontPrefs,
+    toasts: Toasts,
+) -> impl IntoElement {
     let chinese = signal(saved.chinese);
     let latin = signal(saved.latin);
     let mono = signal(saved.mono);
@@ -146,14 +154,30 @@ fn editor(open: Signal<bool>, data: DataStore, saved: FontPrefs) -> impl IntoEle
                 .all(|s| valid_family(s))
         })
     });
-    let save = move || {
-        if !valid.get() {
+    let submitting = signal(None::<FontPrefs>);
+    let check = data.clone();
+    effect(move || {
+        let Some(submitted) = submitting.get() else {
+            return;
+        };
+        if check.preference_save_pending() {
             return;
         }
-        match data.set_fonts(draft.get()) {
-            Ok(()) => open.set(false),
-            Err(message) => error.set(Some(message)),
+        submitting.set(None);
+        if check.settings().fonts != submitted {
+            error.set(Some("字体方案未保存，请重试".to_owned()));
+        } else if draft.get() == submitted {
+            open.set(false);
         }
+    });
+    let save = move || {
+        if !valid.get() || submitting.with(Option::is_some) {
+            return;
+        }
+        error.set(None);
+        let fonts = draft.get();
+        data.request_preference(crate::data::Preference::Fonts(fonts.clone()), &toasts);
+        submitting.set(Some(fonts));
     };
     let close = move || open.set(false);
     view()
@@ -190,7 +214,12 @@ fn editor(open: Signal<bool>, data: DataStore, saved: FontPrefs) -> impl IntoEle
                 )
                 .child(dialog_footer(
                     close,
-                    ui::primary_button("应用字体", move || valid.get(), save).into_element(),
+                    ui::primary_button(
+                        "应用字体",
+                        move || valid.get() && submitting.with(Option::is_none),
+                        save,
+                    )
+                    .into_element(),
                 )),
         )
 }

@@ -28,7 +28,7 @@ const DEFAULT_WIDTH: f32 = crate::DEFAULT_WINDOW_SIZE.0 as f32;
 pub fn console_root() -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
-    let edit_session = EditSession::new();
+    let edit_session = use_context::<EditSession>().unwrap_or_else(EditSession::new);
     provide_context(edit_session);
     let memory = crate::ui::node_row::ListMemory::new();
     provide_context(memory);

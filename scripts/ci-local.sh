@@ -180,6 +180,7 @@ mapping_rows() {
 | xrz-app clippy | 无 CI 对应（原生默认 feature 仅在本地验证） | Windows/macOS 宿主：`sh scripts/ci-local.sh clippy-gate` |
 | Windows GNU 独立检查 xrz-core 测试及交叉 Clippy（push 预检） | 无 CI 对应 | Linux 宿主：`sh scripts/ci-local.sh cross-windows` |
 | Linux x86_64、ARM64 发行包 | 步骤 `构建并验收 Linux 发行包` | `sh scripts/ci-local.sh linux-bundle` |
+| Linux x86_64 快速包图形验收 | 步骤 `桌面 smoke（手动 fast x86_64）` | `python3 -B scripts/desktop_smoke.py --bundle .nsh/linux-fast --out target/desktop-evidence`（输出目录须不存在） |
 | Windows 图标 + VERSIONINFO（产物资源） | 步骤 `核对产物（sidecar 与资源）` | `sh scripts/ci-local.sh windows-resources` |
 | 离线脚本契约测试 | 步骤 `离线脚本契约测试` | `sh scripts/ci-local.sh scripts-tests` |
 | fmt 零漂移 + rustfmt 版本提示 | 步骤 `Rust 格式` | `sh scripts/ci-local.sh fmt-check` |

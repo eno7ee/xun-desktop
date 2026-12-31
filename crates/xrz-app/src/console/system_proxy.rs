@@ -171,17 +171,7 @@ pub fn sysproxy_choice() -> impl IntoElement {
         .child(dynamic(move || {
             let change = change.clone();
             if hint_proxy.pending().is_none() && hint_proxy.port_hint().is_some() {
-                crate::ui::compact_button(
-                    "本地端口",
-                    move || nav.is_some(),
-                    move || {
-                        if let Some(nav) = nav {
-                            nav.open_settings_at(crate::nav::SettingsSection::Network);
-                        }
-                    },
-                )
-                .test_id("open-local-ports")
-                .into_element()
+                super::stage::local_port_menu(nav).into_element()
             } else if restore.get() && !hint_proxy.missing_snapshot() {
                 let label = if hint_proxy.needs_recovery() {
                     "重试还原"

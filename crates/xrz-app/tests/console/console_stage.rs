@@ -248,6 +248,15 @@ fn stage_connects_current_node_with_real_kernel() {
     );
 
     let http_port = xrz_model::Store::new(&data_dir).load_settings().http_port;
+    if xrz_sysproxy::platform_capability() != xrz_sysproxy::ProxyCapability::Available {
+        app.press("id:local-port-options").unwrap();
+        app.press(&format!("role:button[复制 SOCKS5 地址 {proxy}，监听中]"))
+            .unwrap();
+        assert_eq!(app.screen().clipboard(), Some(proxy.as_str()));
+        app.press_key("escape").unwrap();
+        app.wait_for_gone("id:open-local-ports", Duration::from_secs(5))
+            .unwrap();
+    }
     app.wait_for_within(
         &format!("role:button[复制 HTTP 地址 127.0.0.1:{http_port}，监听中]"),
         Duration::from_secs(10),

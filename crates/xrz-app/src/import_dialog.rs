@@ -17,7 +17,7 @@ use xrz_model::node::FieldDiff;
 mod manual;
 pub(crate) mod qr;
 mod validation;
-use manual::{ManualForm, manual_tab_body};
+use manual::{ManualForm, ManualSnapshot, manual_tab_body};
 use validation::Validation;
 
 pub const VALIDATE_PENDING: &str = "校验中…";
@@ -266,10 +266,13 @@ pub(crate) struct EditSession {
     save_active: Signal<bool>,
     draft: ManualForm,
     editor: ManualForm,
+    blank: Stored<ManualSnapshot>,
+    original: Stored<ManualSnapshot>,
 }
 
 impl EditSession {
     pub(crate) fn new() -> Self {
+        let draft = ManualForm::new();
         Self {
             receipt: crate::ui::motion::Receipt::new(),
             editing: signal(None),
@@ -281,9 +284,29 @@ impl EditSession {
             qr_generation: stored(0_u64),
             save_generation: stored(0_u64),
             save_active: signal(false),
-            draft: ManualForm::new(),
+            draft,
             editor: ManualForm::new(),
+            blank: stored(draft.snapshot()),
+            original: stored(draft.snapshot()),
         }
+    }
+
+    pub(crate) fn unsaved(self) -> Vec<&'static str> {
+        let mut scopes = Vec::new();
+        if self.paste.with_untracked(|text| !text.trim().is_empty()) {
+            scopes.push("未导入链接");
+        }
+        if self.blank.with(|blank| self.draft.snapshot() != *blank) {
+            scopes.push("手动填写的节点");
+        }
+        if self.active_edit().is_some()
+            && self
+                .original
+                .with(|original| self.editor.snapshot() != *original)
+        {
+            scopes.push("正在编辑的节点");
+        }
+        scopes
     }
 
     fn saving(self) -> bool {
@@ -387,6 +410,7 @@ impl EditSession {
         self.invalidate_save();
         self.editing.set(Some(node.id.clone()));
         self.editor.fill(node);
+        self.original.replace(self.editor.snapshot());
         self.open.set(true);
     }
 
