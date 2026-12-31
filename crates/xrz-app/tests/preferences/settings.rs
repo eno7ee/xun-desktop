@@ -1138,8 +1138,19 @@ fn start_minimized_startup_stays_healthy() {
     store.save_settings(&settings).expect("保存设置");
 
     let mut app = start_app();
+    app.first_render().expect("启动主窗");
+    let initial = app.window_state("main").unwrap().expect("主窗应已创建");
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
+        assert!(initial.minimized, "启动偏好应使主窗最小化");
+        app.reopen().expect("唤回最小化的主窗");
+    } else {
+        assert!(initial.visible && !initial.minimized, "主窗应保持显示");
+    }
     app.wait_for_within("已停止", Duration::from_secs(20))
         .expect("启动最小化偏好不应影响启动");
+    let state = app.window_state("main").unwrap().expect("主窗仍应打开");
+    assert!(state.visible && !state.minimized);
+    assert!(store.load_settings().start_minimized);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
