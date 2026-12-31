@@ -162,6 +162,20 @@ NSH 的 Web 预览可检查提示全文与布局，单行中间省略时节点�
 | GNOME（X11/Wayland 分别记录） | 标题栏由桌面绘制、实际放置不强制定位、缩放与字体回退 | 隔离用户会话经授权验证 gsettings 接管/切换/第三方改写/恢复；无代理权限、无总线也可启动 |
 | 其他 Linux（含非 GNOME 的 X11/Wayland） | 桌面托盘、窗口装饰、缩放与字体按实际发行版记录 | 核对菜单退出与无托盘时的关闭行为；系统代理不可用时可复制本地地址，不改写桌面代理 |
 
+### Linux 快速包图形验收
+
+手动运行 `ci.yml`，开启 `fast`，选 Linux `x86_64` 或 `both`。只验证 Linux 时关闭 Windows 与 macOS 打包；既有 Linux、Windows 检查仍执行。`linux-bundle` 在 x86_64 打包成功后直接复用该次 tar.gz，图形失败阻断该架构快速包上传。成功和失败均尝试单独保存 `desktop-smoke-evidence-linux-x86_64` 三天，包含 `report.json` 及已取得的 PNG。PR、标签、正式包与 ARM64 不执行图形步骤。
+
+在 Linux x86_64、支持 pidfd 的内核、Python 3.12+ 和 GTK 4 环境，准备 `Xvfb`、`xauth`、`xdotool`、`scrot`、`openbox`、`dbus-daemon`。只用本次可信构建的快速包，脚本核对版本文件名、快速包标记和清单摘要；同目录摘要无法验证来源。已有快速包时直接运行：
+
+```sh
+python3 -B scripts/desktop_smoke.py --bundle .nsh/linux-fast --out target/desktop-evidence
+```
+
+输出目录必须尚不存在。需要重新打包时按下节准备构建依赖，执行 `FAST_BUILD=true sh scripts/ci-local.sh linux-bundle`，会联网并替换 `.nsh/linux-fast`。验证进程使用独立 HOME、应用数据、内存设置后端、X11 和 D-Bus 会话。在一个进程里检查已停止主窗、Ctrl+逗号打开设置、Alt+F4 关闭设置并返回主窗、Ctrl+Q 正常退出。截图尺寸及文件大小用于排查空白首帧；复核 `main.png`、`settings.png` 的实际内容。失败时检查 `stage`、异常类型和可用的 `failure.png`，不上传原始日志。
+
+`total_ms` 包含校验、解包、桌面准备、交互、截图及清理，`timeline_ms` 从创建虚拟桌面起记录各阶段起点。15 秒和截图合计 5 MiB 为观测目标，超出时 `within_budget=false`，功能结果单列。对照同一架构和构建模式的 Actions 摘要，分开看 apt 总耗时、缓存键命中、各编译阶段 Fresh/Compiling 数和图形耗时。重复运行同一包只能衡量图形阶段。该项不覆盖真实桌面合成器、托盘、读屏、系统代理还原或正式包性能。
+
 ### Linux x86_64 与 ARM64 正式包
 
 CI 设置 `XRZ_MAX_GLIBC=2.39`。在较新发行版上复现此门槛时也应设置该变量；默认本地构建可能要求更高的 glibc 版本。符号检查不代替目标系统启动测试。

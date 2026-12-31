@@ -10,6 +10,7 @@
 - 分支 push 不触发远程 CI。PR 仍按 `pull_request` 事件检查，包括纯文档改动，同一 PR 的新运行取消进行中的旧运行，不打包。
 - 手动构建 Windows 时可勾选 `windows_test` 生成未签名测试包，不读取 Windows 签名凭据、不签名、不发布。默认关闭，不影响发布标签的签名要求。
 - 手动 `fast` 默认关闭。开启后对所选平台仅更改 NSH runner 的编译配置，强制测试包，不读取签名和公证凭据。保留两个检查、内核、资源与平台归档验收。artifact 名加 `fast-` 前缀并附 `FAST-BUILD.txt`，不符合候选清单。标签始终使用正式配置。
+- 手动 `fast` 的 Linux x86_64 在 `linux-bundle` 内复用已验收的 tar.gz，合并安装虚拟桌面依赖。独立 X11 会话中验证主窗呈现、设置打开与关闭、正常退出；失败阻断本架构快速包上传。成功或失败均单独上传 PNG 与 `report.json`，保留三天。禁止向图形进程传递令牌、读取用户配置或改写宿主代理。PR、标签、正式配置与其他架构不运行此步骤。
 - 保留 `linux` 的 clippy 与 Wasm 检查、`linux`/`windows` 的测试与错误门槛、`windows` 的 feature 组合；`windows` 同时运行 `xrz-model` 文件替换测试；保留 `windows-bundle` 的 artifact 名称 `xun-desktop-windows` 与 14 天保留期。
 - `windows` 常规测试在 nextest 实际执行阶段启用 `--no-fail-fast`，无重试，完整保留首个及其他失败，并继续以非零退出阻止后续打包。无论成功或失败都写入 Step Summary：失败时只记录失败测试名与汇总，不写入原始未脱敏日志；保留原退出码、tee 错误与现有 SKIP 提示。
 - 正式工作流与独立预览使用 Python UTF-8 模式及 UTF-8 标准流。Windows 在 MSVC 编译前向运行器临时目录实跑 Geo 脚本，以验证基础库和中文输出；打包仍独立校验并注入。传给 Bash 的 Windows 版本号不带换行。
