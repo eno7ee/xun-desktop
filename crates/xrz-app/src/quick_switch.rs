@@ -166,14 +166,14 @@ fn picker(open: Signal<bool>, query: Signal<String>, width: f32) -> impl IntoEle
         .flex_col()
         .w(px(width))
         .min_h(move || {
-            px(if query.with(String::is_empty) {
-                0.0
-            } else {
+            px(if searching.get() || favorites_only.get() {
                 unfiltered_height.get().min(crate::ui::dialog_max_height())
+            } else {
+                0.0
             })
         })
         .on_layout(move |frame: &Bounds<Points>| {
-            if query.with_untracked(String::is_empty) {
+            if !favorites_only.get_untracked() && query.with_untracked(String::is_empty) {
                 unfiltered_height.set(frame.size.height.0);
             }
         })
@@ -207,12 +207,14 @@ fn picker(open: Signal<bool>, query: Signal<String>, width: f32) -> impl IntoEle
                             focus_search();
                         },
                     )
-                    .test_id("quick-favorites"),
+                    .test_id("quick-favorites")
+                    .min_w(|| px(24.0 + 56.0 * font_scale().max(1.0))),
                 ),
         );
     let picker = command()
         .component_ref(&search)
         .flex_grow(1.0)
+        .flex_shrink(1.0)
         .min_h_0()
         .test_id(SEARCH_TEST_ID)
         .auto_focus(true)
@@ -253,12 +255,7 @@ fn picker(open: Signal<bool>, query: Signal<String>, width: f32) -> impl IntoEle
         .on_query_change(move |text: &SharedString| {
             query.set(text.to_string());
         })
-        .footer(switch_footer(
-            searching,
-            has_match,
-            blocker,
-            session.clone(),
-        ))
+        .footer(switch_footer(searching, has_match, blocker, session.clone()).flex_shrink_0())
         .on_select({
             let (data, session, flow, toasts) =
                 (data.clone(), session.clone(), flow.clone(), toasts.clone());

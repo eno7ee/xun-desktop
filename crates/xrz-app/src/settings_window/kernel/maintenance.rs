@@ -19,6 +19,7 @@ pub(super) fn update_card(
     let install_hint = session.clone();
     let destination = updater.clone();
     let backup_hint_updater = updater.clone();
+    let backup_session = session.clone();
     let rollback_visible = updater.clone();
     let recheck_visible = updater.clone();
     let actions = Actions {
@@ -54,7 +55,10 @@ pub(super) fn update_card(
                     if let Some(reason) = backup_hint_updater.write_blocker() {
                         return meta_text(reason).into_element();
                     }
-                    match backup_hint(&backup_hint_updater.backup()) {
+                    match backup_hint(
+                        &backup_hint_updater.backup(),
+                        can_rollback(&backup_hint_updater, &backup_session),
+                    ) {
                         Some(text) => meta_text(text).into_element(),
                         None => view().into_element(),
                     }
@@ -131,6 +135,7 @@ impl Actions {
             let phase = updater.phase();
             let retry = updater.retry();
             match action(slot, &phase, retry) {
+                Retry::Online if updater.cancelling() => "正在取消",
                 Retry::File if retry == Some(Retry::File) => "重新选择内核文件…",
                 Retry::File => "从文件安装…",
                 Retry::Rollback if retry == Some(Retry::Rollback) => "重试回退",
@@ -144,8 +149,9 @@ impl Actions {
         let enabled = move || {
             let updater = &this.updater;
             let phase = updater.phase();
-            if !matches!(phase, UpdatePhase::Downloading { .. })
-                && (this.session.is_exiting() || !updater.can_check())
+            if updater.cancelling()
+                || !matches!(phase, UpdatePhase::Downloading { .. })
+                    && (this.session.is_exiting() || !updater.can_check())
             {
                 return false;
             }
@@ -154,10 +160,7 @@ impl Actions {
                     install_allowed(&this.session.phase(), updater.busy())
                         && this.session.can_install()
                 }
-                Retry::Rollback => {
-                    rollback_action_enabled(&updater.backup(), &phase, &this.session.phase())
-                        && this.session.can_install()
-                }
+                Retry::Rollback => can_rollback(updater, &this.session),
                 Retry::Online if !matches!(phase, UpdatePhase::Downloading { .. }) => {
                     updater.has_installable() && this.session.can_install()
                 }
@@ -259,10 +262,22 @@ fn update_status_line(updater: &Updater, session: &KernelSession) -> AnyElement 
     .into_element()
 }
 
-fn backup_hint(backup: &Option<BackupKernel>) -> Option<String> {
+fn can_rollback(updater: &Updater, session: &KernelSession) -> bool {
+    !session.is_exiting()
+        && updater.can_check()
+        && session.can_install()
+        && rollback_action_enabled(&updater.backup(), &updater.phase(), &session.phase())
+}
+
+fn backup_hint(backup: &Option<BackupKernel>, available: bool) -> Option<String> {
+    let action = if available {
+        "可手动回退"
+    } else {
+        "暂不能回退"
+    };
     backup
         .as_ref()
-        .map(|backup| format!("已保留旧内核 {}，可手动回退", backup.version))
+        .map(|backup| format!("已保留旧内核 {}，{action}", backup.version))
 }
 
 fn rollback_action_enabled(
@@ -757,10 +772,15 @@ mod update_card_tests {
 
     #[test]
     fn backup_hint_names_the_previous_version() {
-        assert_eq!(backup_hint(&None), None);
-        let text = backup_hint(&backup()).expect("有备份时应提示");
+        assert_eq!(backup_hint(&None, false), None);
+        let text = backup_hint(&backup(), true).expect("有备份时应提示");
         assert!(text.contains("0.4.0"), "{text}");
         assert!(text.contains("回退"), "{text}");
+        assert!(text.contains("可手动回退"), "{text}");
+        assert_eq!(
+            backup_hint(&backup(), false).as_deref(),
+            Some("已保留旧内核 0.4.0，暂不能回退")
+        );
     }
 
     #[test]

@@ -585,15 +585,9 @@ pub(crate) fn import_dialog(
                                     .max_w(px((window().width.0 - 32.0).clamp(0.0, 720.0)))
                                     .max_h(px((window().height.0 - 32.0).max(0.0)))
                             } else {
-                                let style =
-                                    style.max_w(px((window().width.0 - 32.0).clamp(0.0, 560.0)));
-                                if link_state.with(|state| matches!(state, LinkState::Empty))
-                                    && dropped.get() == 0
-                                {
-                                    style
-                                } else {
-                                    style.h(px(crate::ui::dialog_max_height()))
-                                }
+                                style
+                                    .max_w(px((window().width.0 - 32.0).clamp(0.0, 560.0)))
+                                    .h(px(crate::ui::dialog_max_height()))
                             }
                         })
                         .min_w_0()
@@ -665,6 +659,8 @@ fn link_tab_body(
     clipboard_toasts: Toasts,
 ) -> impl IntoElement {
     let qr_toasts = clipboard_toasts.clone();
+    let empty =
+        move || link_state.with(|state| matches!(state, LinkState::Empty)) && dropped.get() == 0;
     view()
         .flex_shrink(1.0)
         .flex_grow(1.0)
@@ -712,7 +708,7 @@ fn link_tab_body(
                 )),
         )
         .child(
-            view().child(
+            view().style_when(empty, |s| s.flex_1()).child(
                 text_area(
                     session.paste,
                     "vless://…（每行一条）",
@@ -720,7 +716,8 @@ fn link_tab_body(
                     move |text| session.paste.set(text),
                 )
                 .test_id("paste-input")
-                .h(px(88.0)),
+                .h(px(88.0))
+                .style_when(empty, |s| s.flex_1()),
             ),
         )
         .child(when(

@@ -257,8 +257,32 @@ fn warnings_leave_rules_visible_and_support_jump_and_filter() {
         app.press("label:启用规则 192.0.2.3").unwrap();
         app.press("label:筛选规则：停用").unwrap();
         app.wait_for_within("text:#4", wait).unwrap();
+        app.press("分流试算").unwrap();
+        app.wait_for_within("id:explain-target", wait).unwrap();
+        app.press("role:radio[分流分区：规则]").unwrap();
+        app.wait_for_within("text:#4", wait).unwrap();
+        assert_eq!(
+            app.screen().input_text("id:routing-search").unwrap(),
+            Some("192.0.2.3")
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("label:筛选规则：停用")
+                .unwrap()
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
         app.press("退出筛选").unwrap();
         app.wait_for_within("label:上移规则", wait).unwrap();
+        app.press("筛选").unwrap();
+        assert_eq!(
+            app.screen().input_text("id:routing-search").unwrap(),
+            Some("")
+        );
+        app.type_text("id:routing-search", "ZZZZ").unwrap();
+        app.wait_for_within("无匹配规则", wait).unwrap();
+        app.press("定位首项").unwrap();
+        app.wait_for_gone("id:routing-search", wait).unwrap();
         common::assert_button_names(&app, &["上移规则", "下移规则"]);
     }
 }
@@ -1815,10 +1839,23 @@ fn keyboard_submission_tabs_through_results_and_returns_from_report_menu() {
     app.press_key("enter").unwrap();
     app.wait_for_within("id:explain-path", wait).unwrap();
     pump(&mut app);
+    let result_style = |app: &Headless| {
+        app.screen()
+            .view_style("id:routing-result")
+            .unwrap()
+            .unwrap()
+    };
+    let focused = result_style(&app);
+    assert_eq!(focused.border_widths, [nsh_core::Points(0.0); 4]);
+    assert!(focused.background_color.is_some());
     for key in ["tab", "tab", "tab", "enter"] {
         app.press_key(key).unwrap();
     }
     app.wait_for_within("复制 JSON", wait).unwrap();
+    assert_ne!(
+        focused.background_color,
+        result_style(&app).background_color
+    );
     app.press_key("escape").unwrap();
     app.wait_for_gone("复制 JSON", wait).unwrap();
     app.press_key("down").unwrap();
@@ -1826,6 +1863,79 @@ fn keyboard_submission_tabs_through_results_and_returns_from_report_menu() {
     app.press_key("escape").unwrap();
     app.wait_for_gone("复制 JSON", wait).unwrap();
     assert_eq!(app.screen().count("id:explain-path"), Ok(1));
+}
+
+#[test]
+fn local_target_errors_describe_the_field_until_edited() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let mut settings = Settings::default();
+    settings
+        .dns
+        .add_server("udp://127.0.0.1:53", Vec::new(), false)?;
+    let _dir = preset("routing-local-target-errors", settings);
+    let mut app = start_app();
+    let wait = Duration::from_secs(5);
+    app.wait_for_within("从预设添加", wait)?;
+    for (tab, field, start, empty, invalid, valid) in [
+        (
+            "分流试算",
+            "id:explain-target",
+            "开始试算",
+            "请输入目标",
+            "目标格式无效",
+            "example.com:443",
+        ),
+        (
+            "解析测试",
+            "id:dns-diag-target",
+            "开始测试",
+            "请输入域名后再诊断",
+            "请输入域名（不带协议",
+            "example.com",
+        ),
+    ] {
+        app.press(tab)?;
+        app.wait_for_within(field, wait)?;
+        if tab == "分流试算" {
+            app.press("更多条件")?;
+        }
+        for (value, message) in [("", empty), ("bad/", invalid)] {
+            if value.is_empty() {
+                app.press(start)?;
+            } else {
+                app.press_key("enter")?;
+            }
+            let selector = format!("text:/{message}/");
+            app.wait_for_within(&selector, wait)?;
+            let screen = app.screen();
+            assert_eq!(screen.input_text(field)?, Some(value));
+            assert!(screen.accessibility_state(field)?.invalid);
+            assert!(screen.accessibility_described_by(field)?.is_some());
+            assert!(
+                screen
+                    .accessibility_description(field)?
+                    .is_some_and(|text| text.starts_with(message))
+            );
+            assert_eq!(screen.count(&selector)?, 1);
+            assert_eq!(screen.count("重试")?, 1);
+            assert_eq!(screen.count("查看日志")?, 1);
+            let input = screen.layout(field)?.unwrap().bounds;
+            let error = screen.layout(&selector)?.unwrap().bounds;
+            assert!(error.top() >= input.bottom() && error.top().0 - input.bottom().0 < 16.0);
+            if value.is_empty() {
+                app.type_text(field, "bad/")?;
+            } else {
+                app.clear(field)?;
+                app.type_text(field, valid)?;
+                assert_eq!(app.screen().input_text(field)?, Some(valid));
+            }
+            app.wait_for_gone(&selector, wait)?;
+            assert!(!app.screen().accessibility_state(field)?.invalid);
+            assert!(app.screen().accessibility_described_by(field)?.is_none());
+            assert!(app.screen().accessibility_description(field)?.is_none());
+        }
+    }
+    Ok(())
 }
 
 #[test]

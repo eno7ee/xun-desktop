@@ -197,6 +197,20 @@ impl GeoManager {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cancelling(&self) -> bool {
+        self.downloading()
+            && self.download.with(|slot| {
+                slot.as_ref()
+                    .is_some_and(|job| job.cancel.load(Ordering::Relaxed))
+            })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn cancelling(&self) -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn target_current(&self) -> bool {
         self.download.with(|slot| {
             slot.as_ref()
@@ -396,11 +410,16 @@ impl GeoManager {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn cancel(&self) {
-        self.download.with(|slot| {
-            if let Some(job) = slot {
-                job.cancel.store(true, Ordering::Relaxed);
-            }
-        });
+        if self.downloading() {
+            self.download.with(|slot| {
+                if let Some(job) = slot
+                    && !job.cancel.load(Ordering::Relaxed)
+                {
+                    self.phase
+                        .update(|_| job.cancel.store(true, Ordering::Relaxed));
+                }
+            })
+        }
     }
 
     #[cfg(target_arch = "wasm32")]

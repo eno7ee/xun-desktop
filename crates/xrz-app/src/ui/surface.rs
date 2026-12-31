@@ -41,7 +41,9 @@ pub(crate) fn selection_hover(selected: bool) -> AdaptiveColor {
 
 pub(crate) fn selection_focus(selected: bool) -> AdaptiveColor {
     if selected {
-        selection_hover(true)
+        theme()
+            .color("selection-focus")
+            .unwrap_or_else(super::focus_fill)
     } else {
         super::focus_fill()
     }

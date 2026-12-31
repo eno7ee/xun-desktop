@@ -40,6 +40,23 @@ enum Filter {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct BrowserState {
+    search: Signal<bool>,
+    query: Signal<String>,
+    filter: Signal<Filter>,
+}
+
+impl BrowserState {
+    pub(super) fn new() -> Self {
+        Self {
+            search: signal(false),
+            query: signal(String::new()),
+            filter: signal(Filter::All),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Browser {
     explain: super::explain::Panel,
     pub(super) rules: Signal<RoutingPrefs>,
@@ -128,10 +145,14 @@ impl Browser {
         jump: Jump,
         list: ElementRef,
         geo: Memo<Rc<GeoAssets>>,
+        state: BrowserState,
     ) -> Self {
         let rules = draft.rules;
-        let query = signal(String::new());
-        let filter = signal(Filter::All);
+        let BrowserState {
+            search,
+            query,
+            filter,
+        } = state;
         let issues = computed(move || rules.with(|prefs| Rc::new(prefs.quality_issues())));
         let visible = computed(move || {
             let needle = query.get().trim().to_lowercase();
@@ -195,7 +216,7 @@ impl Browser {
             visible,
             selected: signal(None),
             pending_focus: signal(None),
-            search: signal(false),
+            search,
             details: signal(false),
             preview_open: signal(false),
             preset: signal(None),

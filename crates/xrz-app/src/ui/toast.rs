@@ -143,10 +143,15 @@ fn enqueue_toast(
     if failure {
         let duplicate = manager
             .iter()
-            .find(|(_, value, status)| {
-                *status != ToastTransitionStatus::Ending && failure_matches(value, &payload)
-            })
-            .map(|(id, value, _)| (*id, value.count));
+            .find(|(_, value, _)| failure_matches(value, &payload))
+            .map(|(id, value, status)| {
+                let count = if status == ToastTransitionStatus::Ending {
+                    0
+                } else {
+                    value.count
+                };
+                (*id, count)
+            });
         if let Some((id, count)) = duplicate {
             let mut merged = payload;
             merged.count = count.saturating_add(1);
@@ -2067,6 +2072,27 @@ mod tests {
             }))
             .child(text(move || result.get()))
             .child(toasts.mount())
+    }
+
+    #[test]
+    fn failure_during_exit_has_only_one_retry_and_uses_the_new_action() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<RetryActionFixture>());
+        config.clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.pause_clock()?;
+        app.wait_for_within("旧重试", Duration::from_secs(5))?;
+        app.press("旧重试")?;
+        app.fast_forward(Duration::from_secs(1))?;
+        app.press("关闭通知")?;
+        app.press("新重试")?;
+        assert_eq!(app.screen().count("id:notification-toast")?, 1);
+        assert_eq!(app.screen().count("重试保存")?, 1);
+        assert_eq!(app.screen().count("×2")?, 0);
+        app.fast_forward(Duration::from_secs(1))?;
+        app.press("重试保存")?;
+        assert!(app.screen().matches("新回调")?);
+        assert!(!app.screen().matches("旧回调")?);
+        Ok(())
     }
 
     #[test]

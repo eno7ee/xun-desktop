@@ -45,6 +45,8 @@ pub(super) fn preset_header(
                     GeoRequest::One(GeoFile::GeoIp),
                 );
                 let cancel = geo.clone();
+                let status = geo.clone();
+                let pending = computed(move || status.cancelling());
                 let busy = computed(move || geo.downloading());
                 let hint = "按国内 IP 直连需要 IP 库";
                 view()
@@ -59,7 +61,9 @@ pub(super) fn preset_header(
                     .child(
                         crate::ui::quiet_button(
                             move || {
-                                if busy.get() {
+                                if pending.get() {
+                                    "正在取消"
+                                } else if busy.get() {
                                     "取消下载"
                                 } else {
                                     "下载 IP 库"
@@ -73,6 +77,7 @@ pub(super) fn preset_header(
                                 }
                             },
                         )
+                        .disabled(pending)
                         .test_id("preset-ip")
                         .min_h(px(crate::ui::COMPACT_CONTROL_HEIGHT))
                         .flex_row_reverse()

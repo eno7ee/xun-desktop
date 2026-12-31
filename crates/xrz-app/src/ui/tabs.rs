@@ -88,9 +88,18 @@ mod tests {
         let rest = app.screen().view_style(first)?.unwrap();
         let id = app.screen().id(first)?;
         let style = observe_style(&mut app, id);
+        app.hover(first)?;
+        let hovered = app.screen().view_style(first)?.unwrap();
+        assert_ne!(rest.background_color, hovered.background_color);
         app.press_key("tab")?;
         let focused = app.screen().view_style(first)?.unwrap();
         assert_ne!(rest.background_color, focused.background_color);
+        assert_ne!(hovered.background_color, focused.background_color);
+        app.hover(second)?;
+        assert_eq!(
+            app.screen().view_style(first)?.unwrap().background_color,
+            focused.background_color
+        );
         assert_eq!(focused.border_widths, [px(0.); 4]);
         assert_no_focus_decoration(style());
         app.press_key("ArrowRight")?;

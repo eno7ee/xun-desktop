@@ -27,6 +27,9 @@ pub(super) struct ManualForm {
 pub(super) const NETWORKS: &[&str] = &["TCP", "WS", "HTTPUpgrade", "XHTTP"];
 const FLOWS: &[&str] = &["无", "Vision", "Vision-udp443"];
 const SECURITIES: &[&str] = &["无加密", "TLS", "REALITY"];
+const ADDRESS_REQUIRED: &str = "地址不能为空";
+const PORT_ZERO: &str = "端口不能为 0：请填写服务器的实际端口";
+const PORT_INVALID: &str = "端口需为 1–65535 的数字";
 
 type CheckedField<T> = Result<T, &'static str>;
 
@@ -168,7 +171,7 @@ impl ManualForm {
     }
 
     fn address(self) -> CheckedField<String> {
-        Self::non_empty(&self.address).ok_or("地址不能为空")
+        Self::non_empty(&self.address).ok_or(ADDRESS_REQUIRED)
     }
 
     fn uuid(self) -> CheckedField<String> {
@@ -180,9 +183,9 @@ impl ManualForm {
 
     fn port(self) -> CheckedField<u16> {
         match self.port.with(|value| value.trim().parse()) {
-            Ok(0) => Err("端口不能为 0：请填写服务器的实际端口"),
+            Ok(0) => Err(PORT_ZERO),
             Ok(port) => Ok(port),
-            Err(_) => Err("端口需为 1–65535 的数字"),
+            Err(_) => Err(PORT_INVALID),
         }
     }
 
@@ -298,10 +301,26 @@ pub(super) fn manual_tab_body(
     let security_error = form.error(ManualForm::security);
     let pbk_error = form.error(ManualForm::public_key);
     let height = signal(0.0);
+    let constrained = move || form.reality.get() == "REALITY" && window().height.0 < 560.0;
+    let row_gap = move || px(if constrained() { 4.0 } else { 6.0 });
+    let reserve_hint = move || !constrained() && !form.submitted.get();
+    let validation_height = move || {
+        if constrained() {
+            px(0.0)
+        } else {
+            px(crate::ui::COMPACT_CONTROL_HEIGHT + 4.0 + 16.0 * font_scale())
+        }
+    };
     scroll()
         .test_id("manual-form-scroll")
         .mx(px(-4.0))
-        .h(move || px(height.get()))
+        .h(move || {
+            if constrained() {
+                window().height
+            } else {
+                px(height.get())
+            }
+        })
         .flex_shrink(1.0)
         .min_h_0()
         .child(
@@ -309,7 +328,7 @@ pub(super) fn manual_tab_body(
                 .test_id("manual-form-fields")
                 .on_layout(move |frame: &Bounds<Points>| height.set(frame.size.height.0))
                 .flex_col()
-                .gap(px(6.0))
+                .gap(row_gap)
                 .px_1()
                 .child(when(
                     move || edit_hint.get().is_some(),
@@ -341,16 +360,24 @@ pub(super) fn manual_tab_body(
                                     form.port, "m-port", "端口", "443", port_error,
                                 ))),
                         )
-                        .child(field_error(address_error))
-                        .child(field_error(port_error)),
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap_2()
+                                .child(reserved_error(address_error, ADDRESS_REQUIRED))
+                                .child(view().flex_1().min_w_0().grid().grid_cols(1).children(
+                                    [PORT_INVALID, PORT_ZERO].map(|message| {
+                                        reserved_error(port_error, message)
+                                            .col_start(1)
+                                            .row_start(1)
+                                    }),
+                                )),
+                        ),
                 ))
-                .child(field_row(
-                    "UUID",
-                    form.uuid,
-                    "m-uuid",
-                    "用户 ID",
-                    uuid_error,
-                ))
+                .child(
+                    field_row("UUID", form.uuid, "m-uuid", "用户 ID", uuid_error)
+                        .min_h(validation_height),
+                )
                 .child(field_row(
                     "名称",
                     form.name,
@@ -375,19 +402,35 @@ pub(super) fn manual_tab_body(
                                 computed(|| None),
                             )))
                             .child(vertical_rule())
-                            .child(view().flex_1().min_w_0().child(settings_select(
-                                "流控", "m-flow", FLOWS, form.flow, flow_error,
-                            )))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(settings_select(
+                                        "流控", "m-flow", FLOWS, form.flow, flow_error,
+                                    ))
+                                    .child(validation_space(reserve_hint, move || {
+                                        form.flow().err()
+                                    })),
+                            )
                             .child(vertical_rule())
-                            .child(view().flex_1().min_w_0().child(settings_select(
-                                "加密",
-                                "m-security",
-                                SECURITIES,
-                                form.reality,
-                                security_error,
-                            ))),
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(settings_select(
+                                        "加密",
+                                        "m-security",
+                                        SECURITIES,
+                                        form.reality,
+                                        security_error,
+                                    ))
+                                    .child(validation_space(reserve_hint, move || {
+                                        form.security().err()
+                                    })),
+                            ),
                     )
-                    .my_1(),
+                    .my(move || px(if constrained() { 0.0 } else { 4.0 })),
                 )
                 .child(when(
                     move || form.network.get() != "TCP",
@@ -417,14 +460,11 @@ pub(super) fn manual_tab_body(
                     move || {
                         view()
                             .flex_col()
-                            .gap(px(6.0))
-                            .child(field_row(
-                                "公钥",
-                                form.pbk,
-                                "m-pbk",
-                                "REALITY 公钥",
-                                pbk_error,
-                            ))
+                            .gap(row_gap)
+                            .child(
+                                field_row("公钥", form.pbk, "m-pbk", "REALITY 公钥", pbk_error)
+                                    .min_h(validation_height),
+                            )
                             .child(paired_fields(
                                 "短 ID",
                                 manual_input(form.sid, "m-sid", "短 ID", "可选", computed(|| None)),
@@ -440,6 +480,21 @@ pub(super) fn manual_tab_body(
                     },
                 )),
         )
+}
+
+fn validation_space(
+    reserve: impl Fn() -> bool + 'static,
+    message: impl Fn() -> Option<&'static str> + 'static,
+) -> impl IntoElement {
+    dynamic(move || {
+        reserve().then(&message).flatten().map(|hint| {
+            text(hint)
+                .text_sm()
+                .mt_1()
+                .invisible()
+                .accessibility_elements_hidden(true)
+        })
+    })
 }
 
 fn vertical_rule() -> impl IntoElement {
@@ -499,7 +554,7 @@ pub(super) fn field_row(
     test_id: &'static str,
     placeholder: &'static str,
     error: Memo<Option<String>>,
-) -> impl IntoElement {
+) -> View {
     form_row(
         label,
         view()
@@ -536,6 +591,15 @@ fn manual_input(
             invalid: error.get().is_some(),
             ..Default::default()
         })
+}
+
+fn reserved_error(error: Memo<Option<String>>, message: &'static str) -> Text {
+    let hidden = computed(move || error.with(|current| current.as_deref() != Some(message)));
+    text(message)
+        .text_xs()
+        .text_color(destructive_color())
+        .accessibility_elements_hidden(hidden)
+        .style_when(hidden, |s| s.invisible())
 }
 
 fn field_error(error: Memo<Option<String>>) -> impl IntoElement {

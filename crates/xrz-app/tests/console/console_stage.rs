@@ -644,6 +644,66 @@ fn stage_identity_opens_quick_switch_dialog() {
 }
 
 #[test]
+fn quick_filters_keep_the_button_and_footer_in_place() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let names = (1..=12).map(|i| format!("节点 {i}")).collect::<Vec<_>>();
+    let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let (dir, _) = common::preset_data_dir("quick-filter-layout", &refs);
+    for (width, height, scale) in [(560., 720., 1.), (640., 480., 1.5)] {
+        let mut config = common::desktop_config(Root::of::<xrz_app::App>());
+        config.environment.font_scale = scale;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("已停止")?;
+        app.set_viewport(nsh_core::Size::new(
+            nsh_core::Points(width),
+            nsh_core::Points(height),
+        ))?;
+        for shortcut in [true, false] {
+            if shortcut {
+                app.press_key("mod+k")?;
+            } else {
+                app.press("id:console-node-switch")?;
+            }
+            let button = "id:quick-favorites";
+            app.wait_for(button)?;
+            app.settle();
+            let bounds =
+                |app: &Headless, selector| app.screen().layout(selector).unwrap().unwrap().bounds;
+            let initial = bounds(&app, button);
+            let footer = bounds(&app, "id:quick-switch-hints");
+            assert!(
+                footer.bottom().0 <= height && footer.size.height.0 > 0.,
+                "{footer:?}"
+            );
+            for action in ["收藏", "全部", "搜索", "收藏"] {
+                if action == "搜索" {
+                    app.type_text("id:quick-switch", "无匹配")?;
+                    app.wait_for("没有匹配的节点")?;
+                } else {
+                    app.press(button)?;
+                    app.wait_for(if action == "收藏" {
+                        "还没有收藏的节点"
+                    } else {
+                        "text:节点 2"
+                    })?;
+                }
+                app.settle();
+                assert_eq!(bounds(&app, button), initial);
+                assert_eq!(
+                    bounds(&app, "id:quick-switch-hints").bottom(),
+                    footer.bottom()
+                );
+            }
+            app.press_key("escape")?;
+            app.press_key("escape")?;
+            app.wait_for_gone(button, Duration::from_secs(3))?;
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
 fn quick_switch_distinguishes_empty_favorites_from_search_misses() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = common::preset_data_dir("empty-favorites", &["香港 01", "日本 02"]);
