@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0-preview.2
+
+- Windows x64 unsigned preview (build 10). The portable ZIP includes XUN 0.7.0 and the starter GeoSite database.
+- Keep the UUID field and action buttons in place while correcting address and port errors, even in a short window with larger text.
+- Keep quick switch actions visible while filtering nodes. Scroll through long lists in small windows.
+- See validation errors next to the target in routing and DNS checks. Return to routing rules with your filter intact.
+- Keyboard focus is easier to see on selected controls. Update dialogs show when cancellation is pending, and repeated failures keep the latest notification action.
+
 ## 0.3.0-preview.1
 
 - Windows x64 unsigned preview (build 9). The portable ZIP includes XUN 0.7.0 and the starter GeoSite database.

@@ -732,9 +732,17 @@ impl Updater {
     }
 
     pub fn cancel_download(&self) {
-        if matches!(self.phase(), UpdatePhase::Downloading { .. }) {
-            self.cancel.store(true, Ordering::Relaxed);
+        if matches!(self.phase(), UpdatePhase::Downloading { .. })
+            && !self.cancel.load(Ordering::Relaxed)
+        {
+            self.phase
+                .update(|_| self.cancel.store(true, Ordering::Relaxed));
         }
+    }
+
+    pub(crate) fn cancelling(&self) -> bool {
+        matches!(self.phase(), UpdatePhase::Downloading { .. })
+            && self.cancel.load(Ordering::Relaxed)
     }
 
     pub fn busy(&self) -> bool {
@@ -2107,6 +2115,10 @@ mod tests {
             let (commit, decision) = channel();
             if cancel {
                 updater.cancel_download();
+                assert!(updater.cancelling());
+                updater.cancel_download();
+                assert!(updater.busy());
+                assert!(updater.cancelling());
             }
             if exit {
                 gate.begin();
@@ -2179,6 +2191,7 @@ mod tests {
                 }
                 updater.pump(&data, &session, &toasts);
                 assert_eq!(updater.phase(), UpdatePhase::Idle);
+                assert!(!updater.cancelling());
                 assert_eq!(updater.retry(), None);
             }
         }

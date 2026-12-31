@@ -168,6 +168,32 @@ pub(crate) fn setting_row_dynamic_hint(
     setting_row_base(label, control, Some(hint))
 }
 
+pub(super) fn target_row(
+    label: &'static str,
+    input: nsh_ui::InputElement,
+    error: impl Fn() -> Option<&'static str> + Copy + 'static,
+) -> impl IntoElement {
+    let row = element_ref();
+    effect(move || {
+        if error().is_some() {
+            row.reveal(
+                nsh_core::RevealOptions::default()
+                    .vertical(nsh_core::ScrollAlignment::Nearest)
+                    .animated(false),
+            );
+        }
+    });
+    view().element_ref(&row).child(
+        nsh_ui::field()
+            .invalid(move || error().is_some())
+            .child(setting_row(label, input, ""))
+            .child(
+                nsh_ui::field_error()
+                    .errors(move || error().into_iter().collect::<nsh_ui::FieldErrors>()),
+            ),
+    )
+}
+
 fn setting_row_base(
     label: &'static str,
     control: impl IntoElement,
@@ -255,15 +281,19 @@ pub(super) fn geo_batch_button(
 ) -> nsh_ui::ButtonElement {
     let cancel = geo.clone();
     let status = geo.clone();
+    let pending = computed(move || status.cancelling());
+    let busy = geo.clone();
     crate::ui::compact_button(
         move || {
-            if status.downloading() {
+            if pending.get() {
+                "正在取消"
+            } else if busy.downloading() {
                 "取消下载"
             } else {
                 "全部更新"
             }
         },
-        || true,
+        move || !pending.get(),
         move || {
             if cancel.downloading() {
                 cancel.cancel()

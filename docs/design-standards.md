@@ -60,7 +60,7 @@
 | 分组与浮层 | `card`、`popover` 及对应前景 | 分组靠描边和底色区分，浮层以投影提示遮挡关系 |
 | 次要信息与交互表面 | `muted` / `muted-foreground`、`secondary`、`accent` | 次要文字仍需可读；悬停或辅助强调不能冒充选中状态 |
 | 辅助操作 | `action-fill` / `action-hover` | 由 `ui/buttons.rs` 根据用途选择前景色，页面不传颜色 |
-| 持续选择 | `selection-fill` / `selection-hover` | 选中项悬停仍保留比普通悬停更强的底色 |
+| 持续选择 | `selection-fill` / `selection-hover` / `selection-focus` | 选中项的静止、悬停和键盘焦点底色可区分，键盘焦点优先于悬停 |
 | 主要提交与其文字 | `primary` / `primary-foreground`、`primary-hover` | 用于局部明确的默认提交；不因按钮独占一行就升级为主要操作；与成功状态区分含义 |
 | 边界、输入与焦点 | `border`、`input`、`focus-fill`、`primary-focus`、`switch-track-focus` | 容器和输入框保留常态边界；普通控件、主操作和关闭的开关分别使用键盘焦点底色，滑块与轨道对比度至少 3:1 |
 | 开关轨道与滑块 | `switch-track`、`switch-track-hover`、`switch-thumb` | 滑块无投影，开启时使用主题主色的配对前景，关闭时使用中性滑块色；开启时轨道取主题色，关闭取中性灰；不可用时滑块转灰、轨道不变，见`禁用` |
@@ -163,7 +163,7 @@
 - 优先沿用现有角色。同一值只有在含义和变化原因一致时才共享。共享间距、圆角、文字和动效沿用应用尺度；图形坐标、滑块行程等局部几何留在组件内部。单一场景先局部组合，多个调用共享交互和变化原因时再提炼。
 - 共享控件变更应能独立复现默认、悬停、按下、键盘焦点及适用的选中、禁用、等待和错误状态。复用开发预览与测试场景，使用生产控件；页面另验组合、滚动、焦点和长内容。调色板变更检查三套强调色 × 亮暗外观，分别记录声明值计算与实际渲染结果。
 - 默认强调色读取 `theme.json`；遮罩使用 `overlay-scrim`，交互填色由 `ui/surface.rs` 解析。辅助按钮用 `action-fill` / `action-hover`，弱操作仅悬停显示 `accent`；品牌强调色由 `ui/accent.rs` 提供，用于主操作、选中图标和提示点。按钮不使用阴影与描边。
-- 平铺选择控件放在 `ui/choices.rs`。分段单选用 RadioGroup，独立选择用 Checkbox，偏好开关用 Switch。分区标签由 `ui/tabs.rs` 用 Tabs 承载，维持单选组角色。平铺选项、分区和导航共用 `ChoiceSurface::choice_surface`，使用 `selection-fill` / `selection-hover`，叠加字重、勾或图标。单选下拉框经 `ui/fields.rs` 的 `compact_select` 复用 `nsh-ui`，键盘焦点、选中与按压底色由共享层指定。
+- 平铺选择控件放在 `ui/choices.rs`。分段单选用 RadioGroup，独立选择用 Checkbox，偏好开关用 Switch。分区标签由 `ui/tabs.rs` 用 Tabs 承载，维持单选组角色。平铺选项、分区和导航共用 `ChoiceSurface::choice_surface`，使用 `selection-fill` / `selection-hover` / `selection-focus`，叠加字重、勾或图标。单选下拉框经 `ui/fields.rs` 的 `compact_select` 复用 `nsh-ui`，键盘焦点、选中与按压底色由共享层指定。
 - **全项目禁止项：焦点与选中态边框高亮。** 所有组件（含新增组件、弹层和复合控件）不得因聚焦、选中、勾选或当前项改变边框颜色、粗细，或用外环、投影、发光模拟描边。输入与搜索框聚焦（含自动聚焦）仅改变底色并显示光标，保留单层常态边界。非输入控件仅在键盘焦点可见时改变自身填色，移动焦点后恢复，不在点击后保留焦点装饰。持续选中状态用底色、字重、勾选或位置表达，不被焦点覆盖；校验错误可独立标识。
 
 ## 控件、状态与反馈

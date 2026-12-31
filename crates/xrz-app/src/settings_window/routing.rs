@@ -31,10 +31,10 @@ use crate::nav::Nav;
 use crate::session::KernelSession;
 use crate::switch::SwitchFlow;
 use crate::ui::{
-    IconName, Toasts, Typography, compact_button, destructive_color, dropdown_menu, menu_action,
-    menu_item_surface, micro_label_zh, mono_family, preference_switch, preference_switch_dynamic,
-    primary_button_dynamic, radio_chip, radius_tile, row_menu_trigger, success_color,
-    warning_color,
+    IconName, Toasts, Typography, compact_button, destructive_color, dropdown_menu, keyboard_focus,
+    menu_action, menu_item_surface, micro_label_zh, mono_family, preference_switch,
+    preference_switch_dynamic, primary_button_dynamic, radio_chip, radius_tile, row_menu_trigger,
+    success_color, warning_color,
 };
 
 use super::shared::{SaveError, inline_error, save_bar_with_summary, setting_card};
@@ -224,6 +224,7 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
     } = draft;
 
     transfer.watch_import(nav, tab);
+    let browser = navigator::BrowserState::new();
     let jump = navigator::Jump::new(tab);
     let rule_state = rule_dialog_state(rules, data.clone(), jump);
     let dns_state = dns_dialog_state(dns);
@@ -284,6 +285,7 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                             session: session.clone(),
                             draft,
                             jump,
+                            browser,
                         },
                     ))
                     .into_element(),
@@ -477,6 +479,7 @@ struct RulesPanelAux {
     session: KernelSession,
     draft: RoutingDraft,
     jump: navigator::Jump,
+    browser: navigator::BrowserState,
 }
 
 fn rules_panel(
@@ -492,6 +495,7 @@ fn rules_panel(
         session,
         draft,
         jump,
+        browser,
     } = aux;
     let transfer = draft.transfer;
     let status_data = data.clone();
@@ -547,7 +551,7 @@ fn rules_panel(
     });
     let compare = signal(false);
     let list_ref = element_ref();
-    let browser = navigator::Browser::new(draft, data.clone(), nav, jump, list_ref, geo);
+    let browser = navigator::Browser::new(draft, data.clone(), nav, jump, list_ref, geo, browser);
     let count = computed(move || rules.with(|prefs| prefs.rules.len()));
     let markers = {
         let marker_data = data.clone();
@@ -1036,12 +1040,9 @@ fn result_panel(content: AnyElement, submitted: Stored<bool>) -> AnyElement {
     });
     view()
         .element_ref(&anchor)
+        .test_id("routing-result")
         .focusable(focus)
-        .ml(px(-10.0))
-        .border_l(px(2.0))
-        .pl_2()
-        .border_color(AdaptiveColor::TRANSPARENT)
-        .focus_visible(|s| s.border_color(|| theme().primary))
+        .focus_visible(keyboard_focus)
         .child(content)
         .into_element()
 }

@@ -14,8 +14,15 @@ const GATES: &[(&str, &str, f64)] = &[
     ("muted-foreground", "settings-group", 4.5),
     ("foreground", "selection-fill", 4.5),
     ("foreground", "selection-hover", 4.5),
+    ("foreground", "selection-focus", 4.5),
+    ("muted-foreground", "selection-focus", 4.5),
+    ("primary", "selection-focus", 3.0),
+    ("favorite", "selection-focus", 3.0),
+    ("destructive", "selection-focus", 4.5),
     ("foreground", "focus-fill", 4.5),
     ("muted-foreground", "focus-fill", 4.5),
+    ("success", "focus-fill", 4.5),
+    ("warning", "focus-fill", 4.5),
     ("foreground", "action-fill", 4.5),
     ("foreground", "action-hover", 4.5),
     ("destructive", "action-fill", 4.5),
@@ -186,7 +193,7 @@ fn contrast_gates_hold_for_both_themes() {
 
 #[test]
 fn focus_fills_stay_distinct_from_normal_hover_and_selection() {
-    for role in ["focus-fill", "primary-focus"] {
+    for role in ["focus-fill", "selection-focus", "primary-focus"] {
         assert!(
             super::accent::ACCENT_ROLES.contains(&role),
             "ACCENT_ROLES 未包含 {role}"
@@ -202,6 +209,9 @@ fn focus_fills_stay_distinct_from_normal_hover_and_selection() {
         ("focus-fill", "action-hover"),
         ("focus-fill", "selection-fill"),
         ("focus-fill", "selection-hover"),
+        ("selection-focus", "selection-fill"),
+        ("selection-focus", "selection-hover"),
+        ("selection-focus", "focus-fill"),
         ("primary-focus", "primary"),
         ("primary-focus", "primary-hover"),
         ("primary-focus", "selection-fill"),
@@ -212,7 +222,12 @@ fn focus_fills_stay_distinct_from_normal_hover_and_selection() {
     for accent in super::accent::Accent::ALL {
         for mode in ["light", "dark"] {
             let t = accent_theme(accent, mode);
-            for role in ["focus-fill", "primary-focus", "switch-track-focus"] {
+            for role in [
+                "focus-fill",
+                "selection-focus",
+                "primary-focus",
+                "switch-track-focus",
+            ] {
                 assert!(t.contains_key(role), "{accent:?}/{mode} 缺少 {role}");
             }
             let lightness = |name: &str| oklch(&t[name])[0];

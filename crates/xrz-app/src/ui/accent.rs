@@ -57,12 +57,13 @@ impl AccentPalette {
     }
 }
 
-pub(super) const ACCENT_ROLES: [&str; 7] = [
+pub(super) const ACCENT_ROLES: [&str; 8] = [
     "primary",
     "primary-hover",
     "primary-focus",
     "primary-foreground",
     "focus-fill",
+    "selection-focus",
     "selection-fill",
     "selection-hover",
 ];
@@ -132,7 +133,8 @@ const HONEY_JSON: &str = r#"{
       "primary-hover": "oklch(0.52 0.09 52)",
       "primary-focus": "oklch(0.50 0.095 52)",
       "primary-foreground": "oklch(0.99 0.005 90)",
-      "focus-fill": "oklch(0.85 0.06 52)",
+      "focus-fill": "oklch(0.86 0.06 52)",
+      "selection-focus": "oklch(0.84 0.05 52)",
       "selection-fill": "oklch(0.90 0.028 65)",
       "selection-hover": "oklch(0.88 0.034 65)"
     },
@@ -141,9 +143,10 @@ const HONEY_JSON: &str = r#"{
       "primary-hover": "oklch(0.79 0.09 52)",
       "primary-focus": "oklch(0.86 0.095 52)",
       "primary-foreground": "oklch(0.16 0.03 52)",
-      "focus-fill": "oklch(0.40 0.04 52)",
+      "focus-fill": "oklch(0.38 0.04 52)",
+      "selection-focus": "oklch(0.40 0.04 52)",
       "selection-fill": "oklch(0.341 0.028 65)",
-      "selection-hover": "oklch(0.37 0.034 65)"
+      "selection-hover": "oklch(0.36 0.034 65)"
     }
   }
 }"#;
@@ -155,7 +158,8 @@ const GRAPHITE_JSON: &str = r#"{
       "primary-hover": "oklch(0.26 0 0)",
       "primary-focus": "oklch(0.24 0 0)",
       "primary-foreground": "oklch(0.985 0 0)",
-      "focus-fill": "oklch(0.85 0 0)",
+      "focus-fill": "oklch(0.86 0 0)",
+      "selection-focus": "oklch(0.84 0 0)",
       "selection-fill": "oklch(0.90 0 0)",
       "selection-hover": "oklch(0.88 0 0)"
     },
@@ -164,9 +168,10 @@ const GRAPHITE_JSON: &str = r#"{
       "primary-hover": "oklch(0.85 0 0)",
       "primary-focus": "oklch(0.92 0 0)",
       "primary-foreground": "oklch(0.16 0 0)",
-      "focus-fill": "oklch(0.40 0 0)",
+      "focus-fill": "oklch(0.38 0 0)",
+      "selection-focus": "oklch(0.40 0 0)",
       "selection-fill": "oklch(0.341 0 0)",
-      "selection-hover": "oklch(0.37 0 0)"
+      "selection-hover": "oklch(0.36 0 0)"
     }
   }
 }"#;

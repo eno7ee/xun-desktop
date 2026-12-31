@@ -17,7 +17,9 @@ use xrz_model::{
 use crate::data::DataStore;
 use crate::nav::Nav;
 use crate::session::KernelSession;
-use crate::settings_window::shared::{setting_card, setting_row, setting_row_dynamic_hint};
+use crate::settings_window::shared::{
+    setting_card, setting_row, setting_row_dynamic_hint, target_row,
+};
 use crate::ui::{
     Toasts, Typography, default_button, destructive_button, destructive_color, micro_label_zh,
     mono_family, preference_switch, primary_button_dynamic, radio_chip, radius_tile, success_color,
@@ -57,8 +59,7 @@ struct Outcome {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, PartialEq)]
 enum Failure {
-    EmptyTarget,
-    InvalidTarget,
+    Target(&'static str),
     NoNode,
     Cancelled,
     Timeout(String),
@@ -431,7 +432,13 @@ impl Panel {
                         ))
                 })
                 .into_element(),
-                setting_row("目标", target_input, "").into_element(),
+                target_row("目标", target_input, move || {
+                    self.state.with(|state| match state {
+                        State::Failed(Failure::Target(message)) => Some(*message),
+                        _ => None,
+                    })
+                })
+                .into_element(),
                 setting_row("网络", network_chips, "").into_element(),
                 view()
                     .flex_row()
@@ -569,11 +576,15 @@ impl Panel {
         }
         let to = self.target.get().trim().to_owned();
         if to.is_empty() {
-            self.state.set(State::Failed(Failure::EmptyTarget));
+            self.state.set(State::Failed(Failure::Target(
+                "请输入目标，例如 example.com:443",
+            )));
             return;
         }
         if !valid_explain_target(&to) {
-            self.state.set(State::Failed(Failure::InvalidTarget));
+            self.state.set(State::Failed(Failure::Target(
+                "目标格式无效：请输入 host:port（域名、IPv4 或方括号 IPv6，端口 1–65535），例如 example.com:443 或 [::1]:443。",
+            )));
             return;
         }
 
@@ -843,22 +854,7 @@ fn failure_actions(nav: Nav, retry: Rc<dyn Fn()>) -> AnyElement {
 
 fn explain_failure(failure: Failure, nav: Nav, retry: Rc<dyn Fn()>) -> impl IntoElement {
     match failure {
-        Failure::EmptyTarget => setting_card(vec![
-            text("请输入目标，例如 example.com:443")
-                .text_sm()
-                .text_color(move || theme().muted_foreground)
-                .into_element(),
-            failure_actions(nav, retry),
-        ])
-        .into_element(),
-        Failure::InvalidTarget => setting_card(vec![
-            text("目标格式无效：请输入 host:port（域名、IPv4 或方括号 IPv6，端口 1–65535），例如 example.com:443 或 [::1]:443。")
-                .text_sm()
-                .text_color(destructive_color())
-                .into_element(),
-            failure_actions(nav, retry),
-        ])
-        .into_element(),
+        Failure::Target(_) => failure_actions(nav, retry),
         Failure::NoNode => setting_card(vec![
             text("尚未选择节点。请先在控制台选择节点，草稿会保留。")
                 .text_sm()
@@ -1667,7 +1663,7 @@ mod tests {
             Some(State::Failed(Failure::Cancelled))
         ));
         assert!(cancel_state(&State::Idle).is_none());
-        assert!(cancel_state(&State::Failed(Failure::EmptyTarget)).is_none());
+        assert!(cancel_state(&State::Failed(Failure::Target("请输入目标"))).is_none());
     }
 
     #[test]

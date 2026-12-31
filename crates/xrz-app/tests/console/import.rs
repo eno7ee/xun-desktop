@@ -151,6 +151,15 @@ fn manual_form_fits_small_window_across_protocols() {
         assert!(viewport.origin.y.0 + viewport.size.height.0 <= footer.origin.y.0);
         assert!(footer.origin.y.0 + footer.size.height.0 <= 480.0);
     }
+    let anchors = |app: &Headless| {
+        ["id:m-address", "id:node-import-footer"]
+            .map(|selector| app.screen().layout(selector).unwrap().unwrap().bounds)
+    };
+    let initial = anchors(&app);
+    app.press("role:button[导入]").unwrap();
+    app.wait_for("text:REALITY 需要公钥 pbk").unwrap();
+    assert_eq!(anchors(&app), initial);
+    common::assert_dialog_actions(&app, "id:node-import-card", &["取消", "导入"]);
     app.press("text:取消").unwrap();
     app.wait_for_gone("id:node-import-card", Duration::from_secs(10))
         .unwrap();
@@ -180,6 +189,146 @@ fn assert_manual_error(app: &Headless, selector: &str, message: &str, invalid: b
 }
 
 #[test]
+fn link_preview_keeps_input_origin_and_footer_stable() -> Result<(), String> {
+    let _data = common::DataDirGuard::acquire("link-preview-layout");
+    let mut app = common::desktop_app();
+    app.wait_for("已停止")?;
+    open_import_dialog(&mut app);
+    app.wait_for("id:paste-input")?;
+    let positions = |app: &Headless| {
+        [
+            "id:node-import-card",
+            "id:paste-input",
+            "id:node-import-footer",
+        ]
+        .map(|id| app.screen().layout(id).unwrap().unwrap().bounds.origin)
+    };
+    let initial = positions(&app);
+    let batch = format!("{TOKYO_LINK}\ninvalid");
+    for (input, preview) in [
+        ("invalid", "text:/链接解析失败/"),
+        (TOKYO_LINK, "text:tokyo.example.com:443"),
+        (batch.as_str(), "text:共 2 行 · 可导入 1 行"),
+    ] {
+        app.paste("id:paste-input", &nsh_core::PasteEvent::new(input))?;
+        app.wait_for(preview)?;
+        assert_eq!(positions(&app), initial);
+        app.clear("id:paste-input")?;
+        app.wait_for_gone(preview, Duration::from_secs(3))?;
+        assert_eq!(positions(&app), initial);
+    }
+    Ok(())
+}
+
+#[test]
+fn short_reality_form_keeps_uuid_stable_during_validation() -> Result<(), String> {
+    let _data = common::DataDirGuard::acquire("manual-uuid-layout");
+    for scale in [1., 1.5] {
+        for network in ["TCP", "XHTTP"] {
+            let mut config = common::desktop_config(Root::of::<xrz_app::App>());
+            config.environment.font_scale = scale;
+            let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+            app.wait_for("已停止")?;
+            app.set_viewport(nsh_core::Size::new(
+                nsh_core::Points(640.),
+                nsh_core::Points(480.),
+            ))?;
+            open_import_dialog(&mut app);
+            app.press("text:手动填写")?;
+            choose_manual_setting(&mut app, "m-network", network);
+            choose_manual_setting(&mut app, "m-security", "REALITY");
+            app.settle();
+            let bounds =
+                |app: &Headless, id: &str| app.screen().layout(id).unwrap().unwrap().bounds;
+            let anchors = |app: &Headless| {
+                ["id:m-address", "id:m-uuid", "id:node-import-footer"].map(|id| bounds(app, id))
+            };
+            let initial = anchors(&app);
+            let check = |app: &Headless| {
+                assert_eq!(anchors(app), initial, "{network}，字号 {scale}");
+                common::assert_dialog_actions(app, "id:node-import-card", &["取消", "导入"]);
+            };
+            app.press("role:button[导入]")?;
+            app.wait_for("text:UUID 不能为空")?;
+            check(&app);
+            app.type_text("id:m-port", "0")?;
+            let zero = "端口不能为 0：请填写服务器的实际端口";
+            assert_manual_error(&app, "id:m-port", zero, true);
+            assert!(bounds(&app, &format!("text:{zero}")).bottom() <= initial[1].top());
+            check(&app);
+            app.type_text("id:m-address", "192.0.2.42")?;
+            check(&app);
+            app.clear("id:m-port")?;
+            app.type_text("id:m-port", "8443")?;
+            check(&app);
+            app.clear("id:m-address")?;
+            app.wait_for("text:地址不能为空")?;
+            check(&app);
+            app.type_text("id:m-address", "192.0.2.42")?;
+            app.press_key("tab")?;
+            app.press_key("tab")?;
+            app.press_key("a")?;
+            assert_eq!(app.screen().input_text("id:m-uuid")?, Some("a"));
+            check(&app);
+            if bounds(&app, "id:m-fp").bottom() > bounds(&app, "id:manual-form-scroll").bottom() {
+                app.scroll("id:manual-form-scroll", nsh_core::Points(800.))?;
+            }
+            app.settle();
+            assert!(
+                bounds(&app, "id:m-fp").is_contained_within(&bounds(&app, "id:manual-form-scroll"))
+            );
+            assert_eq!(bounds(&app, "id:node-import-footer"), initial[2]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn manual_protocol_conflicts_keep_the_form_in_place_at_large_type() -> Result<(), String> {
+    let _data = common::DataDirGuard::acquire("manual-protocol-layout");
+    let mut config = common::desktop_config(Root::of::<xrz_app::App>());
+    config.environment.font_scale = 1.5;
+    let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+    app.wait_for("已停止")?;
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(560.),
+        nsh_core::Points(720.),
+    ))?;
+    open_import_dialog(&mut app);
+    app.press("text:手动填写")?;
+    choose_manual_setting(&mut app, "m-network", "XHTTP");
+    choose_manual_setting(&mut app, "m-security", "REALITY");
+    let message = "REALITY 只能搭配 TCP 传输；ws/httpupgrade 等场景应使用 TLS";
+    assert_manual_error(&app, "id:m-security", message, false);
+    let anchors = |app: &Headless| {
+        [
+            "id:m-address",
+            "id:m-uuid",
+            "id:m-pbk",
+            "id:node-import-footer",
+        ]
+        .map(|selector| {
+            app.screen()
+                .layout(selector)
+                .unwrap()
+                .unwrap()
+                .bounds
+                .origin
+        })
+    };
+    app.settle();
+    let initial = anchors(&app);
+    app.press("role:button[导入]")?;
+    app.wait_for("text:REALITY 需要公钥 pbk")?;
+    assert_manual_error(&app, "id:m-security", message, true);
+    assert_eq!(anchors(&app), initial);
+    app.type_text("id:m-address", "192.0.2.42")?;
+    app.type_text("id:m-port", "8443")?;
+    assert_eq!(anchors(&app), initial);
+    Ok(())
+}
+
+#[test]
 fn import_dialog_manual_errors_land_on_their_fields() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-manual-errors");
@@ -195,17 +344,32 @@ fn import_dialog_manual_errors_land_on_their_fields() {
     let address = "地址不能为空";
     let port = "端口需为 1–65535 的数字";
     let uuid = "UUID 不能为空";
+    let positions = |app: &Headless| {
+        [
+            "id:m-address",
+            "id:m-port",
+            "id:m-uuid",
+            "id:m-network",
+            "id:node-import-footer",
+        ]
+        .map(|id| app.screen().layout(id).unwrap().unwrap().bounds.origin)
+    };
+    app.settle();
+    let initial = positions(&app);
     assert_manual_error(&app, "id:m-address", address, false);
     app.press("text:导入").unwrap();
+    assert_eq!(positions(&app), initial);
     assert_manual_error(&app, "id:m-address", address, true);
     assert_manual_error(&app, "id:m-port", port, true);
     assert_manual_error(&app, "id:m-uuid", uuid, true);
 
     app.type_text("id:m-address", "192.0.2.10").unwrap();
+    assert_eq!(positions(&app), initial);
     assert_manual_error(&app, "id:m-address", address, false);
     assert_manual_error(&app, "id:m-port", port, true);
     assert_manual_error(&app, "id:m-uuid", uuid, true);
     app.type_text("id:m-port", "8443").unwrap();
+    assert_eq!(positions(&app), initial);
     assert_manual_error(&app, "id:m-port", port, false);
     let malformed = "UUID 格式不对：应为 8-4-4-4-12 的十六进制（连字符可有可无）";
     app.type_text("id:m-uuid", "b831381d").unwrap();
@@ -213,6 +377,7 @@ fn import_dialog_manual_errors_land_on_their_fields() {
     app.type_text("id:m-uuid", "-6324-4d53-ad4f-8cda48b30811")
         .unwrap();
     assert_manual_error(&app, "id:m-uuid", malformed, false);
+    assert_eq!(positions(&app), initial);
     assert_eq!(app.screen().count("text:UUID 不能为空").unwrap(), 0);
     choose_manual_setting(&mut app, "m-network", "WS");
     choose_manual_setting(&mut app, "m-flow", "Vision");

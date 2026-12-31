@@ -291,6 +291,17 @@ fn report_actions_wrap_inside_the_dialog_without_losing_the_submit_button() {
     app.wait_for("id:diagnostic-probe-action").unwrap();
     assert!(!app.screen().enabled("id:diagnostic-probe-action").unwrap());
     app.wait_for("role:button[预览报告…]").unwrap();
+    assert!(
+        app.screen()
+            .layout("role:button[预览报告…]")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size
+            .height
+            .0
+            >= 32.
+    );
     app.press("role:button[预览报告…]").unwrap();
     app.wait_for("id:diagnostic-preview").unwrap();
     for (width, scale) in [(960., 1.), (450., 1.), (400., 1.5)] {

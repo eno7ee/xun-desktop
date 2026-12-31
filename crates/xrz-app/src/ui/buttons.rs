@@ -317,7 +317,7 @@ pub(crate) fn quiet_button(
     button_shell()
         .on_press(move |_: &nsh_ui::PressEvent| on_press())
         .px_2()
-        .min_h(px(28.0))
+        .min_h(px(super::COMPACT_CONTROL_HEIGHT))
         .items_center()
         .justify_center()
         .rounded(|| px(super::radius_tile()))

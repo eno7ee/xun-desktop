@@ -168,7 +168,7 @@ pub(crate) fn segmented_choice<T: Copy + PartialEq + 'static, const N: usize>(
                         .indicator_style(|s| s.hidden())
                         .gap_0()
                         .min_w(px(48.0))
-                        .min_h(px(30.0))
+                        .min_h(px(super::COMPACT_CONTROL_HEIGHT))
                         .px_2()
                         .py_1()
                         .items_center()

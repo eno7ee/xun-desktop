@@ -961,14 +961,35 @@ fn general_switches_save_immediately() {
     );
 
     let scope = "text:/系统代理单独开启/";
+    let positions = |app: &Headless| {
+        ["role:switch[打开应用时启动内核]", "text:关闭主窗口"]
+            .map(|id| app.screen().layout(id).unwrap().unwrap().bounds)
+    };
+    let initial = positions(&app);
+    for name in ["退出应用", "隐藏到托盘"] {
+        let selector = format!("role:radio[关闭主窗口：{name}]");
+        assert!(
+            app.screen()
+                .layout(&selector)
+                .unwrap()
+                .unwrap()
+                .bounds
+                .size
+                .height
+                .0
+                >= 32.
+        );
+    }
     assert_eq!(app.screen().count(scope), Ok(0));
     app.press("label:打开应用时启动内核").unwrap();
     wait_settings(&dir, "开启后应即时落盘", |s| s.auto_connect);
     app.wait_for_within(scope, Duration::from_secs(5)).unwrap();
+    assert_eq!(positions(&app), initial);
 
     app.press("label:打开应用时启动内核").unwrap();
     wait_settings(&dir, "关闭后也应即时落盘", |s| !s.auto_connect);
     app.wait_for_gone(scope, Duration::from_secs(5)).unwrap();
+    assert_eq!(positions(&app), initial);
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {

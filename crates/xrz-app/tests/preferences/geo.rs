@@ -1042,6 +1042,9 @@ fn run_geo_cancel_case(
     assert_eq!(app.screen().enabled("id:geo-action-geosite"), Ok(false));
     assert_eq!(app.screen().enabled("id:geo-action-geoip"), Ok(false));
     app.press("取消下载").unwrap();
+    assert_eq!(app.screen().enabled("id:geo-all"), Ok(false));
+    assert_eq!(app.screen().count("id:geo-all >> text:正在取消"), Ok(1));
+    assert_eq!(app.screen().count("text:已取消下载"), Ok(0));
     release_tx.send(()).expect("放行下载");
     app.wait_for_within("text:已取消下载", Duration::from_secs(10))
         .unwrap();

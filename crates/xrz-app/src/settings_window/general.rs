@@ -23,14 +23,16 @@ pub fn general_section() -> impl IntoElement {
                 setting_row_dynamic_hint(
                     "打开应用时启动内核",
                     auto_connect_switch(data.clone(), toasts.clone()),
-                    when(
-                        {
-                            let data = data.clone();
-                            move || data.settings().auto_connect
-                        },
-                        || crate::ui::meta_text("使用上次节点 · 系统代理单独开启"),
-                    )
-                    .into_element(),
+                    {
+                        let data = data.clone();
+                        let hidden = computed(move || !data.settings().auto_connect);
+                        text("使用上次节点 · 系统代理单独开启")
+                            .ui_hint()
+                            .text_color(|| theme().muted_foreground)
+                            .accessibility_elements_hidden(hidden)
+                            .style_when(hidden, |s| s.invisible())
+                            .into_element()
+                    },
                 )
                 .into_element(),
                 crate::ui::hairline().into_element(),

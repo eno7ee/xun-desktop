@@ -15,7 +15,7 @@ use xrz_model::{DnsPrefs, QueryStrategy, RoutingPrefs};
 use crate::data::DataStore;
 use crate::nav::Nav;
 use crate::session::KernelSession;
-use crate::settings_window::shared::{setting_card, setting_row};
+use crate::settings_window::shared::{setting_card, setting_row, target_row};
 use crate::ui::{
     IconName, Typography, default_button, destructive_button, destructive_color, disclosure_button,
     icon_dynamic, micro_label_zh, mono_family, primary_button_dynamic, radius_tile, warning_color,
@@ -50,8 +50,7 @@ struct Outcome {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, PartialEq)]
 enum Failure {
-    EmptyTarget,
-    InvalidTarget,
+    Target(&'static str),
     SystemResolution,
     ServerUnavailable(usize),
     Cancelled,
@@ -232,7 +231,13 @@ impl Panel {
             .flex_col()
             .gap_3()
             .child(setting_card(vec![
-                setting_row("目标域名", target_input, "").into_element(),
+                target_row("目标域名", target_input, move || {
+                    self.state.with(|state| match state {
+                        State::Failed(Failure::Target(message)) => Some(*message),
+                        _ => None,
+                    })
+                })
+                .into_element(),
                 view()
                     .style_with(move |s| if has_servers() { s } else { s.hidden() })
                     .child(setting_row("下次测试范围", scope_select, ""))
@@ -412,11 +417,15 @@ impl Panel {
         }
         let target = self.target.get().trim().to_owned();
         if target.is_empty() {
-            self.state.set(State::Failed(Failure::EmptyTarget));
+            self.state.set(State::Failed(Failure::Target(
+                "请输入域名后再诊断，例如 example.com。",
+            )));
             return;
         }
         if !valid_target(&target) {
-            self.state.set(State::Failed(Failure::InvalidTarget));
+            self.state.set(State::Failed(Failure::Target(
+                "请输入域名（不带协议、端口或路径），例如 example.com。",
+            )));
             return;
         }
 
@@ -729,24 +738,7 @@ fn failure_hint() -> AnyElement {
 
 fn failure_card(failure: Failure, nav: Nav, retry: Rc<dyn Fn()>) -> impl IntoElement {
     match failure {
-        Failure::EmptyTarget => setting_card(vec![
-            text("请输入域名后再诊断，例如 example.com。")
-                .text_sm()
-                .text_color(move || theme().muted_foreground)
-                .into_element(),
-            failure_hint(),
-            failure_actions(nav, retry),
-        ])
-        .into_element(),
-        Failure::InvalidTarget => setting_card(vec![
-            text("请输入域名（不带协议、端口或路径），例如 example.com。")
-                .text_sm()
-                .text_color(destructive_color())
-                .into_element(),
-            failure_hint(),
-            failure_actions(nav, retry),
-        ])
-        .into_element(),
+        Failure::Target(_) => setting_card(vec![failure_hint(), failure_actions(nav, retry)]).into_element(),
         Failure::SystemResolution => {
             let message = DiagnosticError::SystemResolution.message();
             setting_card(vec![
