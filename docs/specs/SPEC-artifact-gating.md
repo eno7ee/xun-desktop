@@ -6,6 +6,7 @@
 
 - `linux` 与 `windows` 在 PR、手动运行和标签推送时独立并行检查。`linux-bundle`、`windows-bundle` 与按需运行的 `macos` 仅在同一次工作流的 `linux` 与 `windows` 两个 job 均成功结束后开始；任一失败、取消或跳过时不构建、不下载 sidecar、不上传正式产物。
 - 推送 `vX.Y.Z` 构建全部平台。`vX.Y.Z-preview.N`（N 为无前导零的正整数）只构建 Windows x64 未签名预览版。标签必须与应用版本完全一致。手动 dispatch 只上传 artifact，默认 Linux 双架构和 Windows，可选单个平台或 Linux 单架构，macOS 需勾选。没有选中任何平台时拒绝运行。每次候选构建均重跑检查，不复用同名历史 check-run。不得用 `always()` 绕过依赖失败。
+- [桌面版本规则](../release/desktop.md#版本号与构建号)：发布预检要求 `nsh.json`、应用清单、锁文件和变更日志首节版本一致，构建号与首节一致。版本和构建号均须高于上个日志版本，预览序号按数字比较，同版本正式版排在预览之后。Windows 数字文件版本四段不得溢出。
 - 分支 push 不触发远程 CI。PR 仍按 `pull_request` 事件检查，包括纯文档改动，同一 PR 的新运行取消进行中的旧运行，不打包。
 - 手动构建 Windows 时可勾选 `windows_test` 生成未签名测试包，不读取 Windows 签名凭据、不签名、不发布。默认关闭，不影响发布标签的签名要求。
 - 手动 `fast` 默认关闭。开启后对所选平台仅更改 NSH runner 的编译配置，强制测试包，不读取签名和公证凭据。保留两个检查、内核、资源与平台归档验收。artifact 名加 `fast-` 前缀并附 `FAST-BUILD.txt`，不符合候选清单。标签始终使用正式配置。

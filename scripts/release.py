@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import tomllib
 import zipfile
 
 import check_nsh_package as nsh
@@ -23,11 +24,47 @@ MAC_GEO_PREFIX = "XUN Desktop.app/Contents/Resources/geo/"
 KERNEL_NAMES = ("xun", "xun.exe", "xray-rs", "xray-rs.exe")
 
 
-def preflight(root, tag):
-    version = nsh.load_config(root / "nsh.json")["version"]
+def version_order(version, tag=None):
     validate_version(version, tag)
+    base, _, preview = version.partition("-preview.")
+    parts = tuple(map(int, base.split(".")))
+    if max(parts) > 65535:
+        raise ValueError("Windows file version components must fit in 16 bits")
+    return parts, not preview, int(preview or 0)
+
+
+def check_changelog(text, version, build, tag=None):
+    current_order = version_order(version, tag)
+    sections = re.split(r"^## +", text, maxsplit=3, flags=re.MULTILINE)[1:3]
+    if len(sections) != 2:
+        raise ValueError("CHANGELOG.md must include the current and previous releases")
+    entries = []
+    for section in sections:
+        heading, _, body = section.partition("\n")
+        number = re.search(r"\(build ([1-9][0-9]*)\)", body.lstrip().partition("\n")[0])
+        if not number:
+            raise ValueError(f"missing build number in CHANGELOG.md: {heading}")
+        entries.append((heading.strip(), int(number[1])))
+    current, (previous, previous_build) = entries
+    if current != (version, build):
+        raise ValueError("CHANGELOG.md version or build differs from nsh.json")
+    if current_order <= version_order(previous) or build <= previous_build:
+        raise ValueError("version and build must both increase from the previous release")
+
+
+def preflight(root, tag):
+    config = nsh.load_config(root / "nsh.json")
+    version = config["version"]
+    build = config.get("build")
+    if build is None or build > 65535:
+        raise ValueError("Windows file version requires an explicit build between 1 and 65535")
+    check_changelog((root / "CHANGELOG.md").read_text(encoding="utf-8"), version, build, tag)
     if version != nsh.manifest_version(root / "crates/xrz-app/Cargo.toml"):
         raise ValueError("nsh.json and xrz-app versions differ")
+    with (root / "Cargo.lock").open("rb") as stream:
+        packages = tomllib.load(stream)["package"]
+    if [p["version"] for p in packages if p["name"] == "xrz-app"] != [version]:
+        raise ValueError("Cargo.lock must contain the matching xrz-app version exactly once")
     kernel = (root / "KERNEL_VERSION").read_text().strip()
     if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", kernel):
         raise ValueError("invalid KERNEL_VERSION")

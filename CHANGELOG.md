@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1-preview.4
+## 0.3.0-preview.1
 
 - Windows x64 unsigned preview (build 9). The portable ZIP includes XUN 0.7.0 and the starter GeoSite database.
 - Start or cancel a node check from the Diagnostics overview. Use notification actions to open Diagnostics or review system proxy settings.
