@@ -245,6 +245,74 @@ fn current_failure(session: KernelSession) -> impl IntoElement {
     })
 }
 
+fn probe_action() -> impl IntoElement {
+    let data = use_context::<crate::data::DataStore>().expect("DataStore");
+    let probes = use_context::<crate::probes::ProbeService>().expect("ProbeService");
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let flow = use_context::<crate::switch::SwitchFlow>().expect("SwitchFlow");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    let settings = data.clone();
+    let selected = computed(move || settings.current_node().map(|node| node.id));
+    let running =
+        computed(move || selected.with(|id| id.as_ref().is_some_and(|id| probes.is_inflight(id))));
+    let target = data.clone();
+    let busy = flow.clone();
+    let exiting = session.clone();
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            text(move || {
+                if selected.get().is_none() {
+                    return "请先在控制台选择节点".to_owned();
+                }
+                format!(
+                    "下次检测：{}",
+                    ui::latency::probe_target(target.settings().probe.mode)
+                )
+            })
+            .ui_hint()
+            .text_color(|| theme().muted_foreground)
+            .flex_1()
+            .min_w_0(),
+        )
+        .child(
+            ui::compact_button(
+                move || {
+                    if running.get() {
+                        "取消检测"
+                    } else {
+                        "检测所选节点"
+                    }
+                },
+                move || {
+                    selected.get().is_some()
+                        && !exiting.is_exiting()
+                        && (running.get() || busy.pending().is_none())
+                },
+                move || {
+                    let Some(node) = data.current_node() else {
+                        return;
+                    };
+                    if running.get() {
+                        probes.cancel_node(&node.id);
+                    } else {
+                        crate::probes::request(
+                            &probes,
+                            &node,
+                            &session,
+                            &data,
+                            &toasts,
+                            flow.pending().is_some(),
+                        );
+                    }
+                },
+            )
+            .test_id("diagnostic-probe-action"),
+        )
+}
+
 pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
     let snapshot = computed(move || source.capture());
     let session = use_context::<KernelSession>().expect("KernelSession");
@@ -287,6 +355,7 @@ pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
                     })
                 })
                 .into_element(),
+                probe_action().into_element(),
             ],
         )
         .into_element(),

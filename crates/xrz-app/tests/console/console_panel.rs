@@ -265,11 +265,19 @@ fn panel_lists_and_filters_nodes() {
             .unwrap()
             .bounds
     };
+    let expanded = |app: &Headless| {
+        app.screen()
+            .accessibility_state("id:toggle-search")
+            .unwrap()
+            .expanded
+    };
     let before = trigger_bounds(&app);
+    assert_eq!(expanded(&app), Some(false));
     app.press("role:button[搜索节点]").unwrap();
     app.wait_for_within("role:button[收起并清空搜索]", Duration::from_secs(5))
         .unwrap();
     assert_eq!(trigger_bounds(&app), before);
+    assert_eq!(expanded(&app), Some(true));
     app.type_text(SEARCH, "日本").unwrap();
     app.wait_for_within("text:日本 02", Duration::from_secs(10))
         .unwrap();
@@ -293,12 +301,25 @@ fn panel_lists_and_filters_nodes() {
     );
     app.press("role:button[清空搜索]").unwrap();
     assert_eq!(app.screen().input_text(SEARCH).unwrap(), Some(""));
+    assert_eq!(expanded(&app), Some(true));
     app.wait_for_within("text:香港 01", Duration::from_secs(10))
         .unwrap();
     assert!(
         app.screen().count("text:香港 01").unwrap() >= 2,
         "清空搜索后行恢复（舞台 + 面板行）"
     );
+    app.type_text(SEARCH, "日本").unwrap();
+    assert_eq!(app.screen().input_text(SEARCH).unwrap(), Some("日本"));
+    assert_eq!(app.screen().count("text:日本 02").unwrap(), 1);
+
+    app.press("role:button[收起并清空搜索]").unwrap();
+    app.wait_for_within("role:button[搜索节点]", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(expanded(&app), Some(false));
+    app.wait_for_gone(SEARCH, Duration::from_secs(5)).unwrap();
+    app.press("role:button[搜索节点]").unwrap();
+    app.wait_for(SEARCH).unwrap();
+    assert_eq!(app.screen().input_text(SEARCH).unwrap(), Some(""));
 
     let _ = std::fs::remove_dir_all(&data_dir);
 }

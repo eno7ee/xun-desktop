@@ -1,6 +1,6 @@
 # 贡献指南
 
-从 `main` 创建短分支，一个 PR 聚焦一项改动。提交前按[验证说明](docs/verification.md)安装 `.githooks` 并完成对应门禁。PR 通过 Linux 与 Windows 检查后 Squash Merge。版本标签只能指向验收通过的 `main` 提交，正式发行遵守[签名与公证要求](docs/release/signing.md)。
+从 `main` 创建短分支，一个 PR 聚焦一项改动。提交前按[验证说明](docs/verification.md)安装 `.githooks` 并完成对应门禁。PR 通过 Linux 与 Windows 检查后 Squash Merge。按[桌面端发版流程](docs/release/desktop.md)准备版本、推送标签并核验下载。版本标签只能指向验收通过的 `main` 提交，正式发行遵守[签名与公证要求](docs/release/signing.md)。
 
 ## OpenCode（可选）
 

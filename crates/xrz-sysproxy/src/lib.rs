@@ -1,5 +1,6 @@
 use core::fmt;
 
+use sha2::{Digest, Sha256};
 use xrz_share::default_bypass;
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -56,7 +57,42 @@ pub enum ProxySnapshot {
     },
 }
 
+fn hash_text(hash: &mut Sha256, text: &str) {
+    hash.update((text.len() as u64).to_be_bytes());
+    hash.update(text.as_bytes());
+}
+
 impl ProxySnapshot {
+    pub fn fingerprint(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update([u8::from(self.enabled())]);
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Gnome(state) => {
+                hash.update(b"gnome");
+                state.hash_fields(&mut hash);
+            }
+            Self::Windows {
+                server_raw,
+                bypass_raw,
+                ..
+            } => {
+                hash.update(b"windows");
+                for field in [server_raw, bypass_raw] {
+                    hash.update([u8::from(field.is_some())]);
+                    if let Some(text) = field {
+                        hash_text(&mut hash, text);
+                    }
+                }
+            }
+            Self::MacOs { state_raw, .. } => {
+                hash.update(b"macos");
+                hash_text(&mut hash, state_raw);
+            }
+        }
+        format!("v1:{:x}", hash.finalize())
+    }
+
     pub fn enabled(&self) -> bool {
         match self {
             #[cfg(target_os = "linux")]
@@ -276,6 +312,25 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fingerprint_preserves_platform_and_optional_field_boundaries() {
+        let windows = |server: &str, bypass: Option<&str>| {
+            ProxySnapshot::Windows {
+                enabled: true,
+                server_raw: Some(server.into()),
+                bypass_raw: bypass.map(String::from),
+            }
+            .fingerprint()
+        };
+        assert_ne!(windows("ab", Some("c")), windows("a", Some("bc")));
+        assert_ne!(windows("abc", None), windows("abc", Some("")));
+        let mac = ProxySnapshot::MacOs {
+            enabled: true,
+            state_raw: "abc".into(),
+        };
+        assert_ne!(mac.fingerprint(), windows("abc", None));
+    }
 
     #[test]
     fn single_http_address_has_explicit_protocol() {

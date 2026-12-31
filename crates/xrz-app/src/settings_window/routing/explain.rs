@@ -296,7 +296,7 @@ impl Panel {
             self.invalidate();
         })
         .submit_behavior(SubmitBehavior::Submit)
-        .on_submit(move |_: &str| {
+        .on_submit(move |_: &String| {
             submitted.replace(true);
             submit_run();
         })
@@ -982,7 +982,8 @@ fn disclosure(open: Signal<bool>, show: &'static str, hide: &'static str) -> imp
         || true,
         move || open.update(|v| *v = !*v),
     )
-    .expanded(move || Some(open.get()))
+    .expandable(true)
+    .expanded(move || open.get())
 }
 
 fn explain_conclusion(

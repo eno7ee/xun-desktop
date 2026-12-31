@@ -7,9 +7,12 @@ use nsh_core::prelude::*;
 use nsh_core::time::{Instant, now};
 
 use crate::AppServices;
+use crate::nav::SettingsSection;
 use crate::session::{FailureOrigin, Phase};
 
 const ALERT_ID: &str = "xun-desktop.connection";
+const DIAGNOSTICS: &str = "view-diagnostics";
+const CHECK_PROXY: &str = "check-proxy";
 const COOLDOWN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +37,23 @@ impl Alert {
             Self::StopUnconfirmed => ("内核停止未确认", "内核可能仍在运行，请打开应用重试停止。"),
             Self::Proxy => ("系统代理需要恢复", "请打开应用检查系统代理设置并重试还原。"),
         };
-        Notification::new(ALERT_ID, title, body).silent(true)
+        let notification = Notification::new(ALERT_ID, title, body).silent(true);
+        match self {
+            Self::Kernel | Self::StopUnconfirmed => notification.action(DIAGNOSTICS, "查看诊断"),
+            Self::Proxy => notification.action(CHECK_PROXY, "核对代理"),
+        }
+    }
+}
+
+fn destination(
+    action: Option<&str>,
+    kernel: Option<Alert>,
+    recovery: bool,
+) -> Option<SettingsSection> {
+    match action {
+        Some(DIAGNOSTICS) if kernel.is_some() && !recovery => Some(SettingsSection::Diagnostics),
+        Some(CHECK_PROXY) if recovery => Some(SettingsSection::Network),
+        _ => None,
     }
 }
 
@@ -80,6 +99,7 @@ pub(crate) fn observe(services: &AppServices) {
     if !is_desktop() {
         return;
     }
+    let press_services = services.clone();
     let services = services.clone();
     let pending = Cell::new(None::<(Alert, Spawned<()>)>);
     let policy = RefCell::new(Policy::default());
@@ -109,11 +129,24 @@ pub(crate) fn observe(services: &AppServices) {
             pending.set(Some((alert, spawn(deliver(alert)))));
         }
     });
-    spawn(async {
+    spawn(async move {
+        let services = press_services;
         loop {
-            let id = next_notification_press().await;
-            if id == ALERT_ID {
-                crate::focus_main_window();
+            let press = next_notification_press().await;
+            if press.id != ALERT_ID {
+                continue;
+            }
+            crate::focus_main_window();
+            if services.data.settings().background_alerts
+                && !services.nav.sharing()
+                && !services.session.is_exiting()
+                && let Some(target) = destination(
+                    press.action.as_deref(),
+                    Alert::for_kernel(&services.session.phase()),
+                    services.proxy.needs_recovery(),
+                )
+            {
+                services.nav.open_settings_at(target);
             }
         }
     });
@@ -132,6 +165,29 @@ async fn deliver(alert: Alert) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_buttons_only_navigate_for_a_current_alert() {
+        for alert in [Alert::Kernel, Alert::StopUnconfirmed, Alert::Proxy] {
+            let notification = alert.notification();
+            assert_eq!(notification.actions.len(), 1);
+            let action = Some(notification.actions[0].id.as_str());
+            let proxy = alert == Alert::Proxy;
+            let kernel = (!proxy).then_some(alert);
+            assert_eq!(
+                destination(action, kernel, proxy),
+                Some(if proxy {
+                    SettingsSection::Network
+                } else {
+                    SettingsSection::Diagnostics
+                })
+            );
+            assert_eq!(destination(action, None, false), None);
+            assert_eq!(destination(action, Some(Alert::Kernel), !proxy), None);
+            assert_eq!(destination(None, kernel, proxy), None);
+            assert_eq!(destination(Some("unknown"), kernel, proxy), None);
+        }
+    }
 
     #[test]
     fn failed_reclaim_is_not_an_exit_notification() {

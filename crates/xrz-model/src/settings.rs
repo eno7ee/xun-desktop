@@ -58,6 +58,8 @@ impl SysProxyProtocols {
 pub struct SysProxyPrefs {
     pub enabled: bool,
     pub pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_fingerprint: Option<String>,
     pub protocols: SysProxyProtocols,
     pub bypass: Vec<String>,
 }
@@ -67,6 +69,7 @@ impl Default for SysProxyPrefs {
         Self {
             enabled: false,
             pending: false,
+            applied_fingerprint: None,
             protocols: SysProxyProtocols::default(),
             bypass: xrz_share::default_bypass(),
         }

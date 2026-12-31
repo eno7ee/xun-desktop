@@ -207,7 +207,7 @@ fn host_menu(
             prefs.remove_host(index);
         });
     });
-    let m = crate::ui::menu_popup(nsh_base::menu().offset(px(4.0)), None);
+    let m = crate::ui::dropdown_menu(Align::Start, None);
     m.trigger(super::row_menu_trigger())
         .child(edit)
         .child(crate::ui::menu_separator())

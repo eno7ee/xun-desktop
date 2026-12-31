@@ -1803,9 +1803,7 @@ fn keyboard_submission_tabs_through_results_and_returns_from_report_menu() {
     let dir = TempDir(dir);
     let kernel = write_fake_kernel(&dir.0, &dir.0.join("args"), FAKE_EMPTY_RULES_JSON);
     guard.set_kernel(&kernel);
-    let mut config = EngineConfig::new(Root::of::<xrz_app::App>());
-    config.environment.os = nsh_core::platform::Os::Linux;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = common::desktop_app();
     let wait = Duration::from_secs(5);
     app.wait_for_within("编辑规则…", wait).unwrap();
     app.press("编辑规则…").unwrap();
@@ -2586,9 +2584,7 @@ fn explain_result_invalidates_when_node_library_changes() {
     let kernel = write_fake_kernel_split(&dir.0, &version_log, &args_log, FAKE_EXPLAIN_JSON);
     guard.set_kernel(&kernel);
 
-    let mut config = EngineConfig::new(Root::of::<xrz_app::App>());
-    config.environment.os = nsh_core::platform::Os::Linux;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("id:console-menu", Duration::from_secs(10))
         .unwrap();
     app.press("id:console-menu").unwrap();

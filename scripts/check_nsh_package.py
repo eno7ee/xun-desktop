@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the output of `nsh package` against the app's nsh.json.
 
-The expected layout follows nsh 0.11.1: Windows writes `<name>/<name>.exe`,
+The expected layout follows nsh 0.12.0: Windows writes `<name>/<name>.exe`,
 `nsh/icon.ico` and `<name>.zip`; Linux writes `<name>/<executable>`,
 desktop/AppStream metadata and `<name>.tar.gz`.
 

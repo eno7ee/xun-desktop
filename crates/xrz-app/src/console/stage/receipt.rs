@@ -274,7 +274,7 @@ pub(super) fn fact_latency() -> impl IntoElement {
                     .text_xs()
                     .tabular_nums()
                     .accessibility_description(recorded_at.clone())
-                    .tooltip(crate::ui::reading_tooltip(recorded_at))
+                    .tooltip(crate::ui::hover_tooltip(recorded_at))
                     .text_color(move || theme().muted_foreground),
                 );
             }
@@ -435,7 +435,7 @@ pub(super) fn layer_readings(
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .tooltip(crate::ui::reading_tooltip(description.clone()))
+                .tooltip(crate::ui::hover_tooltip(description.clone()))
                 .child(
                     view()
                         .w_full()
@@ -506,7 +506,7 @@ fn dns_line(outcome: &DnsOutcome, subdued: impl Fn() -> bool + Copy + 'static) -
     let failed = dns_failed(outcome);
     text(literal_family(outcome).unwrap_or(&summary).to_owned())
         .accessibility_description(summary.clone())
-        .tooltip(crate::ui::reading_tooltip(summary))
+        .tooltip(crate::ui::hover_tooltip(summary))
         .test_id("probe-dns")
         .text_xs()
         .font_family(mono_family)

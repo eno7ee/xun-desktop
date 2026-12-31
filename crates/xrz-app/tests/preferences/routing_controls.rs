@@ -613,6 +613,8 @@ fn fixed_outlet_picker_distinguishes_names_and_clears_on_non_proxy() {
         .unwrap();
     app.press("编辑规则…").unwrap();
     settle(&mut app, "id:rule-pattern");
+    app.wait_for_gone("role:menuitem[编辑规则…]", Duration::from_secs(10))
+        .unwrap();
     app.press("id:rule-fixed-node-follow").unwrap();
     settle(&mut app, "id:rule-fixed-node >> text:跟随当前节点");
     app.press("id:rule-fixed-node").unwrap();
@@ -824,6 +826,49 @@ fn sniffing_can_be_preconfigured_in_global_mode_with_rules_only_note() {
         |settings| settings.routing.sniffing,
     );
     assert_eq!(saved.routing.mode, RoutingMode::Global);
+}
+
+#[test]
+fn fixed_outlet_picker_resets_query_after_close_and_reopen() {
+    let _guard = EnvGuard::acquire();
+    let _dir = preset_with_nodes(
+        "routing-controls-fixed-reset",
+        Settings::default(),
+        &["东京", "东京", "香港"],
+    );
+    let mut app = start_app();
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(1000.0),
+        nsh_core::Points(1300.0),
+    ))
+    .unwrap();
+    settle(&mut app, "id:routing-rule-row");
+    app.press("添加规则").unwrap();
+    settle(&mut app, "id:rule-pattern");
+    let search = "label:搜索已保存节点";
+    for (query, key) in [
+        ("不存在的节点", "escape"),
+        ("东京", "enter"),
+        ("香港", "escape"),
+    ] {
+        app.press("id:rule-fixed-node").unwrap();
+        settle(&mut app, "id:rule-fixed-node-search >> text:香港");
+        assert_eq!(app.screen().input_text(search).unwrap(), Some(""));
+        app.type_text(search, query).unwrap();
+        assert_eq!(app.screen().input_text(search).unwrap(), Some(query));
+        app.press_key(key).unwrap();
+        app.wait_for_gone("id:rule-fixed-node-search", Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:rule-fixed-node")
+                .unwrap()
+                .expanded,
+            Some(false),
+            "{key} 应关闭固定节点浮层"
+        );
+    }
+    settle(&mut app, "id:rule-fixed-node >> text:东京 · 节点 01");
 }
 
 #[test]

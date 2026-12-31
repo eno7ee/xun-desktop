@@ -16,8 +16,8 @@ use crate::ui::compact_height as compact;
 use crate::ui::toast::clipboard_feedback;
 use crate::ui::{
     CONTENT_INSET, IconName, SWITCH_GROUP, Toasts, Typography, VisualRole, card, compact_button,
-    compact_icon_button, default_button, info_label, info_row, keyboard_focus, mono_family, motion,
-    primary_button, primary_focus, radius_tile, role_color, section_button, switch_thumb_color,
+    compact_icon_button, default_button, info_label, info_row, mono_family, motion, primary_button,
+    primary_focus, radius_tile, role_color, section_button, switch_thumb_color,
     switch_thumb_unavailable_color, switch_track_color, switch_track_focus_color,
     switch_track_hover_color, warning_color,
 };
@@ -380,8 +380,9 @@ fn collapsible_section(
                         .min_w_0()
                         .test_id(head_id)
                         .accessibility_label(move || Some(hint()))
-                        .expanded(move || Some(open()))
-                        .on_press(move || {
+                        .expandable(true)
+                        .expanded(open)
+                        .on_press(move |_: &nsh_ui::PressEvent| {
                             let next = !open();
                             override_open.set(Some(next));
                         })
@@ -460,7 +461,7 @@ fn kernel_missing_guidance() -> impl IntoElement {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn kernel_maintenance_button(kind: crate::ConnectionMenu) -> nsh_base::ButtonElement {
+fn kernel_maintenance_button(kind: crate::ConnectionMenu) -> nsh_ui::ButtonElement {
     let nav = use_context::<Nav>().expect("Nav");
     let session = use_context::<KernelSession>().expect("KernelSession");
     let flow = use_context::<SwitchFlow>().expect("SwitchFlow");
@@ -793,7 +794,7 @@ fn node_identity() -> impl IntoElement {
             .gap_2()
             .child(
                 text(name.clone())
-                    .tooltip(crate::ui::reading_tooltip(name))
+                    .tooltip(crate::ui::hover_tooltip(name))
                     .test_id("console-node-name")
                     .text_center()
                     .flex_shrink(1.0)
@@ -841,7 +842,7 @@ fn node_identity() -> impl IntoElement {
                 .accessibility_label(move || {
                     SharedString::from(format!("编辑节点，当前 {label_name}"))
                 })
-                .on_press(move || {
+                .on_press(move |_: &nsh_ui::PressEvent| {
                     if let Some(node) = &edit_node {
                         editor.begin(node);
                     }
@@ -981,8 +982,9 @@ fn copy_address_chip(address: String, toasts: &Toasts) -> impl IntoElement {
     let (host, port) = address.rsplit_once(':').expect("节点地址带端口");
     let host = host.to_owned();
     let port = format!(":{port}");
-    nsh_base::button()
+    crate::ui::button_shell()
         .test_id("console-node-addr")
+        .px_0()
         .min_w_0()
         .max_w(relative(1.0))
         .flex_shrink(1.0)
@@ -991,19 +993,18 @@ fn copy_address_chip(address: String, toasts: &Toasts) -> impl IntoElement {
         .gap_1()
         .py_1()
         .rounded(move || px(radius_tile()))
-        .focus_visible(keyboard_focus)
         .hover(|s| s.bg(move || theme().accent))
         .active(|s| s.bg(move || theme().accent.opacity(0.7)))
         .transition_colors()
         .duration(motion::feedback)
-        .on_press(copy)
+        .on_press(move |_: &nsh_ui::PressEvent| copy())
         .accessibility_label(label)
         .child(
             view()
                 .min_w_0()
                 .flex_shrink(1.0)
                 .flex_row()
-                .tooltip(crate::ui::reading_tooltip(address))
+                .tooltip(crate::ui::hover_tooltip(address))
                 .child(address_part(host).min_w_0().flex_shrink(1.0).truncate())
                 .child(
                     address_part(port)
@@ -1127,22 +1128,19 @@ fn port_edit(ports: Memo<LocalPorts>, nav: Nav) -> AnyElement {
             PortIssue::Socks(_) => "修改 SOCKS5 端口",
             PortIssue::Unknown => return None,
         };
+        let side = || {
+            px(if compact() {
+                24.0
+            } else {
+                crate::ui::COMPACT_CONTROL_HEIGHT
+            })
+        };
         Some(
-            crate::ui::small_action(move || nav.repair_port(issue))
+            crate::ui::small_icon_button(label, move || nav.repair_port(issue))
                 .test_id("edit-failed-port")
-                .accessibility_label(label)
-                .tooltip(crate::ui::reading_tooltip(label.to_owned()))
-                .flex_shrink_0()
                 .mr(px(CONTENT_INSET))
-                .size(|| {
-                    px(if compact() {
-                        24.0
-                    } else {
-                        crate::ui::COMPACT_CONTROL_HEIGHT
-                    })
-                })
-                .items_center()
-                .justify_center()
+                .w(side)
+                .h(side)
                 .child(crate::ui::icon_dynamic(IconName::Edit, 16.0, || {
                     theme().muted_foreground
                 })),
@@ -1221,7 +1219,7 @@ fn listen_chip(
             "port-http"
         })
         .accessibility_label(label)
-        .tooltip(crate::ui::reading_tooltip(hint).placement(Placement::Top))
+        .tooltip(crate::ui::action_tooltip(hint))
         .flex_1()
         .min_w_0()
         .min_h(px(36.0))

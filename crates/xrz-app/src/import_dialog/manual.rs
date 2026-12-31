@@ -1,6 +1,6 @@
 use crate::ui::{
-    Typography, destructive_color, divider_color, mono_family, radius_tile, settings_select,
-    text_field,
+    Typography, destructive_color, divider_color, manual_field, mono_family, radius_tile,
+    settings_select,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -362,37 +362,30 @@ pub(super) fn manual_tab_body(
                     form_row(
                         "配置",
                         view()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                view()
-                                    .test_id("manual-config-band")
-                                    .flex_row()
-                                    .items_center()
-                                    .rounded(move || px(radius_tile()))
-                                    .bg(|| theme().muted)
-                                    .child(view().flex_1().min_w_0().child(settings_select(
-                                        "传输",
-                                        "m-network",
-                                        NETWORKS,
-                                        form.network,
-                                        computed(|| None),
-                                    )))
-                                    .child(vertical_rule())
-                                    .child(view().flex_1().min_w_0().child(settings_select(
-                                        "流控", "m-flow", FLOWS, form.flow, flow_error,
-                                    )))
-                                    .child(vertical_rule())
-                                    .child(view().flex_1().min_w_0().child(settings_select(
-                                        "加密",
-                                        "m-security",
-                                        SECURITIES,
-                                        form.reality,
-                                        security_error,
-                                    ))),
-                            )
-                            .child(field_error(flow_error))
-                            .child(field_error(security_error)),
+                            .test_id("manual-config-band")
+                            .flex_row()
+                            .items_start()
+                            .rounded(move || px(radius_tile()))
+                            .bg(|| theme().muted)
+                            .child(view().flex_1().min_w_0().child(settings_select(
+                                "传输",
+                                "m-network",
+                                NETWORKS,
+                                form.network,
+                                computed(|| None),
+                            )))
+                            .child(vertical_rule())
+                            .child(view().flex_1().min_w_0().child(settings_select(
+                                "流控", "m-flow", FLOWS, form.flow, flow_error,
+                            )))
+                            .child(vertical_rule())
+                            .child(view().flex_1().min_w_0().child(settings_select(
+                                "加密",
+                                "m-security",
+                                SECURITIES,
+                                form.reality,
+                                security_error,
+                            ))),
                     )
                     .my_1(),
                 )
@@ -452,6 +445,7 @@ pub(super) fn manual_tab_body(
 fn vertical_rule() -> impl IntoElement {
     view()
         .w(crate::ui::stroke_width)
+        .mt_2()
         .h_4()
         .flex_shrink_0()
         .bg(divider_color)
@@ -523,7 +517,7 @@ fn manual_input(
     placeholder: &'static str,
     error: Memo<Option<String>>,
 ) -> Input {
-    text_field(value, placeholder, label)
+    manual_field(value, placeholder, label)
         .h_8()
         .px_2()
         .ui_hint()

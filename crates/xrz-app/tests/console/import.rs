@@ -99,14 +99,14 @@ fn choose_manual_setting(app: &mut Headless, id: &str, value: &str) {
 fn manual_form_fits_small_window_across_protocols() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-manual-layout");
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
+    app.wait_for_within("已停止", Duration::from_secs(10))
+        .unwrap();
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(640.0),
         nsh_core::Points(480.0),
     ))
     .unwrap();
-    app.wait_for_within("已停止", Duration::from_secs(10))
-        .unwrap();
     open_import_dialog(&mut app);
     common::assert_dialog_actions(&app, "id:node-import-card", &["取消", "校验配置", "导入"]);
     let paste = app
@@ -184,7 +184,7 @@ fn import_dialog_manual_errors_land_on_their_fields() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-manual-errors");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -215,8 +215,13 @@ fn import_dialog_manual_errors_land_on_their_fields() {
     assert_manual_error(&app, "id:m-uuid", malformed, false);
     assert_eq!(app.screen().count("text:UUID 不能为空").unwrap(), 0);
     choose_manual_setting(&mut app, "m-network", "WS");
+    choose_manual_setting(&mut app, "m-flow", "Vision");
     choose_manual_setting(&mut app, "m-security", "REALITY");
     app.press("text:导入").unwrap();
+    let flow_error = "vision flow 只能搭配 TCP 传输";
+    let security_error = "REALITY 只能搭配 TCP 传输；ws/httpupgrade 等场景应使用 TLS";
+    assert_manual_error(&app, "id:m-flow", flow_error, true);
+    assert_manual_error(&app, "id:m-security", security_error, true);
     for message in [
         "REALITY 只能搭配 TCP 传输；ws/httpupgrade 等场景应使用 TLS",
         "REALITY 需要公钥 pbk",
@@ -225,12 +230,8 @@ fn import_dialog_manual_errors_land_on_their_fields() {
             .unwrap();
     }
     choose_manual_setting(&mut app, "m-network", "TCP");
-    assert_eq!(
-        app.screen()
-            .count("text:REALITY 只能搭配 TCP 传输；ws/httpupgrade 等场景应使用 TLS")
-            .unwrap(),
-        0
-    );
+    assert_manual_error(&app, "id:m-flow", flow_error, false);
+    assert_manual_error(&app, "id:m-security", security_error, false);
     assert_manual_error(&app, "id:m-pbk", "REALITY 需要公钥 pbk", true);
     app.type_text("id:m-pbk", "ADGUQsFFkQEMLnEeykWWFJ_Iwyk4zb3LSwCVrBIt1Hg")
         .unwrap();
@@ -243,7 +244,7 @@ fn import_dialog_manual_errors_land_on_their_fields() {
 fn import_dialog_reopens_manual_draft_without_submission_errors() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-manual-reopen");
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -276,7 +277,7 @@ fn import_dialog_validate_button_stays_visible_with_reason() {
     unsafe { std::env::set_var("XC_KERNEL_BIN", &kernel) };
     let data_dir = preset_empty_dir("import-validate-reason");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -323,7 +324,7 @@ fn import_dialog_link_flow_adds_node() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-link");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -352,7 +353,7 @@ fn import_dialog_link_flow_adds_node() {
 fn first_selection_failure_keeps_the_saved_node_and_closes_import() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-selection");
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -378,7 +379,7 @@ fn import_dialog_cancel_preserves_paste_draft() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-draft");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -424,7 +425,7 @@ fn import_dialog_manual_form_adds_node() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-manual");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -466,7 +467,7 @@ fn import_dialog_validate_reports_kernel_conclusion() {
     unsafe { std::env::set_var("XC_KERNEL_BIN", &kernel) };
     let data_dir = preset_empty_dir("import-validate");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -486,7 +487,7 @@ fn import_dialog_batch_adds_good_lines_and_keeps_failures() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-batch");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -544,11 +545,16 @@ fn import_dialog_batch_adds_good_lines_and_keeps_failures() {
 
     app.press("更多操作").unwrap();
     app.press("高级视图").unwrap();
+    common::wait_for_saved_view(&mut app, &data_dir, xrz_model::ConsoleView::Advanced);
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(640.),
+        nsh_core::Points(720.),
+    ))
+    .unwrap();
     app.wait_for_within("管理节点", Duration::from_secs(10))
         .unwrap();
     app.wait_for_gone("role:menuitem[设置…]", Duration::from_secs(10))
         .unwrap();
-    common::wait_for_saved_view(&mut app, &data_dir, xrz_model::ConsoleView::Advanced);
     app.press("管理节点").unwrap();
     app.wait_for_within("text:Tokyo 01", Duration::from_secs(10))
         .unwrap();
@@ -568,7 +574,7 @@ fn import_dialog_batch_adds_good_lines_and_keeps_failures() {
 fn pending_batch_disables_old_actions_and_yields_to_single_input() -> Result<(), String> {
     let _guard = EnvGuard::acquire();
     let dir = preset_empty_dir("import-pending");
-    let mut config = EngineConfig::new(Root::of::<xrz_app::App>());
+    let mut config = common::desktop_config(Root::of::<xrz_app::App>());
     config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
     let mut app = Headless::start(config).map_err(|error| error.to_string())?;
     app.wait_for("已停止")?;
@@ -603,8 +609,7 @@ fn pending_batch_disables_old_actions_and_yields_to_single_input() -> Result<(),
 fn paged_import_filters_before_paging_and_submits_the_whole_batch() -> Result<(), String> {
     let _guard = EnvGuard::acquire();
     let dir = preset_empty_dir("import-paged");
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>()))
-        .map_err(|error| error.to_string())?;
+    let mut app = common::desktop_app();
     app.wait_for("已停止")?;
     open_import_dialog(&mut app);
     let second = TOKYO_LINK.replace("tokyo.example.com", "osaka.example.com");
@@ -645,7 +650,7 @@ fn paged_import_filters_before_paging_and_submits_the_whole_batch() -> Result<()
 fn next_batch_stays_in_the_input_after_import() {
     let _guard = EnvGuard::acquire();
     let dir = preset_empty_dir("import-next-batch");
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -682,7 +687,7 @@ fn import_dialog_flags_an_existing_link_and_skips_it_in_a_batch() {
         .save_nodes(std::slice::from_ref(&node))
         .expect("save nodes");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog_with_nodes(&mut app);
@@ -836,7 +841,7 @@ fn import_dialog_clipboard_paste_extracts_links_from_mixed_text() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-clipboard");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -862,7 +867,7 @@ fn import_dialog_clipboard_paste_reports_an_empty_clipboard() {
     let _guard = EnvGuard::acquire();
     let data_dir = preset_empty_dir("import-clipboard-empty");
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     open_import_dialog(&mut app);
@@ -884,7 +889,7 @@ fn import_dialog_clipboard_paste_reports_an_empty_clipboard() {
 fn add_node_icon_replaces_removed_menu_imports_in_both_views() {
     let _guard = EnvGuard::acquire();
     let (data_dir, _) = common::preset_data_dir("import-entries", &["香港 01"]);
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(1120.0),
         nsh_core::Points(760.0),
@@ -947,7 +952,7 @@ fn import_update_preview_keeps_local_name_note_and_identity() {
     store.save_settings(&settings).unwrap();
     let _probe = common::stub_refused_probe();
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     app.press("运行检测").unwrap();

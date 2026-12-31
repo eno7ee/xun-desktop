@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use nsh_base::{alert_dialog, checkbox, menu, menu_item, theme};
+use nsh_base::{alert_dialog, checkbox, menu_item, theme};
 use nsh_core::prelude::*;
 
 mod qr;
@@ -14,10 +14,9 @@ use crate::session::{KernelSession, Phase};
 use crate::switch;
 use crate::switch::SwitchFlow;
 use crate::ui::{
-    IconName, Toasts, Typography, VisualRole, accent, copy_with_toast, destructive_color,
-    focus_fill, hover_tooltip, icon_button, icons::favorite_star, list_row, menu_item_surface,
-    menu_popup, menu_separator, menu_text, primary_focus, save_private, success_color,
-    warning_color,
+    Toasts, Typography, VisualRole, accent, copy_with_toast, destructive_color, dropdown_menu,
+    focus_fill, hover_tooltip, icons::favorite_star, list_row, menu_item_surface, menu_separator,
+    menu_text, node_menu_trigger, primary_focus, save_private, success_color, warning_color,
 };
 use xrz_model::Node;
 
@@ -864,10 +863,10 @@ fn row_menu(node: Memo<Option<Node>>) -> impl IntoElement {
             })
     };
 
-    let mut m = menu_popup(menu().offset(px(4.0)).align(Align::End), None);
+    let mut m = dropdown_menu(Align::End, None).key(menu_test_id.clone());
     m = m
         .trigger(
-            icon_button(IconName::Ellipsis)
+            node_menu_trigger()
                 .label(move || {
                     node.get()
                         .map(|n| format!("{} 的更多操作", n.name))

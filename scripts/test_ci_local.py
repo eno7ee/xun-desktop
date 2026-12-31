@@ -47,11 +47,20 @@ class WorkflowTriggerTests(unittest.TestCase):
         for section in (app, *app["target"].values()):
             for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
                 for name, dep in section.get(kind, {}).items():
-                    if name.startswith("nsh-"):
+                    if name.startswith("nsh-") and name != "nsh-ui":
                         self.assertEqual(dep if isinstance(dep, str) else dep["version"], "=" + version, name)
         with (ROOT / "Cargo.lock").open("rb") as lock:
             packages = tomllib.load(lock)["package"]
-        self.assertEqual({p["version"] for p in packages if p["name"].startswith("nsh-")}, {version})
+        framework = [p for p in packages if p["name"].startswith("nsh-") and p["name"] != "nsh-ui"]
+        self.assertEqual({p["version"] for p in framework}, {version})
+        self.assertEqual(len({p["name"] for p in framework}), len(framework))
+        ui = app["dependencies"]["nsh-ui"]
+        self.assertEqual(ui["git"], "https://github.com/native-shell/nsh-ui")
+        self.assertRegex(ui["rev"], r"^[a-f0-9]{40}$")
+        [locked_ui] = [p for p in packages if p["name"] == "nsh-ui"]
+        self.assertEqual(ui["version"], "=" + locked_ui["version"])
+        self.assertEqual(locked_ui["source"], f"git+{ui['git']}?rev={ui['rev']}#{ui['rev']}")
+        self.assertTrue({"nsh-core", "nsh-base"}.issubset(locked_ui["dependencies"]))
         for workflow in (self.workflow, self.preview):
             self.assertEqual(re.findall(r"setup-nsh@\S+.*\n +with:\n +version: v(\S+)", workflow), [version])
         self.assertEqual(self.workflow.count("- *setup-nsh"), 2)

@@ -12,7 +12,7 @@ use crate::ui::{
     LIST_INSET, Toasts, Typography, card, clear_search, compact_button, empty_state,
     primary_button, save_private, text_field,
 };
-use nsh_base::{menu, theme};
+use nsh_base::theme;
 use xrz_model::{Node, filter_nodes};
 
 mod batch_delete;
@@ -35,13 +35,9 @@ impl PanelState {
     }
 }
 
-pub(crate) fn add_node_button(open: Rc<dyn Fn()>) -> View {
-    crate::ui::icon_button(crate::ui::IconName::Plus)
-        .role(AccessibilityRole::Button)
-        .label("添加节点")
+pub(crate) fn add_node_button(open: Rc<dyn Fn()>) -> impl IntoElement {
+    crate::ui::icon_button("添加节点", crate::ui::IconName::Plus, move || open())
         .test_id("console-add-node")
-        .tooltip(nsh_base::tooltip().child(text("添加节点").text_sm()))
-        .on_press(move || open())
 }
 
 pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
@@ -139,18 +135,9 @@ pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
                                     .child(when(
                                         move || !large.get(),
                                         move || {
-                                            crate::ui::search_button(move || search_visible.get())
-                                                .role(AccessibilityRole::Button)
-                                                .element_ref(&focus.search_toggle)
-                                                .label(move || {
-                                                    if search_visible.get() {
-                                                        "收起并清空搜索"
-                                                    } else {
-                                                        "搜索节点"
-                                                    }
-                                                })
-                                                .test_id("toggle-search")
-                                                .on_press(move || {
+                                            crate::ui::search_button(
+                                                move || search_visible.get(),
+                                                move || {
                                                     if search_visible.get_untracked() {
                                                         query.set(String::new());
                                                         expanded.set(false);
@@ -158,7 +145,10 @@ pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
                                                         expanded.set(true);
                                                         after_answer(move || focus.search.focus());
                                                     }
-                                                })
+                                                },
+                                            )
+                                            .element_ref(&focus.search_toggle)
+                                            .test_id("toggle-search")
                                         },
                                     ))
                                     .child(add_node_button(open))
@@ -331,31 +321,30 @@ fn list_menu(mode: Signal<ListMode>) -> impl IntoElement {
         ListMode::Untested => "仅未检测",
         ListMode::Favorites => "仅收藏",
     };
-    let mut menu = crate::ui::menu_popup(menu().align(Align::End).offset(px(4.0)), Some(144.0))
-        .trigger(
-            view()
-                .role(AccessibilityRole::Button)
-                .test_id("node-list-mode")
-                .label(move || SharedString::from(format!("节点筛选与排序，{}", label(mode.get()))))
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .h_8()
-                .rounded(|| px(crate::ui::radius_tile()))
-                .focus_visible(crate::ui::keyboard_focus)
-                .hover(|s| s.bg(|| theme().accent))
-                .child(
-                    text(move || label(mode.get()))
-                        .text_sm()
-                        .text_color(|| theme().foreground),
-                )
-                .child(crate::ui::icon_dynamic(
-                    crate::ui::IconName::Select,
-                    16.,
-                    || theme().muted_foreground,
-                )),
-        );
+    let mut menu = crate::ui::dropdown_menu(Align::End, Some(144.0)).trigger(
+        view()
+            .role(AccessibilityRole::Button)
+            .test_id("node-list-mode")
+            .label(move || SharedString::from(format!("节点筛选与排序，{}", label(mode.get()))))
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .h_8()
+            .rounded(|| px(crate::ui::radius_tile()))
+            .focus_visible(crate::ui::keyboard_focus)
+            .hover(|s| s.bg(|| theme().accent))
+            .child(
+                text(move || label(mode.get()))
+                    .text_sm()
+                    .text_color(|| theme().foreground),
+            )
+            .child(crate::ui::icon_dynamic(
+                crate::ui::IconName::Select,
+                16.,
+                || theme().muted_foreground,
+            )),
+    );
     for value in [
         ListMode::All,
         ListMode::ByName,

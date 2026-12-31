@@ -89,7 +89,8 @@ pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement
                         move || expanded.update(|open| *open = !*open),
                     )
                     .test_id("strategy-toggle")
-                    .expanded(move || Some(expanded.get()))
+                    .expandable(true)
+                    .expanded(move || expanded.get())
                     .child(dynamic(move || {
                         crate::ui::icon_dynamic(
                             if expanded.get() {

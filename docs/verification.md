@@ -55,6 +55,8 @@ Windows 的 `windows_registry` 测试会改动当前用户的代理设置，只�
 
 ## 设置与诊断交互
 
+- 完整应用的桌面交互测试使用 `common::desktop_app()` 或 `common::desktop_config`，按需覆盖 OS；在主窗出现后设置预览尺寸。独立分区宿主不创建桌面窗口，沿用单画布夹具。
+- 在导入、域名匹配与 DNS 诊断中检查下拉框：键盘选择、Esc 取消、焦点返回、选中勾及错误朗读。分别点击后台通知正文和操作，核对诊断与网络设置的落点；故障解除后旧操作只显示主窗。检测只在用户明确发起后开始，控制台与诊断页共享取消和结果。
 - 在桌面默认尺寸及最小可用尺寸分别检查浅色、深色、放大文字与减少动态效果。键盘切换诊断视图，打开错误记录、关闭后核对焦点。检查概览的图标、读数、历史状态，确认未检测时不显示绿色通过。检查按钮悬停、按压、控件间距、行高、圆角和对齐。
 - 在分流试算失败时选「查看日志」，检查直达与过滤范围；切到事件再返回，核对搜索条件。改变偏好后切到概览，确认未保存状态与放弃入口可达。小窗口中核对列表滚动、日志操作与固定保存栏。
 - 使用模拟数据分别测试含标识符的节点、系统代理绕过条目、凭据与失败事件。核对「复制给 AI」、两种报告预览、复制、导出与取消。严禁把真实诊断材料上传到外部服务进行验收。
@@ -153,7 +155,7 @@ NSH 的 Web 预览可检查提示全文与布局，单行中间省略时节点�
 
 CI 设置 `XRZ_MAX_GLIBC=2.39`。在较新发行版上复现此门槛时也应设置该变量；默认本地构建可能要求更高的 glibc 版本。符号检查不代替目标系统启动测试。
 
-分别在两种架构的原生 Linux 上运行 `sh scripts/ci-local.sh linux-bundle`，产物位于 `.nsh/linux-release/`。需要 NSH 0.11.1、Rust、Python 3.12+、已授权的 gh、clang、GTK 4.14+ 和 WebKitGTK 6.0 开发库，以及 readelf、dpkg-deb、rpmbuild、rpm、rpm2cpio、cpio、mksquashfs、desktop-file-validate。打包机无需桌面会话。固定 AppImage type2-runtime 发行版 `20251108` 的 x86_64、aarch64 资产和 SHA-256；升级时同步修改下载 ID 与摘要。
+分别在两种架构的原生 Linux 上运行 `sh scripts/ci-local.sh linux-bundle`，产物位于 `.nsh/linux-release/`。需要 NSH 0.12.0、Rust、Python 3.12+、已授权的 gh、clang、GTK 4.14+ 和 WebKitGTK 6.0 开发库，以及 readelf、dpkg-deb、rpmbuild、rpm、rpm2cpio、cpio、mksquashfs、desktop-file-validate。打包机无需桌面会话。固定 AppImage type2-runtime 发行版 `20251108` 的 x86_64、aarch64 资产和 SHA-256；升级时同步修改下载 ID 与摘要。
 
 在 Fedora 和 Debian 系桌面另测安装、升级、卸载、应用菜单、xun-desktop://、字体、启动内核和本地端口。AppImage 的 FUSE 启动与解包启动分别检查。无桌面解包验证不能替代这些检查。
 

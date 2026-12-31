@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0-preview.1
+
+- Windows x64 unsigned preview (build 9). The portable ZIP includes XUN 0.7.0 and the starter GeoSite database.
+- Start or cancel a node check from the Diagnostics overview. Use notification actions to open Diagnostics or review system proxy settings.
+- After a restart, XUN asks you to review proxy settings if they differ from its last recorded changes. It leaves those settings in place.
+- Use arrow keys to switch sections in Import, Routing and Diagnostics. Keyboard focus changes the control's background without adding a border.
+- Reopen the fixed outbound node picker with a clear search field. Press Escape to keep the previous selection.
+
 ## 0.2.1-preview.3
 
 - Windows x64 unsigned preview (build 8). The portable ZIP includes XUN 0.7.0 and a starter GeoSite database with 16 categories and 117 domain entries.

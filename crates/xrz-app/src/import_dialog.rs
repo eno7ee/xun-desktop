@@ -1,4 +1,4 @@
-use nsh_base::{radio_group, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use crate::import::capped_input;
 use crate::preview::{ImportPreview, analyze_link};
 use crate::ui::{
     Toasts, Typography, app_dialog_named, default_button, destructive_color, dialog_card,
-    primary_button_dynamic, success_color, text_field, warning_color,
+    primary_button_dynamic, success_color, text_area, warning_color,
 };
 use xrz_core::validate::PASS_CONCLUSION;
 use xrz_model::Node;
@@ -647,22 +647,12 @@ fn dialog_header(
         .child(when(
             move || editing.get().is_none(),
             move || {
-                radio_group()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .child(crate::ui::section_tab(
-                        "导入方式",
-                        TAB_LINK,
-                        active_tab,
-                        TAB_LINK,
-                    ))
-                    .child(crate::ui::section_tab(
-                        "导入方式",
-                        TAB_MANUAL,
-                        active_tab,
-                        TAB_MANUAL,
-                    ))
+                crate::ui::section_tabs(
+                    "导入方式",
+                    active_tab,
+                    [(TAB_LINK, TAB_LINK), (TAB_MANUAL, TAB_MANUAL)],
+                    12.0,
+                )
             },
         ))
 }
@@ -723,16 +713,14 @@ fn link_tab_body(
         )
         .child(
             view().child(
-                text_field(
+                text_area(
                     session.paste,
                     "vless://…（每行一条）",
                     "节点链接（每行一条）",
+                    move |text| session.paste.set(text),
                 )
                 .test_id("paste-input")
-                .multiline(true)
-                .h(px(88.0))
-                .py_2()
-                .ui_data(),
+                .h(px(88.0)),
             ),
         )
         .child(when(
@@ -1758,6 +1746,7 @@ mod tests {
             let link_state = computed(move || parsed.get().0);
             let dropped = computed(move || parsed.get().1);
             view()
+                .flex_1()
                 .child(dialog_header(active_tab, signal(None::<String>)))
                 .child(dynamic(move || {
                     if active_tab.get() == TAB_LINK {
@@ -2003,13 +1992,42 @@ mod tests {
 
     #[test]
     fn transport_choice_supports_keyboard_selection() -> Result<(), String> {
+        use nsh_core::platform::ColorScheme;
+        for os in [Os::MacOs, Os::Windows, Os::Linux] {
+            for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+                check_transport_choice(os, scheme)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_transport_choice(
+        os: Os,
+        scheme: nsh_core::platform::ColorScheme,
+    ) -> Result<(), String> {
         let mut config = EngineConfig::new(Root::of::<TransportChoiceFixture>());
-        config.environment.os = Os::MacOs;
+        config.environment.os = os;
+        config.environment.color_scheme = scheme;
         let mut app = Headless::start(config).map_err(|error| error.to_string())?;
         app.wait_for_within("role:combobox[传输]", Duration::from_secs(10))?;
+        let trigger = app.screen().layout("id:m-network")?.unwrap().bounds;
+        assert_eq!(trigger.size.height.0, 32., "{os:?} {scheme:?}");
+        assert!(trigger.size.width.0 > 0.);
         app.press_key("tab")?;
         app.press_key("down")?;
         app.wait_for_within("role:option[WS]", Duration::from_secs(10))?;
+        let list = app.screen().layout("role:listbox")?.unwrap().bounds;
+        assert!(list.size.height.0 > 0. && list.size.width.0 > 0.);
+        assert!(
+            list.top() >= trigger.bottom() || list.bottom() <= trigger.top(),
+            "{os:?} {scheme:?}: {list:?} / {trigger:?}"
+        );
+        app.press_key("down")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("role:option[WS]", Duration::from_secs(2))?;
+        app.wait_for_within("text:TCP", Duration::from_secs(2))?;
+        app.press_key("down")?;
+        app.wait_for_within("role:option[WS]", Duration::from_secs(2))?;
         app.press_key("down")?;
         app.press_key("enter")?;
         app.wait_for_gone("role:option[WS]", Duration::from_secs(10))?;

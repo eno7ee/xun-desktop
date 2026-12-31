@@ -1,7 +1,7 @@
 pub mod accent;
 mod buttons;
 mod choices;
-pub(crate) use choices::{accent_choice, section_tab, segmented_choice};
+pub(crate) use choices::{accent_choice, segmented_choice};
 pub use choices::{radio_chip, segment_chip, toggle_chip};
 pub(crate) mod dot_matrix;
 mod error_records;
@@ -14,6 +14,8 @@ pub(crate) mod motion;
 pub mod node_row;
 pub mod sparkline;
 pub(crate) mod surface;
+mod tabs;
+pub(crate) use tabs::section_tabs;
 pub mod toast;
 mod typography;
 
@@ -21,7 +23,8 @@ mod typography;
 mod theme_contrast;
 
 pub(crate) use buttons::{
-    add_button, compact_icon_button, detail_button, disclosure_button, quiet_button, small_action,
+    add_button, button_shell, compact_icon_button, detail_button, disclosure_button, icon_button,
+    quiet_button, reorder_button, search_button, small_action, small_icon_button,
 };
 pub use buttons::{
     compact_button, default_button, default_button_dynamic, destructive_button, primary_button,
@@ -29,13 +32,16 @@ pub use buttons::{
 };
 pub(crate) use export::save_private;
 pub use fields::text_field;
-pub(crate) use fields::{category_picker, clear_search, no_matching_nodes, tech_input};
+pub(crate) use fields::{
+    category_picker, clear_search, compact_select, manual_field, no_matching_nodes,
+    settings_select, tech_input, text_area,
+};
 pub use icons::{IconName, icon, icon_dynamic};
 pub use latency::{LatencyCell, latency_column};
 pub use sparkline::{RateHistory, RateSample};
 pub use toast::{Toasts, copy_with_toast};
 
-use nsh_base::{MenuElement, button, dialog, switch, theme};
+use nsh_base::{dialog, theme};
 use nsh_core::canvas::{Drawing, LineCap, LineJoin};
 use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
@@ -118,30 +124,17 @@ pub fn radius_row() -> f32 {
     (radius_card() - LIST_INSET).max(radius_tile())
 }
 
-pub(crate) fn hover_tooltip(content: impl Fn() -> String + 'static) -> nsh_base::TooltipElement {
-    nsh_base::tooltip()
-        .placement(Placement::Bottom)
-        .offset(px(10.0))
-        .margin(px(8.0))
-        .child(
-            view()
-                .max_w(px(280.0))
-                .px_2()
-                .py_1()
-                .rounded(|| px(radius_tile()))
-                .bg(|| theme().foreground)
-                .whitespace_normal()
-                .child(
-                    text(content)
-                        .text_xs()
-                        .whitespace_normal()
-                        .text_color(|| theme().background),
-                ),
-        )
+pub(crate) fn action_tooltip(content: impl IntoReactive<SharedString>) -> nsh_ui::TooltipElement {
+    nsh_ui::tooltip()
+        .max_w(px(280.0))
+        .px_2()
+        .py_1()
+        .rounded(|| px(radius_tile()))
+        .child(text(content))
 }
 
-pub(crate) fn reading_tooltip(description: String) -> nsh_base::TooltipElement {
-    hover_tooltip(move || description.clone())
+pub(crate) fn hover_tooltip(content: impl IntoReactive<SharedString>) -> nsh_ui::TooltipElement {
+    action_tooltip(content).placement(Placement::Bottom)
 }
 
 pub fn focus_fill() -> AdaptiveColor {
@@ -244,77 +237,75 @@ pub fn preference_switch_dynamic(
     checked: impl Fn() -> bool + 'static,
     enabled: impl Fn() -> bool + 'static,
     on_change: impl Fn(bool) + 'static,
-) -> nsh_base::SwitchElement {
-    let checked = std::rc::Rc::new(checked);
-    let enabled = std::rc::Rc::new(enabled);
-    let for_state = checked.clone();
-    let for_track = checked.clone();
-    let for_hover = checked.clone();
-    let for_track_focus = checked.clone();
-    let for_thumb_bg = checked.clone();
-    let for_thumb_x = checked;
-    let for_disabled = enabled.clone();
-    let for_track_enabled = enabled.clone();
-    let for_thumb_enabled = enabled;
-    switch()
-        .checked(move || for_state())
-        .disabled(move || !for_disabled())
+) -> nsh_ui::SwitchElement {
+    const GROUP: &str = "nlb-switch";
+    let checked = computed(checked);
+    let enabled = computed(enabled);
+    let fill = move || {
+        if checked.get() {
+            accent::accent_primary()
+        } else {
+            switch_track_color()
+        }
+    };
+    nsh_ui::switch()
+        .checked(move || checked.get())
+        .disabled(move || !enabled.get())
+        .disabled_style(|s| s.opacity(1.0))
         .transition_transform()
         .duration(motion::feedback)
         .active(motion::press_compact)
         .accessibility_label(move || Some(label().into()))
         .on_change(move |next: &bool| on_change(*next))
-        .track_style(|s| {
+        .track_style(move |s| {
             s.w(px(44.0))
+                .h(px(24.0))
                 .p(px(2.0))
+                .border(px(0.0))
+                .shadow_none()
                 .rounded_full()
-                .bg(move || {
-                    if for_track() {
-                        accent::accent_primary()
-                    } else {
-                        switch_track_color()
-                    }
-                })
-                .group_hover_named(SWITCH_GROUP, |s| {
+                .bg(fill)
+                .group_hover_named(GROUP, |s| {
                     s.bg(move || {
-                        if for_hover() {
+                        if !enabled.get() {
+                            fill()
+                        } else if checked.get() {
                             accent::accent_primary_hover()
                         } else {
                             switch_track_hover_color()
                         }
                     })
                 })
-                .group_focus_visible_named(SWITCH_GROUP, move |s| {
-                    s.bg(move || {
-                        if !for_track_enabled() {
-                            if for_track_focus() {
-                                accent::accent_primary()
+                .group_focus_visible_named(GROUP, move |s| {
+                    s.ring(px(0.0))
+                        .border_color(AdaptiveColor::TRANSPARENT)
+                        .bg(move || {
+                            if !enabled.get() {
+                                fill()
+                            } else if checked.get() {
+                                primary_focus()
                             } else {
-                                switch_track_color()
+                                switch_track_focus_color()
                             }
-                        } else if for_track_focus() {
-                            primary_focus()
-                        } else {
-                            switch_track_focus_color()
-                        }
-                    })
+                        })
                 })
                 .transition_colors()
                 .duration(motion::settle)
         })
-        .thumb_style(|s| {
+        .thumb_style(move |s| {
             s.size(px(20.0))
                 .rounded_full()
                 .bg(move || {
-                    if !for_thumb_enabled() {
+                    if !enabled.get() {
                         switch_thumb_unavailable_color()
-                    } else if for_thumb_bg() {
+                    } else if checked.get() {
                         accent::accent_primary_foreground()
                     } else {
                         switch_thumb_color()
                     }
                 })
-                .translate_x(move || if for_thumb_x() { px(20.0) } else { px(0.0) })
+                .translate_x(move || if checked.get() { px(20.0) } else { px(0.0) })
+                .group_active_named(GROUP, |s| s.scale_x(1.0))
                 .transition_transform()
                 .duration(motion::settle)
         })
@@ -333,34 +324,33 @@ pub fn semantic_chip(
         .text_color(tint)
 }
 
-pub fn icon_button(glyph: IconName) -> View {
-    let icon = match glyph {
-        IconName::Plus => icons::add_icon(|| theme().muted_foreground),
-        _ => icon_dynamic(glyph, 16.0, || theme().muted_foreground),
-    };
-    icon_trigger().child(icon)
-}
-
-pub(crate) fn search_button(open: impl Fn() -> bool + Copy + 'static) -> View {
-    icon_trigger().child(icons::search_indicator(open))
-}
-
-fn icon_trigger() -> View {
+fn more_trigger(glyph_size: f32) -> View {
     view()
-        .group_named(icons::ICON_GROUP)
-        .w(px(28.0))
-        .h(px(28.0))
-        .px_0()
-        .py_0()
         .flex_row()
         .items_center()
         .justify_center()
-        .rounded(move || px(radius_tile()))
         .focus_visible(keyboard_focus)
         .hover(|s| s.bg(move || theme().accent))
         .active(motion::press_compact)
         .transition()
         .duration(motion::feedback)
+        .tooltip(action_tooltip("更多操作"))
+        .child(icon_dynamic(IconName::Ellipsis, glyph_size, || {
+            theme().muted_foreground
+        }))
+}
+
+fn node_menu_trigger() -> View {
+    more_trigger(16.0)
+        .size(px(28.0))
+        .rounded(|| px(radius_tile()))
+}
+
+pub(crate) fn row_menu_trigger() -> View {
+    more_trigger(14.0)
+        .label("更多操作")
+        .size(px(26.0))
+        .rounded_full()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -391,10 +381,11 @@ pub(crate) fn notice_dot() -> impl IntoElement {
         )
 }
 
-pub(crate) fn menu_trigger(glyph: IconName) -> View {
+pub(crate) fn menu_trigger(label: &'static str, glyph: IconName) -> View {
     view()
-        .w(px(32.0))
-        .h(px(32.0))
+        .label(label)
+        .tooltip(action_tooltip(label))
+        .size(px(COMPACT_CONTROL_HEIGHT))
         .flex_row()
         .items_center()
         .justify_center()
@@ -416,98 +407,6 @@ pub(crate) fn brand_mark(size: f32) -> impl IntoElement {
     } else {
         mark.bind_motion(&motion().entering(motion::brand_entry()))
     }
-}
-
-pub(crate) fn settings_select(
-    label: &'static str,
-    id: &'static str,
-    options: &'static [&'static str],
-    value: Signal<&'static str>,
-    error: Memo<Option<String>>,
-) -> impl IntoElement {
-    use nsh_base::{SelectEntry, SelectItem, select};
-
-    select()
-        .w_full()
-        .items(
-            options
-                .iter()
-                .map(|&item| SelectItem::new(item, item))
-                .collect::<Vec<_>>(),
-        )
-        .value(move || nsh_base::SelectValue::from(value.get()))
-        .on_change(move |choice: &Option<SharedString>| {
-            if let Some(choice) = choice
-                && let Some(&item) = options.iter().find(|&&item| item == choice.as_ref())
-            {
-                value.set(item);
-            }
-        })
-        .accessibility_label(label)
-        .cover(false)
-        .offset(px(4.0))
-        .trigger(
-            view()
-                .test_id(id)
-                .w_full()
-                .h_8()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .rounded(move || px(radius_tile()))
-                .focus_visible(keyboard_focus)
-                .hover(|s| s.bg(move || theme().accent))
-                .optional_accessibility_description(move || error.get().map(Into::into))
-                .accessibility_state(move || nsh_core::AccessibilityState {
-                    invalid: error.get().is_some(),
-                    ..Default::default()
-                })
-                .child(
-                    text(label)
-                        .text_xs()
-                        .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(
-                    text(move || value.get())
-                        .ui_data()
-                        .truncate()
-                        .min_w_0()
-                        .flex_1()
-                        .text_color(|| theme().foreground),
-                )
-                .child(icon_dynamic(IconName::ChevronDown, 14.0, || {
-                    theme().muted_foreground
-                })),
-        )
-        .popup_style(|s| {
-            s.p_1()
-                .rounded(move || theme().radius)
-                .border(stroke_width)
-                .border_color(|| theme().border)
-                .bg(|| theme().popover)
-                .shadow_md()
-        })
-        .item_class("rounded-sm focus:bg-focus-fill")
-        .render_item(move |entry: &SelectEntry| {
-            let item = entry.value.clone();
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .child(view().w_4().flex_shrink_0().child(when(
-                    move || item.as_ref() == value.get(),
-                    || icon_dynamic(IconName::Check, 14.0, accent::accent_primary),
-                )))
-                .child(
-                    text(entry.title.clone())
-                        .text_sm()
-                        .text_color(|| theme().popover_foreground),
-                )
-        })
 }
 
 pub(crate) fn metadata_chip(label: &'static str, value: &str) -> View {
@@ -598,14 +497,35 @@ pub(crate) fn list_row(
         .child(content)
 }
 
-pub fn menu_popup(m: MenuElement, min_w: Option<f32>) -> MenuElement {
+fn menu_surface(s: StyleRefinement) -> StyleRefinement {
+    s.p(px(6.0))
+        .rounded(move || px(radius_card()))
+        .bg(move || theme().popover)
+        .border(stroke_width)
+        .border_color(move || theme().border)
+        .shadow_md()
+        .transition_opacity()
+        .ease_out()
+        .duration(motion::settle)
+}
+
+pub(crate) fn dropdown_menu(align: Align, min_w: Option<f32>) -> nsh_ui::DropdownMenuElement {
+    nsh_ui::dropdown_menu()
+        .align(align)
+        .content_style(move |s| menu_surface(s).min_w(px(min_w.unwrap_or(0.0))))
+}
+
+pub fn menu_popup(m: nsh_base::MenuElement, min_w: Option<f32>) -> nsh_base::MenuElement {
     menu_popup_styled(m, move |s| match min_w {
-        Some(min_w) => s.min_w(px(min_w)),
+        Some(width) => s.min_w(px(width)),
         None => s,
     })
 }
 
-pub fn menu_popup_matched(m: MenuElement, width: impl Fn() -> f32 + 'static) -> MenuElement {
+pub fn menu_popup_matched(
+    m: nsh_base::MenuElement,
+    width: impl Fn() -> f32 + 'static,
+) -> nsh_base::MenuElement {
     menu_popup_styled(m, move |s| {
         let w = px(width());
         s.min_w(w).max_w(w)
@@ -613,24 +533,13 @@ pub fn menu_popup_matched(m: MenuElement, width: impl Fn() -> f32 + 'static) -> 
 }
 
 fn menu_popup_styled(
-    m: MenuElement,
+    m: nsh_base::MenuElement,
     apply_width: impl Fn(StyleRefinement) -> StyleRefinement + 'static,
-) -> MenuElement {
-    m.popup_style(move |s| {
-        apply_width(s)
-            .p(px(6.0))
-            .rounded(move || px(radius_card()))
-            .bg(move || theme().popover)
-            .border(stroke_width)
-            .border_color(move || theme().border)
-            .shadow_md()
-            .transition_opacity()
-            .ease_out()
-            .duration(motion::settle)
-    })
-    .popup_starting_class("opacity-0")
-    .popup_ending_class("opacity-0")
-    .popup_ending_style(|s| s.duration(motion::feedback))
+) -> nsh_base::MenuElement {
+    m.popup_style(move |s| menu_surface(apply_width(s)))
+        .popup_starting_class("opacity-0")
+        .popup_ending_class("opacity-0")
+        .popup_ending_style(|s| s.duration(motion::feedback))
 }
 
 pub fn app_dialog(
@@ -697,20 +606,39 @@ pub fn divider() -> impl IntoElement {
         .bg(divider_color)
 }
 
-pub(crate) fn menu_text(label: &'static str) -> nsh_base::MenuItemElement {
-    menu_item_surface(nsh_base::menu_item())
-        .child(text(label).text_sm().text_color(move || theme().foreground))
+fn menu_command() -> nsh_ui::DropdownMenuItemElement {
+    menu_item_surface(nsh_ui::dropdown_menu_item())
+        .label_style(|s| s.text_sm().text_color(|| theme().foreground))
+        .gap_2()
 }
 
-pub(crate) fn menu_separator() -> nsh_base::MenuSeparatorElement {
-    nsh_base::menu_separator()
+pub(crate) fn menu_text(label: &'static str) -> nsh_ui::DropdownMenuItemElement {
+    menu_command().child(label)
+}
+
+pub(crate) fn menu_separator() -> nsh_ui::DropdownMenuSeparatorElement {
+    nsh_ui::dropdown_menu_separator()
         .h(stroke_width)
+        .mx_0()
         .my_1()
         .bg(move || theme().border)
 }
 
-pub(crate) fn menu_action(name: IconName, label: &'static str) -> nsh_base::MenuItemElement {
+pub(crate) fn menu_action(name: IconName, label: &'static str) -> nsh_ui::DropdownMenuItemElement {
+    menu_command()
+        .child(icon_dynamic(name, 16.0, || theme().muted_foreground).flex_shrink_0())
+        .child(label)
+}
+
+pub(crate) fn menu_action_choice(
+    name: IconName,
+    label: &'static str,
+    selected: impl Fn() -> bool + 'static,
+) -> nsh_base::MenuItemElement {
+    let checked = computed(selected);
     menu_item_surface(nsh_base::menu_item())
+        .role(Some(AccessibilityRole::MenuItemRadio))
+        .checked(move || Some(checked.get()))
         .flex_row()
         .items_center()
         .gap_2()
@@ -721,17 +649,6 @@ pub(crate) fn menu_action(name: IconName, label: &'static str) -> nsh_base::Menu
                 .text_sm()
                 .text_color(|| theme().foreground),
         )
-}
-
-pub(crate) fn menu_action_choice(
-    name: IconName,
-    label: &'static str,
-    selected: impl Fn() -> bool + 'static,
-) -> nsh_base::MenuItemElement {
-    let checked = computed(selected);
-    menu_action(name, label)
-        .role(Some(AccessibilityRole::MenuItemRadio))
-        .checked(move || Some(checked.get()))
         .child(when(
             move || checked.get(),
             || icon_dynamic(IconName::Check, 14.0, accent::accent_primary),
@@ -759,7 +676,7 @@ pub(crate) fn menu_choice(
         )
 }
 
-pub fn menu_item_surface(m: nsh_base::MenuItemElement) -> nsh_base::MenuItemElement {
+pub fn menu_item_surface<M: ComponentBuilder + Styled>(m: M) -> M {
     m.px_3()
         .py_2()
         .rounded(move || px(radius_control()))
@@ -951,13 +868,12 @@ pub fn empty_state(
 
 pub fn text_action(label: impl Into<String>, on_press: impl Fn() + 'static) -> impl IntoElement {
     let label = label.into();
-    button()
+    button_shell()
         .accessibility_label(label.clone())
-        .on_press(on_press)
+        .on_press(move |_: &nsh_ui::PressEvent| on_press())
         .px_2()
         .py_1()
         .rounded(move || px(radius_tile()))
-        .focus_visible(keyboard_focus)
         .hover(|s| s.bg(move || theme().accent))
         .transition_colors()
         .duration(motion::feedback)
@@ -1073,11 +989,178 @@ fn rounded_rect_path(p: Painter, x: f32, y: f32, w: f32, h: f32, r: f32) -> Pain
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nsh_core::Checked;
+    use nsh_core::{Checked, MountItem, NodeId, ViewStyle};
     use nsh_engine::{EngineConfig, Root};
-    use nsh_testing::Headless;
+    use nsh_testing::{Headless, windowed_root};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use xrz_model::Security;
+
+    pub(super) fn desktop<C: Component<Props = ()>>() -> Headless {
+        let mut config = EngineConfig::new(windowed_root::<C>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.clock = nsh_engine::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).unwrap();
+        app.first_render().unwrap();
+        app
+    }
+
+    pub(super) fn assert_no_focus_decoration(style: ViewStyle) {
+        assert!(!style.outline.is_visible());
+        if let Some(effects) = style.effects {
+            for shadow in &effects.box_shadows {
+                assert!(
+                    !shadow.is_visible()
+                        || (shadow.spread == px(0.)
+                            && shadow.blur == px(0.)
+                            && shadow.offset_x == px(0.)
+                            && shadow.offset_y == px(0.)),
+                    "{shadow:?}"
+                );
+            }
+        }
+    }
+
+    pub(super) fn observe_style(
+        app: &mut Headless,
+        target: NodeId,
+    ) -> impl Fn() -> ViewStyle + use<> {
+        let latest = Arc::new(Mutex::new(None));
+        let observed = latest.clone();
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if let MountItem::ViewStyle { id, style } = item
+                    && *id == target
+                {
+                    *observed.lock().unwrap() = Some((**style).clone());
+                }
+            }
+        });
+        move || latest.lock().unwrap().clone().expect("控件样式应已更新")
+    }
+
+    #[component]
+    fn PreferenceSwitches() -> impl IntoElement {
+        nsh_core::element::set_tokens(crate::app_tokens(None).unwrap().0);
+        let checked = signal(false);
+        view()
+            .items_start()
+            .child(preference_switch(
+                "通知",
+                move || checked.get(),
+                || true,
+                move |next| checked.set(next),
+            ))
+            .child(preference_switch(
+                "只读",
+                || true,
+                || false,
+                |_| panic!("禁用操作被触发"),
+            ))
+            .child(static_button("返回", || {}))
+    }
+
+    #[test]
+    fn preference_switch_keeps_geometry_and_shows_focus_with_fill() -> Result<(), String> {
+        let mut app = desktop::<PreferenceSwitches>();
+        let name = "role:switch[通知]";
+        let root = app.screen().id(name)?;
+        let nodes = app.screen().layout_nodes();
+        let track = nodes
+            .iter()
+            .find(|n| n.parent == root && n.bounds.size.width > px(0.))
+            .unwrap();
+        assert_eq!(track.bounds.size, size(px(44.), px(24.)));
+        let thumb = nodes.iter().find(|n| n.parent == track.id).unwrap();
+        assert_eq!(thumb.bounds.size, size(px(20.), px(20.)));
+        let selector = format!("view:{}", track.id);
+        let rest = app.screen().view_style(&selector)?.unwrap();
+        let style = observe_style(&mut app, track.id);
+        app.press_key("tab")?;
+        let focused = app.screen().view_style(&selector)?.unwrap();
+        assert_ne!(focused.background_color, rest.background_color);
+        assert_eq!(focused.border_widths, [px(0.); 4]);
+        assert_no_focus_decoration(style());
+        let thumb_style = observe_style(&mut app, thumb.id);
+        app.press_key("space")?;
+        assert_eq!(
+            app.screen().accessibility_state(name)?.checked,
+            Some(Checked::True)
+        );
+        let travel: f32 = thumb_style()
+            .transform
+            .ops()
+            .iter()
+            .filter(|op| op.kind == nsh_core::TransformKind::TranslateX)
+            .map(|op| op.value)
+            .sum();
+        assert_eq!(travel, 20.0);
+        let on = app.screen().view_style(&selector)?.unwrap();
+        assert_ne!(on.background_color, focused.background_color);
+        app.press_key("tab")?;
+        assert_ne!(
+            app.screen()
+                .view_style(&selector)?
+                .unwrap()
+                .background_color,
+            on.background_color
+        );
+        assert!(!app.screen().enabled("role:switch[只读]")?);
+        Ok(())
+    }
+
+    #[component]
+    fn MenuFixture() -> impl IntoElement {
+        let selected = signal(false);
+        view()
+            .items_start()
+            .child(
+                dropdown_menu(Align::End, Some(160.0))
+                    .trigger(menu_trigger("更多", IconName::Ellipsis))
+                    .child(menu_text("不可用").disabled(true))
+                    .child(
+                        menu_choice("高级", move || selected.get())
+                            .on_select(move || selected.set(true)),
+                    ),
+            )
+            .child(text(move || {
+                if selected.get() {
+                    "已切换"
+                } else {
+                    "未切换"
+                }
+            }))
+    }
+
+    #[test]
+    fn dropdown_restores_keyboard_focus_and_skips_disabled_items() -> Result<(), String> {
+        let mut app = desktop::<MenuFixture>();
+        let item = "role:menuitemradio[高级]";
+        app.press_key("tab")?;
+        app.press_key("ArrowDown")?;
+        app.wait_for(item).map_err(|e| format!("方向键打开: {e}"))?;
+        assert_eq!(
+            app.screen().accessibility_state(item)?.checked,
+            Some(Checked::False)
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone(item, Duration::from_secs(2))?;
+        app.run_for(Duration::from_millis(60))?;
+        app.press_key("enter")?;
+        app.wait_for(item).map_err(|e| format!("取消后重开: {e}"))?;
+        app.press_key("enter")?;
+        app.wait_for("text:已切换")?;
+        app.wait_for_gone(item, Duration::from_secs(2))?;
+        app.run_for(Duration::from_millis(60))?;
+        app.press_key("enter")?;
+        app.wait_for(item).map_err(|e| format!("选择后重开: {e}"))?;
+        assert_eq!(
+            app.screen().accessibility_state(item)?.checked,
+            Some(Checked::True)
+        );
+        Ok(())
+    }
 
     #[component]
     fn ProgressFixture() -> impl IntoElement {

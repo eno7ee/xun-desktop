@@ -158,6 +158,42 @@ fn preview_text(app: &mut Headless) -> String {
 }
 
 #[test]
+fn overview_runs_only_on_request_and_can_cancel_a_shared_probe() {
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = common::preset_data_dir("overview-probe", &["本地测试"]);
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let (started, receive) = std::sync::mpsc::channel();
+    let (release, hold) = std::sync::mpsc::channel();
+    let hold = std::sync::Mutex::new(hold);
+    xrz_app::probes::set_backend(std::sync::Arc::new(move |_, _, _, _, _events| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        started.send(()).unwrap();
+        let _ = hold.lock().unwrap().recv_timeout(Duration::from_secs(10));
+    }));
+    let _backend = common::BackendGuard;
+    let mut app = common::desktop_app();
+    app.wait_for("id:console-menu").unwrap();
+    app.press("id:console-menu").unwrap();
+    app.press("role:menuitem[设置…]").unwrap();
+    app.wait_for("id:settings-nav-item-diagnostics").unwrap();
+    app.press("id:settings-nav-item-diagnostics").unwrap();
+    app.wait_for("role:button[检测所选节点]").unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    app.press("role:button[检测所选节点]").unwrap();
+    receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    app.wait_for("id:diagnostic-probe >> text:检测中").unwrap();
+    assert_eq!(app.screen().count("role:button[取消检测]").unwrap(), 2);
+    app.press("id:diagnostic-probe-action").unwrap();
+    release.send(()).unwrap();
+    app.wait_for("id:diagnostic-probe >> text:未检测").unwrap();
+    app.wait_for("role:button[检测所选节点]").unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn diagnostic_refusal_agrees_with_both_report_formats() {
     let _guard = EnvGuard::acquire();
     let _backend = common::stub_refused_probe();
@@ -199,7 +235,7 @@ fn diagnostic_zero_ms_is_a_measurement_and_does_not_verify_the_tunnel() {
 
 fn assert_diagnostic_layers(summary: &str, expected: [(&str, &str, &str, Option<u64>); 3]) {
     let (dir, _) = common::preset_data_dir("diagnostic-layers", &["测试节点"]);
-    let mut app = Headless::start(EngineConfig::new(Root::of::<xrz_app::App>())).unwrap();
+    let mut app = common::desktop_app();
     let wait = Duration::from_secs(10);
     app.wait_for_within("运行检测", wait).unwrap();
     app.press("运行检测").unwrap();
@@ -252,6 +288,8 @@ fn report_actions_wrap_inside_the_dialog_without_losing_the_submit_button() {
         xrz_app::settings_window::SectionDiagnosticsHost,
     >()))
     .unwrap();
+    app.wait_for("id:diagnostic-probe-action").unwrap();
+    assert!(!app.screen().enabled("id:diagnostic-probe-action").unwrap());
     app.wait_for("role:button[预览报告…]").unwrap();
     app.press("role:button[预览报告…]").unwrap();
     app.wait_for("id:diagnostic-preview").unwrap();

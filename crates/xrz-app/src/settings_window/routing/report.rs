@@ -1,8 +1,8 @@
 use crate::ui::{
-    IconName, Toasts, compact_button, copy_with_toast, icon_dynamic, menu_popup, menu_text,
+    IconName, Toasts, compact_button, copy_with_toast, dropdown_menu, icon_dynamic, menu_text,
     save_private,
 };
-use nsh_base::{menu, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use xrz_core::{ExplainCertainty, ExplainReport};
@@ -181,17 +181,11 @@ pub(super) fn actions(snapshot: Value, toasts: Toasts) -> impl IntoElement {
             .child(icon_dynamic(IconName::Copy, 14.0, || theme().foreground)),
         )
         .child(
-            menu_popup(menu().align(Align::End).offset(px(4.0)), None)
-                .trigger(
-                    crate::ui::small_action(|| {})
-                        .h_8()
-                        .justify_center()
-                        .accessibility_label("更多脱敏报告操作")
-                        .tooltip(nsh_base::tooltip().child(text("更多脱敏报告操作").text_xs()))
-                        .child(icon_dynamic(IconName::ChevronDown, 14.0, || {
-                            theme().foreground
-                        })),
-                )
+            dropdown_menu(Align::End, None)
+                .trigger(crate::ui::menu_trigger(
+                    "更多脱敏报告操作",
+                    IconName::ChevronDown,
+                ))
                 .child(menu_text("复制给 AI").on_select(move || {
                     let text = format!(
                         "{}\n请根据以下脱敏数据分析结果和未验证的前提：\n{}",

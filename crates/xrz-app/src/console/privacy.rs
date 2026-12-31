@@ -1,4 +1,4 @@
-use nsh_base::{menu, menu_item, theme};
+use nsh_base::{menu_item, theme};
 use nsh_core::prelude::*;
 
 use crate::data::DataStore;
@@ -7,8 +7,8 @@ use crate::nav::Nav;
 use crate::session::KernelSession;
 use crate::ui::toast::clipboard_feedback;
 use crate::ui::{
-    IconName, Typography, WORKSPACE_INSET, card, compact_button, icon_dynamic, menu_item_surface,
-    menu_popup, motion,
+    IconName, Typography, WORKSPACE_INSET, card, compact_button, dropdown_menu, icon_dynamic,
+    menu_item_surface, motion,
 };
 
 use super::{stage, traffic_tape};
@@ -83,7 +83,7 @@ fn copy_controls(data: DataStore, session: KernelSession, events: Events) -> imp
     };
     let summary = copy.clone();
     let address = copy.clone();
-    let raw = menu_popup(menu().align(Align::End).offset(px(4.0)), Some(180.0))
+    let raw = dropdown_menu(Align::End, Some(180.0))
         .trigger(compact_button(
             "复制原文…",
             move || available.current_node().is_some(),

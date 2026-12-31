@@ -43,6 +43,19 @@ pub struct State {
 }
 
 impl State {
+    pub(super) fn hash_fields(&self, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+        crate::hash_text(hash, &self.mode);
+        hash.update([u8::from(self.same), u8::from(self.auth)]);
+        for endpoint in [&self.http, &self.https, &self.socks, &self.ftp] {
+            crate::hash_text(hash, &endpoint.host);
+            hash.update(endpoint.port.to_be_bytes());
+        }
+        for entry in &self.bypass {
+            crate::hash_text(hash, entry);
+        }
+    }
+
     pub(super) fn enabled(&self) -> bool {
         self.mode != "none"
     }
@@ -302,6 +315,18 @@ mod tests {
                 "缺少写入指纹时不得把 {mode} 当作已让位并改写或清除恢复状态"
             );
         }
+    }
+
+    #[test]
+    fn fingerprint_tracks_inactive_protocols_and_bypass_boundaries() {
+        let mut state = applied();
+        state.bypass = vec!["ab".into(), "c".into()];
+        let first = state.clone().snapshot().fingerprint();
+        state.bypass = vec!["a".into(), "bc".into()];
+        let second = state.clone().snapshot().fingerprint();
+        assert_ne!(first, second);
+        state.ftp.port += 1;
+        assert_ne!(second, state.snapshot().fingerprint());
     }
 
     #[test]

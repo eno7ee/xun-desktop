@@ -720,14 +720,28 @@ impl DataStore {
     }
 
     pub fn set_sysproxy_enabled(&self, enabled: bool) -> Result<(), String> {
+        self.save_proxy_marker(enabled, None)
+    }
+
+    pub(crate) fn save_proxy_marker(
+        &self,
+        enabled: bool,
+        fingerprint: Option<String>,
+    ) -> Result<(), String> {
         self.mutate_settings(|settings| {
             settings.sysproxy.enabled = enabled;
             settings.sysproxy.pending = false;
+            settings.sysproxy.applied_fingerprint = fingerprint;
         })
     }
 
     pub fn set_sysproxy_pending(&self, pending: bool) -> Result<(), String> {
-        self.mutate_settings(|settings| settings.sysproxy.pending = pending)
+        self.mutate_settings(|settings| {
+            settings.sysproxy.pending = pending;
+            if pending {
+                settings.sysproxy.applied_fingerprint = None;
+            }
+        })
     }
 
     pub fn set_auto_connect(&self, enabled: bool) -> Result<(), String> {

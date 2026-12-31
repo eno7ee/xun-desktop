@@ -84,6 +84,17 @@ pub fn assert_button_names(app: &Headless, expected: &[&str]) {
     }
 }
 
+pub fn desktop_config(root: Root) -> EngineConfig {
+    let mut config = EngineConfig::new(root);
+    config.environment.os = nsh_core::platform::Os::Linux;
+    config
+}
+
+#[track_caller]
+pub fn desktop_app() -> Headless {
+    Headless::start(desktop_config(Root::of::<xrz_app::App>())).unwrap()
+}
+
 pub fn manual_ui(root: Root) -> Headless {
     Headless::start(EngineConfig {
         clock: Clock::manual(std::time::SystemTime::now()),

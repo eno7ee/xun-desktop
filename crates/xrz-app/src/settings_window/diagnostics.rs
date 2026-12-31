@@ -164,19 +164,17 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
     let filtered = logs.filtered;
     let source = snapshot::Sources::new(computed(move || filtered.with(|lines| lines.retained)));
     let preview = report::Preview::new();
-    let tabs = nsh_base::radio_group()
-        .flex_row()
-        .flex_wrap()
-        .gap_1()
-        .children(
-            [
-                (Tab::Overview, "概览"),
-                (Tab::Events, "事件"),
-                (Tab::Logs, "日志"),
-                (Tab::Preferences, "偏好"),
-            ]
-            .map(|(value, label)| crate::ui::section_tab("诊断视图", label, tab, value)),
-        );
+    let tabs = crate::ui::section_tabs(
+        "诊断视图",
+        tab,
+        [
+            (Tab::Overview, "概览"),
+            (Tab::Events, "事件"),
+            (Tab::Logs, "日志"),
+            (Tab::Preferences, "偏好"),
+        ],
+        4.0,
+    );
     let dirty = computed(level_dirty);
     view()
         .flex_1()
@@ -702,9 +700,10 @@ fn logs_actions(
     let preview = Rc::new(preview);
     view()
         .child(
-            crate::ui::small_action(move || open.set(true))
-                .accessibility_label("日志操作")
-                .min_h(px(28.0))
+            crate::ui::small_icon_button("日志操作", move || open.set(true))
+                .has_popup(true)
+                .expanded(move || open.get())
+                .w(px(32.0))
                 .child(crate::ui::icon_dynamic(IconName::Ellipsis, 16.0, || {
                     theme().foreground
                 })),

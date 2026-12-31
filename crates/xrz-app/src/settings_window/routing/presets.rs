@@ -3,7 +3,7 @@ use crate::data::DataStore;
 use crate::geo_manager::GeoRequest;
 use crate::nav::{Nav, SettingsSection};
 use crate::ui::{IconName, Toasts, Typography, compact_button, icon, radius_tile, warning_color};
-use nsh_base::{theme, tooltip};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use std::rc::Rc;
 use xrz_model::routing::PresetState;
@@ -78,7 +78,7 @@ pub(super) fn preset_header(
                         .flex_row_reverse()
                         .gap_1()
                         .accessibility_description(hint)
-                        .tooltip(tooltip().child(text(hint).text_xs()))
+                        .tooltip(crate::ui::action_tooltip(hint))
                         .child(when(
                             move || !busy.get(),
                             || {
@@ -171,7 +171,8 @@ pub(super) fn preset_block(
             .basis(preset_width)
             .h(auto())
             .min_h(px(crate::ui::COMPACT_CONTROL_HEIGHT))
-            .expanded(move || Some(specialized.get()))
+            .expandable(true)
+            .expanded(move || specialized.get())
             .child(dynamic(move || {
                 icon(
                     if specialized.get() {
@@ -236,8 +237,11 @@ pub(super) fn preset_block(
                             .mx_0()
                             .px_0()
                             .test_id("routing-geo-toggle")
-                            .expanded(move || Some(expanded.get()))
-                            .on_press(move || expanded.set(!expanded.get_untracked()))
+                            .expandable(true)
+                            .expanded(move || expanded.get())
+                            .on_press(move |_: &nsh_ui::PressEvent| {
+                                expanded.set(!expanded.get_untracked())
+                            })
                             .child(text(status).text_sm().flex_1().min_w_0().text_color(
                                 move || {
                                     if blocked {
@@ -371,7 +375,7 @@ fn preset_button(
         .flex_grow(1.0)
         .basis(preset_width)
         .min_w_0()
-        .tooltip(tooltip().child(text(preset.summary).text_xs()))
+        .tooltip(crate::ui::action_tooltip(preset.summary))
         .child(
             compact_button(
                 preset.name,

@@ -142,13 +142,60 @@ class CandidateTests(CandidateFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsigned preview notice"):
             release.collect_preview(folder, "1.2.3-preview.1")
 
-    def test_preflight_rejects_wrong_version_tag_and_kernel(self):
-        (self.root / "nsh.json").write_text('{"name":"App","id":"app","version":"1.2.3"}')
+    def test_release_order_and_build_are_independent(self):
+        def check(previous, current, build=10):
+            text = (f"## {current}\n\n- Windows (build {build}).\n\n"
+                    f"## {previous}\n\n- Windows (build 9).\n")
+            release.check_changelog(text, current, build)
+
+        check("0.3.0-preview.9", "0.3.0-preview.10")
+        check("0.3.0-preview.10", "0.3.0")
+        check("0.3.0", "0.4.0-preview.1")
+        for current in ("0.3.0-preview.2", "0.3.0-preview.9", "0.2.9"):
+            with self.subTest(current=current), self.assertRaisesRegex(ValueError, "increase"):
+                check("0.3.0-preview.9", current)
+        with self.assertRaisesRegex(ValueError, "increase"):
+            check("0.3.0", "0.3.0-preview.10")
+        with self.assertRaisesRegex(ValueError, "increase"):
+            check("0.3.0", "0.3.1", build=9)
+
+    def release_files(self):
+        (self.root / "nsh.json").write_text('{"name":"App","id":"app","version":"1.2.3","build":9}')
+        (self.root / "Cargo.lock").write_text('[[package]]\nname="xrz-app"\nversion="1.2.3"\n')
+        (self.root / "CHANGELOG.md").write_text("## 1.2.3\n- (build 9)\n## 1.2.2\n- (build 8)\n")
         manifest = self.root / "crates/xrz-app/Cargo.toml"
         manifest.parent.mkdir(parents=True)
         manifest.write_text('[package]\nversion="1.2.3"')
         kernel = self.root / "KERNEL_VERSION"
         kernel.write_text("0.4.0\n")
+        return manifest, kernel
+
+    def test_preflight_checks_windows_limits_lockfile_and_changelog(self):
+        self.release_files()
+        config = self.root / "nsh.json"
+        original_config = config.read_text()
+        for version, build in (("1.2.3", 65536), ("1.65536.3", 9), ("1.2.3", None)):
+            data = {"name": "App", "id": "app", "version": version}
+            if build is not None:
+                data["build"] = build
+            config.write_text(json.dumps(data))
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, "Windows"):
+                release.preflight(self.root, "")
+        config.write_text(original_config)
+        changelog = self.root / "CHANGELOG.md"
+        original = changelog.read_text()
+        for wrong in ("- (build 10)", "- no build", "- (build 09)"):
+            changelog.write_text(original.replace("- (build 9)", wrong))
+            with self.assertRaisesRegex(ValueError, "CHANGELOG"):
+                release.preflight(self.root, "")
+        changelog.write_text(original)
+        lock = self.root / "Cargo.lock"
+        lock.write_text(lock.read_text().replace("1.2.3", "1.2.2"))
+        with self.assertRaisesRegex(ValueError, "Cargo.lock"):
+            release.preflight(self.root, "")
+
+    def test_preflight_rejects_wrong_version_tag_and_kernel(self):
+        manifest, kernel = self.release_files()
         self.assertEqual(release.preflight(self.root, "v1.2.3"), "1.2.3")
         for tag in ("v1.2.4", "v1.2.3-beta", "vfoo"):
             with self.assertRaises(ValueError):

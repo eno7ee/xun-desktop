@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use nsh_base::{menu, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use xrz_model::routing::{RoutingPrefs, RuleImportItem, RuleImportPreview, RuleImportStatus};
 
@@ -9,7 +9,7 @@ use crate::settings_window::shared::{
 };
 use crate::ui::{
     Toasts, Typography, compact_button, copy_with_toast, default_button, destructive_color,
-    menu_popup, menu_text, mono_family, primary_button_dynamic, save_private, success_color,
+    dropdown_menu, menu_text, mono_family, primary_button_dynamic, save_private, success_color,
     warning_color,
 };
 
@@ -41,7 +41,7 @@ impl TransferState {
     pub(super) fn actions(self) -> impl IntoElement {
         let import = menu_text("导入规则…").on_select(move || self.open_import());
         let export = menu_text("导出规则…").on_select(move || self.export_open.set(true));
-        menu_popup(menu().align(Align::End).offset(px(4.0)), None)
+        dropdown_menu(Align::End, None)
             .trigger(compact_button("更多", || true, || {}))
             .child(import)
             .child(export)
@@ -161,15 +161,16 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
                         .child(crate::ui::meta_text("JSON · 支持规则数组 · ≤ 1 MiB")),
                 )
                 .child(
-                    crate::ui::tech_input(import_text, "规则 JSON", move |text: &str| {
-                        state.edit_import(text.to_owned());
-                    })
+                    crate::ui::text_area(
+                        import_text,
+                        "粘贴规则 JSON",
+                        "规则 JSON",
+                        move |text| {
+                            state.edit_import(text);
+                        },
+                    )
                     .test_id("rule-import-input")
-                    .placeholder("粘贴规则 JSON")
-                    .multiline(true)
-                    .h(px(140.0))
-                    .py_2()
-                    .ui_data(),
+                    .h(px(140.0)),
                 )
                 .child(inline_error(import_error))
                 .child(dynamic(move || match preview.get() {
