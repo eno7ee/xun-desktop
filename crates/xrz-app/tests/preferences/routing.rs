@@ -9,7 +9,7 @@ use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 #[cfg(unix)]
 use xrz_model::{DnsPrefs, QueryStrategy};
-use xrz_model::{RuleAction, Settings, Store};
+use xrz_model::{RuleAction, RuleKind, Settings, Store};
 
 fn start_app() -> Headless {
     Headless::start(EngineConfig::new(Root::of::<
@@ -3956,6 +3956,133 @@ fn rule_import_preview_applies_to_draft_and_export_shows_versions() {
         !app.screen().matches("text:/existing-a/").unwrap_or(false),
         "导出不应包含内部规则 ID"
     );
+}
+
+#[test]
+fn rule_import_preview_paginates_errors_resets_and_applies_all_pages() {
+    let _guard = EnvGuard::acquire();
+    let default = Settings::default();
+    let original_id = default.routing.rules[0].id.clone();
+    let dir = preset("routing-import-paged-manual", default.clone());
+    let mut app = start_app();
+    app.wait_for_within("更多", Duration::from_secs(10))
+        .unwrap();
+    app.press("更多").unwrap();
+    app.wait_for_within("导入规则…", Duration::from_secs(10))
+        .unwrap();
+    app.press("导入规则…").unwrap();
+    app.wait_for_within("id:rule-import-input", Duration::from_secs(10))
+        .unwrap();
+
+    let mut rules = vec![
+        r#"{"kind":"domain","pattern":"geosite:cn","action":"direct","enabled":true}"#.to_owned(),
+    ];
+    for port in 1..=95_u16 {
+        rules.push(format!(
+            r#"{{"kind":"port","pattern":"{port}","action":"direct","enabled":true}}"#
+        ));
+    }
+    rules.push(r#"{"kind":"port","pattern":"9000-8000","action":"direct"}"#.into());
+    assert_eq!(rules.len(), 97);
+    let import = format!(
+        r#"{{"format":"xun-routing-rules","version":1,"rules":[{}]}}"#,
+        rules.join(",")
+    );
+    app.paste(
+        "id:rule-import-input",
+        &nsh_core::PasteEvent::new(import.as_str()),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:/将新增 96 条 · 更新 0 条 · 跳过重复 0 条 · 无效 1 条/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(
+        app.screen()
+            .count("text:第 1 / 2 页 · 第 1–50 项，共 97 项"),
+        Ok(1)
+    );
+    assert_eq!(app.screen().count("id:rule-import-row"), Ok(50));
+    assert!(!app.screen().enabled("id:rule-import-prev").unwrap());
+    app.press("id:rule-import-next").unwrap();
+    app.wait_for_within(
+        "id:rule-import-preview >> text:/第 2 \\/ 2 页 · 第 51–97 项，共 97 项/",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(app.screen().count("id:rule-import-row"), Ok(47));
+    assert_eq!(
+        app.screen().count("id:rule-import-scroll >> text:#50"),
+        Ok(0)
+    );
+    assert!(!app.screen().enabled("id:rule-import-next").unwrap());
+    for expected in [
+        "id:rule-import-scroll >> text:#81",
+        "id:rule-import-scroll >> text:端口 80",
+        "id:rule-import-scroll >> text:#97",
+        "id:rule-import-scroll >> text:/无效/",
+        "id:rule-import-scroll >> text:/区间 9000-8000 的起点大于终点/",
+    ] {
+        assert!(
+            app.screen().matches(expected).unwrap(),
+            "第二页明细缺少 {expected}"
+        );
+    }
+    let replacement = r#"{"format":"xun-routing-rules","version":1,"rules":{"bad":true}}"#;
+    app.clear("id:rule-import-input").unwrap();
+    app.paste(
+        "id:rule-import-input",
+        &nsh_core::PasteEvent::new(replacement),
+    )
+    .unwrap();
+    app.wait_for_within("id:rule-import-error", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_gone("id:rule-import-preview", Duration::from_secs(10))
+        .unwrap();
+    app.clear("id:rule-import-input").unwrap();
+    app.paste(
+        "id:rule-import-input",
+        &nsh_core::PasteEvent::new(import.as_str()),
+    )
+    .unwrap();
+    app.wait_for_within(
+        "text:第 1 / 2 页 · 第 1–50 项，共 97 项",
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    app.wait_for_within("id:rule-import-scroll >> text:#1", Duration::from_secs(10))
+        .unwrap();
+    assert!(!app.screen().enabled("id:rule-import-prev").unwrap());
+    app.press("应用到草稿").unwrap();
+    app.wait_for_gone("id:settings-form-card", Duration::from_secs(10))
+        .unwrap();
+    app.wait_for_within("已启用 97/97", Duration::from_secs(10))
+        .unwrap();
+    assert!(
+        app.screen()
+            .matches("text:/9000-8000/")
+            .is_ok_and(|found| !found),
+        "无效的尾部规则不应应用到草稿"
+    );
+    app.wait_for_within("设置未保存", Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(
+        Store::new(&dir.0).load_settings(),
+        default,
+        "应用整份预览只改草稿，保存前不应落盘"
+    );
+
+    common::wait_enabled(&mut app, "保存", true, "应用预览后保存应可点");
+    app.press("保存").unwrap();
+    let saved = wait_settings(&dir.0, "整份分页预览应落盘", |settings| {
+        settings.routing.rules.len() == 97
+    });
+    assert_eq!(saved.routing.rules[0].id, original_id);
+    assert_eq!(saved.routing.rules[1].pattern, "geosite:cn");
+    assert_eq!(saved.routing.rules[81].kind, RuleKind::Port);
+    assert_eq!(saved.routing.rules[81].pattern, "80");
+    assert_eq!(saved.routing.rules[96].pattern, "95");
 }
 
 fn bounds_of(app: &mut Headless, id: &str) -> (f32, f32, f32, f32) {

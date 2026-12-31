@@ -49,6 +49,13 @@ fn workspace_start_resize_and_close_keep_live_prop_owners() {
     app.wait_for_within("id:console-panel", timeout).unwrap();
     if xrz_sysproxy::platform_capability() != xrz_sysproxy::ProxyCapability::Available {
         assert_eq!(app.screen().count("role:switch[系统代理]").unwrap(), 0);
+        let port = xrz_model::Store::new(&dir).load_settings().socks_port;
+        let address = format!("127.0.0.1:{port}");
+        app.press("id:local-port-options").unwrap();
+        app.wait_for(&format!("text:{address}")).unwrap();
+        app.press(&format!("role:button[复制 SOCKS5 地址 {address}，未监听]"))
+            .unwrap();
+        assert_eq!(app.screen().clipboard(), Some(address.as_str()));
         app.press("id:open-local-ports").unwrap();
         app.wait_for_within("id:socks-port", timeout).unwrap();
     }

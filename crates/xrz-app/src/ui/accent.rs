@@ -71,8 +71,8 @@ pub(super) const ACCENT_ROLES: [&str; 8] = [
 pub(crate) fn mount_theme(data: crate::data::DataStore) {
     use nsh_core::platform::Appearance;
     let mode_data = data.clone();
-    let mode = computed(move || mode_data.settings().appearance);
-    let accent = computed(move || Accent::from_id(&data.settings().accent));
+    let mode = computed(move || mode_data.display_preferences().appearance);
+    let accent = computed(move || Accent::from_id(&data.display_preferences().accent));
     effect(move || {
         nsh_core::element::set_color_scheme(match mode.get() {
             AppearanceMode::System => Appearance::System,

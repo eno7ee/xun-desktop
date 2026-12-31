@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub const RULE_EXPORT_FORMAT: &str = "xun-routing-rules";
 pub const RULE_EXPORT_VERSION: u32 = 1;
 pub const MAX_IMPORT_RULES: usize = 2000;
+pub const MAX_RULE_FILE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DomainStrategy {
@@ -570,34 +571,7 @@ impl RoutingPrefs {
     ) -> Result<String, String> {
         let pattern = pattern.into().trim().to_owned();
         validate_pattern(kind, &pattern)?;
-        let candidate = RoutingRule {
-            id: String::new(),
-            kind,
-            pattern: pattern.clone(),
-            action,
-            enabled: true,
-            conditions: RuleConditions::default(),
-            fixed_node_id: None,
-        };
-        let identity = rule_identity(&candidate);
-        if self
-            .rules
-            .iter()
-            .any(|rule| rule_identity(rule) == identity)
-        {
-            return Err(format!("已存在同维度同匹配的规则：{}", pattern));
-        }
-        let id = crate::node::new_id();
-        self.rules.push(RoutingRule {
-            id: id.clone(),
-            kind,
-            pattern,
-            action,
-            enabled: true,
-            conditions: RuleConditions::default(),
-            fixed_node_id: None,
-        });
-        Ok(id)
+        self.insert_rule(kind, pattern, RuleConditions::default(), action)
     }
 
     pub fn add_rule_with_conditions(
@@ -606,31 +580,49 @@ impl RoutingPrefs {
         action: RuleAction,
     ) -> Result<String, String> {
         let mut conditions = trim_conditions(conditions);
-        validate_conditions_nonempty_check(&conditions)?;
+        validate_resolved_rule(&conditions)?;
         let (kind, pattern) = take_primary_legacy(&mut conditions);
+        self.insert_rule(kind, pattern, conditions, action)
+    }
+
+    fn insert_rule(
+        &mut self,
+        kind: RuleKind,
+        pattern: String,
+        conditions: RuleConditions,
+        action: RuleAction,
+    ) -> Result<String, String> {
         let candidate = RoutingRule {
-            id: String::new(),
+            id: crate::node::new_id(),
             kind,
-            pattern: pattern.clone(),
+            pattern,
             action,
             enabled: true,
             conditions,
             fixed_node_id: None,
         };
-        validate_rule(&candidate)?;
-        let identity = rule_identity(&candidate);
+        self.check_candidate(&candidate, None)?;
+        let id = candidate.id.clone();
+        self.rules.push(candidate);
+        Ok(id)
+    }
+
+    fn check_candidate(
+        &self,
+        candidate: &RoutingRule,
+        replacing: Option<usize>,
+    ) -> Result<(), String> {
+        validate_rule(candidate)?;
+        let identity = rule_identity(candidate);
         if self
             .rules
             .iter()
-            .any(|rule| rule_identity(rule) == identity)
+            .enumerate()
+            .any(|(i, rule)| Some(i) != replacing && rule_identity(rule) == identity)
         {
-            return Err(format!("已存在同维度同匹配的规则：{}", pattern));
+            return Err(format!("已存在同维度同匹配的规则：{}", candidate.pattern));
         }
-        let id = crate::node::new_id();
-        let mut rule = candidate;
-        rule.id = id.clone();
-        self.rules.push(rule);
-        Ok(id)
+        Ok(())
     }
 
     pub fn replace_rule(
@@ -642,45 +634,7 @@ impl RoutingPrefs {
     ) -> Result<(), String> {
         let pattern = pattern.into().trim().to_owned();
         validate_pattern(kind, &pattern)?;
-        let (existing_conditions, existing_fixed_node_id) = self
-            .rules
-            .iter()
-            .find(|rule| rule.id == id)
-            .map(|rule| (rule.conditions.clone(), rule.fixed_node_id.clone()))
-            .ok_or_else(|| "规则已不存在，请刷新后重试".to_owned())?;
-        let next_fixed_node_id = if action == RuleAction::Proxy {
-            existing_fixed_node_id
-        } else {
-            None
-        };
-        let candidate = RoutingRule {
-            id: id.to_owned(),
-            kind,
-            pattern: pattern.clone(),
-            action,
-            enabled: true,
-            conditions: existing_conditions.clone(),
-            fixed_node_id: next_fixed_node_id.clone(),
-        };
-        let identity = rule_identity(&candidate);
-        if self
-            .rules
-            .iter()
-            .any(|rule| rule.id != id && rule_identity(rule) == identity)
-        {
-            return Err(format!("已存在同维度同匹配的规则：{}", pattern));
-        }
-        let rule = self
-            .rules
-            .iter_mut()
-            .find(|rule| rule.id == id)
-            .ok_or_else(|| "规则已不存在，请刷新后重试".to_owned())?;
-        rule.kind = kind;
-        rule.pattern = pattern;
-        rule.action = action;
-        rule.conditions = existing_conditions;
-        rule.fixed_node_id = next_fixed_node_id;
-        Ok(())
+        self.replace_rule_inner(id, kind, pattern, None, action)
     }
 
     pub fn replace_rule_with_conditions(
@@ -692,46 +646,39 @@ impl RoutingPrefs {
         action: RuleAction,
     ) -> Result<(), String> {
         let pattern = pattern.into().trim().to_owned();
-        let conditions = trim_conditions(conditions);
-        let existing_fixed_node_id = self
+        self.replace_rule_inner(id, kind, pattern, Some(trim_conditions(conditions)), action)
+    }
+
+    fn replace_rule_inner(
+        &mut self,
+        id: &str,
+        kind: RuleKind,
+        pattern: String,
+        conditions: Option<RuleConditions>,
+        action: RuleAction,
+    ) -> Result<(), String> {
+        let (index, existing) = self
             .rules
             .iter()
-            .find(|rule| rule.id == id)
-            .map(|rule| rule.fixed_node_id.clone())
+            .enumerate()
+            .find(|(_, rule)| rule.id == id)
             .ok_or_else(|| "规则已不存在，请刷新后重试".to_owned())?;
         let next_fixed_node_id = if action == RuleAction::Proxy {
-            existing_fixed_node_id
+            existing.fixed_node_id.clone()
         } else {
             None
         };
         let candidate = RoutingRule {
             id: id.to_owned(),
             kind,
-            pattern: pattern.clone(),
+            pattern,
             action,
-            enabled: true,
-            conditions: conditions.clone(),
-            fixed_node_id: next_fixed_node_id.clone(),
+            enabled: existing.enabled,
+            conditions: conditions.unwrap_or_else(|| existing.conditions.clone()),
+            fixed_node_id: next_fixed_node_id,
         };
-        validate_rule(&candidate)?;
-        let identity = rule_identity(&candidate);
-        if self
-            .rules
-            .iter()
-            .any(|rule| rule.id != id && rule_identity(rule) == identity)
-        {
-            return Err(format!("已存在同维度同匹配的规则：{}", pattern));
-        }
-        let rule = self
-            .rules
-            .iter_mut()
-            .find(|rule| rule.id == id)
-            .ok_or_else(|| "规则已不存在，请刷新后重试".to_owned())?;
-        rule.kind = kind;
-        rule.pattern = pattern;
-        rule.action = action;
-        rule.conditions = conditions;
-        rule.fixed_node_id = next_fixed_node_id;
+        self.check_candidate(&candidate, Some(index))?;
+        self.rules[index] = candidate;
         Ok(())
     }
 
@@ -850,6 +797,8 @@ impl RoutingPrefs {
     pub fn quality_issues(&self) -> Vec<RuleQualityIssue> {
         let mut issues = Vec::new();
         let mut accepted: Vec<(PreparedRule, usize)> = Vec::new();
+        let mut exact_ports: HashMap<u16, Vec<usize>> = HashMap::new();
+        let mut other_ports: Vec<usize> = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
             let resolved = rule.resolved_conditions();
             let validation = validate_resolved_rule(&resolved);
@@ -894,10 +843,25 @@ impl RoutingPrefs {
                 });
             }
             let prepared = PreparedRule::from_conditions(&resolved);
-            if let Some((previous, first_index)) = accepted
-                .iter()
-                .find(|(previous, _)| rule_covers(previous, &prepared))
-            {
+            let port = prepared.single_port();
+            let covering = if let Some(port) = port {
+                let first = |indexes: &[usize]| {
+                    indexes
+                        .iter()
+                        .copied()
+                        .find(|&i| rule_covers(&accepted[i].0, &prepared))
+                };
+                first(&other_ports)
+                    .into_iter()
+                    .chain(exact_ports.get(&port).and_then(|indexes| first(indexes)))
+                    .min()
+                    .map(|i| &accepted[i])
+            } else {
+                accepted
+                    .iter()
+                    .find(|(previous, _)| rule_covers(previous, &prepared))
+            };
+            if let Some((previous, first_index)) = covering {
                 let message = if previous.identity == prepared.identity {
                     format!(
                         "与第 {} 条规则匹配条件重复，首条命中后本条不可达",
@@ -918,6 +882,10 @@ impl RoutingPrefs {
                     message,
                 });
             } else {
+                match port {
+                    Some(port) => exact_ports.entry(port).or_default().push(accepted.len()),
+                    None => other_ports.push(accepted.len()),
+                }
                 accepted.push((prepared, index));
             }
         }
@@ -1019,15 +987,29 @@ impl RoutingPrefs {
         if self.rules.iter().any(|rule| rule.fixed_node_id.is_some()) {
             return Err("含指定节点的规则不能导出，请先解除固定出口".to_owned());
         }
+        if self.rules.len() > MAX_IMPORT_RULES {
+            return Err(format!(
+                "无法导出 {} 条规则：规则文件最多 {MAX_IMPORT_RULES} 条，请先减少规则数量",
+                self.rules.len()
+            ));
+        }
         let file = RuleExportFile {
             format: RULE_EXPORT_FORMAT.to_owned(),
             version: RULE_EXPORT_VERSION,
             rules: self.rules.iter().map(RuleExportRule::from_rule).collect(),
         };
-        serde_json::to_string_pretty(&file).map_err(|_| "规则导出生成失败".to_owned())
+        let json =
+            serde_json::to_string_pretty(&file).map_err(|_| "规则导出生成失败".to_owned())?;
+        if json.len() > MAX_RULE_FILE_BYTES {
+            return Err("无法导出：规则文件超过 1 MiB，请先减少规则内容".into());
+        }
+        Ok(json)
     }
 
     pub fn preview_rule_import(&self, source: &str) -> Result<RuleImportPreview, String> {
+        if source.len() > MAX_RULE_FILE_BYTES {
+            return Err("规则文件超过 1 MiB 上限".into());
+        }
         let trimmed = source.trim();
         if trimmed.is_empty() {
             return Err("规则内容为空".to_owned());
@@ -2445,6 +2427,13 @@ struct PreparedRule {
 }
 
 impl PreparedRule {
+    fn single_port(&self) -> Option<u16> {
+        match self.port_ranges.as_slice() {
+            [(start, end)] if start == end => Some(*start),
+            _ => None,
+        }
+    }
+
     fn from_conditions(conditions: &RuleConditions) -> Self {
         let identity = RuleIdentity::from_conditions(conditions);
         let port_ranges = if identity.ports.is_empty() {
@@ -2675,10 +2664,6 @@ fn validate_inbound_tag(tag: &str) -> Result<(), String> {
         return Err(format!("入站 tag 不能包含空格或控制字符：{tag}"));
     }
     Ok(())
-}
-
-fn validate_conditions_nonempty_check(conditions: &RuleConditions) -> Result<(), String> {
-    validate_resolved_rule(conditions)
 }
 
 fn validate_resolved_rule(resolved: &RuleConditions) -> Result<(), String> {
@@ -3901,6 +3886,140 @@ mod tests {
         let summary = preview.apply(&mut target);
         assert_eq!(summary.added, MAX_IMPORT_RULES);
         assert_eq!(target.rules.len(), MAX_IMPORT_RULES);
+        let json = target.export_rules_json().unwrap();
+        assert_eq!(
+            source.preview_rule_import(&json).unwrap().added(),
+            MAX_IMPORT_RULES
+        );
+        let mut with_default = source;
+        assert_eq!(preview.apply(&mut with_default).added, MAX_IMPORT_RULES);
+        let before = with_default.clone();
+        let error = with_default.export_rules_json().unwrap_err();
+        assert!(error.contains("2001") && error.contains("2000"));
+        assert_eq!(with_default, before);
+    }
+
+    #[test]
+    fn rule_exchange_checks_serialized_byte_limit_and_version() {
+        let mut prefs = RoutingPrefs::default();
+        prefs.rules[0].pattern = "a".into();
+        prefs.rules[0].kind = RuleKind::Domain;
+        let padding = MAX_RULE_FILE_BYTES - prefs.export_rules_json().unwrap().len();
+        prefs.rules[0].pattern.push_str(&"a".repeat(padding));
+        let at_limit = prefs.export_rules_json().unwrap();
+        assert_eq!(at_limit.len(), MAX_RULE_FILE_BYTES);
+        assert!(prefs.preview_rule_import(&at_limit).is_ok());
+        assert!(
+            prefs
+                .preview_rule_import(&(at_limit + "\n"))
+                .unwrap_err()
+                .contains("1 MiB")
+        );
+        prefs.rules[0].pattern.push('b');
+        assert!(prefs.export_rules_json().unwrap_err().contains("1 MiB"));
+        assert!(
+            prefs
+                .preview_rule_import(r#"{"format":"xun-routing-rules","version":2,"rules":[]}"#)
+                .unwrap_err()
+                .contains("版本")
+        );
+    }
+
+    #[test]
+    fn port_index_matches_ordered_scan_with_mixed_conditions() {
+        let mut prefs = RoutingPrefs::default();
+        prefs.rules.clear();
+        for port in 1..=36 {
+            for pattern in [
+                port.to_string(),
+                format!("{port}-{}", port + 2),
+                format!("{port},{}", port + 5),
+            ] {
+                let mut rule = RoutingRule {
+                    id: crate::node::new_id(),
+                    kind: RuleKind::Port,
+                    pattern,
+                    action: RuleAction::Proxy,
+                    enabled: port % 7 != 0,
+                    conditions: RuleConditions::default(),
+                    fixed_node_id: None,
+                };
+                if port % 3 != 0 {
+                    rule.conditions.domains.push("example.org".into());
+                }
+                if port % 2 == 0 {
+                    rule.conditions.network = RuleNetwork::Tcp;
+                }
+                prefs.rules.push(rule);
+            }
+        }
+        let mut accepted = Vec::new();
+        let mut expected = Vec::new();
+        for (index, rule) in prefs
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.enabled)
+        {
+            let current = PreparedRule::from_conditions(&rule.resolved_conditions());
+            if let Some((i, _)) = accepted
+                .iter()
+                .find(|(_, previous)| rule_covers(previous, &current))
+            {
+                expected.push((index, *i));
+            } else {
+                accepted.push((index, current));
+            }
+        }
+        assert!(!expected.is_empty());
+        let actual = prefs
+            .quality_issues()
+            .into_iter()
+            .filter_map(|issue| Some((issue.index, issue.shadowed_by?)))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn port_shadow_index_preserves_first_match_across_mixed_rules_and_edits() {
+        let mut prefs = RoutingPrefs::default();
+        prefs.rules.clear();
+        let single = prefs
+            .add_rule(RuleKind::Port, "443", RuleAction::Direct)
+            .unwrap();
+        let range = prefs
+            .add_rule(RuleKind::Port, "440-450", RuleAction::Block)
+            .unwrap();
+        prefs
+            .add_rule_with_conditions(
+                RuleConditions {
+                    ports: vec!["443".into()],
+                    domains: vec!["example.com".into()],
+                    ..Default::default()
+                },
+                RuleAction::Proxy,
+            )
+            .unwrap();
+        let first = |prefs: &RoutingPrefs| {
+            prefs
+                .quality_issues()
+                .into_iter()
+                .find(|issue| issue.index == 2 && issue.code == RuleQualityCode::Duplicate)
+                .and_then(|issue| issue.shadowed_by)
+        };
+        assert_eq!(first(&prefs), Some(0));
+        prefs
+            .replace_rule(&single, RuleKind::Port, "80", RuleAction::Direct)
+            .unwrap();
+        assert_eq!(first(&prefs), Some(1));
+        prefs.set_rule_enabled(&range, false);
+        assert_eq!(first(&prefs), None);
+        prefs
+            .replace_rule(&range, RuleKind::Port, "443,8443", RuleAction::Block)
+            .unwrap();
+        assert!(!prefs.rules[1].enabled);
+        prefs.set_rule_enabled(&range, true);
+        assert_eq!(first(&prefs), Some(1));
     }
 
     #[test]

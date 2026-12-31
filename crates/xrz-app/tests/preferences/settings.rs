@@ -23,6 +23,7 @@ fn pump(app: &mut Headless) {
 }
 
 fn wait_settings(
+    app: &mut Headless,
     dir: &Path,
     msg: &str,
     ok: impl Fn(&xrz_model::Settings) -> bool,
@@ -38,7 +39,7 @@ fn wait_settings(
             Instant::now() < deadline,
             "{msg}（超时前最后读到：{settings:?}）"
         );
-        std::thread::sleep(Duration::from_millis(50));
+        app.wait(Duration::from_millis(50)).expect("推进偏好保存");
     }
 }
 
@@ -224,7 +225,7 @@ fn sysproxy_protocol_toggles_persist_and_keep_one_on() {
     );
 
     app.press("HTTP").unwrap();
-    let protocols = wait_settings(&dir, "关掉 HTTP 后应即时落盘", |s| {
+    let protocols = wait_settings(&mut app, &dir, "关掉 HTTP 后应即时落盘", |s| {
         !s.sysproxy.protocols.http
     })
     .sysproxy
@@ -232,7 +233,7 @@ fn sysproxy_protocol_toggles_persist_and_keep_one_on() {
     assert!(protocols.https && protocols.socks, "其他协议不应被动");
 
     app.press("HTTPS").unwrap();
-    let protocols = wait_settings(&dir, "两个协议都应处于关闭态", |s| {
+    let protocols = wait_settings(&mut app, &dir, "两个协议都应处于关闭态", |s| {
         !s.sysproxy.protocols.http && !s.sysproxy.protocols.https
     })
     .sysproxy
@@ -247,14 +248,17 @@ fn sysproxy_protocol_toggles_persist_and_keep_one_on() {
     );
 
     app.press("HTTP").unwrap();
-    wait_settings(&dir, "重新点按应恢复接管", |s| {
+    wait_settings(&mut app, &dir, "重新点按应恢复接管", |s| {
         s.sysproxy.protocols.http
     });
     common::wait_enabled(&mut app, "SOCKS", true, "重开 HTTP 后 SOCKS 应可关闭");
     app.press("SOCKS").unwrap();
-    wait_settings(&dir, "有两个协议接管时 SOCKS 可关闭", |s| {
-        !s.sysproxy.protocols.socks
-    });
+    wait_settings(
+        &mut app,
+        &dir,
+        "有两个协议接管时 SOCKS 可关闭",
+        |s| !s.sysproxy.protocols.socks,
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -324,9 +328,12 @@ fn sysproxy_bypass_saves_and_resets_to_default() {
         .unwrap();
     assert_eq!(store.load_settings().sysproxy.bypass, default);
     app.press("应用绕过列表").unwrap();
-    wait_settings(&dir, "空草稿应用后应清空绕过列表", |s| {
-        s.sysproxy.bypass.is_empty()
-    });
+    wait_settings(
+        &mut app,
+        &dir,
+        "空草稿应用后应清空绕过列表",
+        |s| s.sysproxy.bypass.is_empty(),
+    );
     pump(&mut app);
     app.wait_for_within(empty_hint, Duration::from_secs(5))
         .unwrap();
@@ -349,7 +356,7 @@ fn sysproxy_bypass_saves_and_resets_to_default() {
         .unwrap();
     app.press("应用绕过列表").unwrap();
     let expected = vec!["localhost".to_owned(), "10.*".to_owned()];
-    wait_settings(&dir, "应保存清理后的列表", |s| {
+    wait_settings(&mut app, &dir, "应保存清理后的列表", |s| {
         s.sysproxy.bypass == expected
     });
     pump(&mut app);
@@ -378,7 +385,7 @@ fn sysproxy_bypass_saves_and_resets_to_default() {
     );
 
     app.press("应用绕过列表").unwrap();
-    wait_settings(&dir, "应用后写回默认列表", |s| {
+    wait_settings(&mut app, &dir, "应用后写回默认列表", |s| {
         s.sysproxy.bypass == default
     });
 
@@ -520,14 +527,24 @@ fn maintenance_is_unique_to_kernel_and_about_keeps_app_updates_and_license() {
     use xrz_model::settings::UpdateChannel;
     assert_eq!(store.load_settings().update_channel, UpdateChannel::Stable);
     app.press("label:更新渠道：预览版").unwrap();
-    assert_eq!(store.load_settings().update_channel, UpdateChannel::Preview);
+    wait_settings(
+        &mut app,
+        &xrz_app::data::data_dir(),
+        "预览版渠道保存",
+        |s| s.update_channel == UpdateChannel::Preview,
+    );
     assert!(
         !app.screen()
             .matches("id:about-client-update-status")
             .unwrap()
     );
     app.press("label:更新渠道：稳定版").unwrap();
-    assert_eq!(store.load_settings().update_channel, UpdateChannel::Stable);
+    wait_settings(
+        &mut app,
+        &xrz_app::data::data_dir(),
+        "稳定版渠道保存",
+        |s| s.update_channel == UpdateChannel::Stable,
+    );
     app.press("role:button[复制版本信息]").unwrap();
     app.wait_for_within("text:/已发送复制请求/", Duration::from_secs(5))
         .unwrap();
@@ -551,6 +568,15 @@ fn maintenance_is_unique_to_kernel_and_about_keeps_app_updates_and_license() {
     app.press("role:button[关闭]").unwrap();
     app.wait_for_gone("text:字体许可", Duration::from_secs(5))
         .unwrap();
+    app.press("role:link[项目主页]").unwrap();
+    assert_eq!(
+        app.screen().opened_urls().last().unwrap(),
+        "https://github.com/eno7ee/xun-desktop"
+    );
+    app.fail_open_urls("https://github.com/eno7ee/xun-desktop/issues")
+        .unwrap();
+    app.press("role:link[问题反馈]").unwrap();
+    app.wait_for("text:/打开链接失败/").unwrap();
 
     app.press("id:settings-nav-item-kernel").unwrap();
     app.wait_for_within("id:about-update-card", Duration::from_secs(10))
@@ -939,7 +965,7 @@ fn font_choice_previews_without_writing_and_survives_restart() {
         "默认选用现代精致",
     );
     app.press(system).unwrap();
-    wait_settings(&dir, "切换系统字体", |s| {
+    wait_settings(&mut app, &dir, "切换系统字体", |s| {
         s.fonts.mode == FontMode::System
     });
     app.press(custom).unwrap();
@@ -960,7 +986,7 @@ fn font_choice_previews_without_writing_and_survives_restart() {
     app.type_text("id:font-mono", "Fira Code").unwrap();
     assert_eq!(store.load_settings().fonts.mode, FontMode::System);
     app.press("应用字体").unwrap();
-    wait_settings(&dir, "保存自定义字体", |s| {
+    wait_settings(&mut app, &dir, "保存自定义字体", |s| {
         s.fonts.mode == FontMode::Custom
     });
     drop(app);
@@ -992,7 +1018,7 @@ fn font_choice_previews_without_writing_and_survives_restart() {
         .unwrap();
     app.press(modern).unwrap();
     wait_checked(&mut app, modern, nsh_core::Checked::True, "恢复现代精致");
-    wait_settings(&dir, "恢复默认方案", |s| {
+    wait_settings(&mut app, &dir, "恢复默认方案", |s| {
         s.fonts.mode == FontMode::Modern && s.fonts.latin == "Inter"
     });
     drop(app);
@@ -1050,12 +1076,16 @@ fn general_switches_save_immediately() {
     }
     assert_eq!(app.screen().count(scope), Ok(0));
     app.press("label:打开应用时启动内核").unwrap();
-    wait_settings(&dir, "开启后应即时落盘", |s| s.auto_connect);
+    wait_settings(&mut app, &dir, "开启后应即时落盘", |s| {
+        s.auto_connect
+    });
     app.wait_for_within(scope, Duration::from_secs(5)).unwrap();
     assert_eq!(positions(&app), initial);
 
     app.press("label:打开应用时启动内核").unwrap();
-    wait_settings(&dir, "关闭后也应即时落盘", |s| !s.auto_connect);
+    wait_settings(&mut app, &dir, "关闭后也应即时落盘", |s| {
+        !s.auto_connect
+    });
     app.wait_for_gone(scope, Duration::from_secs(5)).unwrap();
     assert_eq!(positions(&app), initial);
 
@@ -1064,7 +1094,9 @@ fn general_switches_save_immediately() {
         app.wait_for_within("label:启动方式：最小化", Duration::from_secs(10))
             .unwrap();
         app.press("label:启动方式：最小化").unwrap();
-        wait_settings(&dir, "开启后应即时落盘", |s| s.start_minimized);
+        wait_settings(&mut app, &dir, "开启后应即时落盘", |s| {
+            s.start_minimized
+        });
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -1073,9 +1105,13 @@ fn general_switches_save_immediately() {
         assert!(xrz_model::Store::new(&dir).load_settings().start_minimized);
     }
     app.press("label:后台异常通知").unwrap();
-    wait_settings(&dir, "关闭后台通知", |s| !s.background_alerts);
+    wait_settings(&mut app, &dir, "关闭后台通知", |s| {
+        !s.background_alerts
+    });
     app.press("label:后台异常通知").unwrap();
-    wait_settings(&dir, "恢复后台通知", |s| s.background_alerts);
+    wait_settings(&mut app, &dir, "恢复后台通知", |s| {
+        s.background_alerts
+    });
 
     use xrz_model::settings::AppearanceMode;
     for (label, mode) in [
@@ -1091,7 +1127,7 @@ fn general_switches_save_immediately() {
             nsh_core::Checked::True,
             "当前外观应选中",
         );
-        wait_settings(&dir, "外观模式应即时保存", |s| {
+        wait_settings(&mut app, &dir, "外观模式应即时保存", |s| {
             s.appearance == mode
         });
     }
@@ -1108,7 +1144,7 @@ fn general_switches_save_immediately() {
             nsh_core::Checked::True,
             "当前色样应选中",
         );
-        wait_settings(&dir, "主题色应即时保存", |s| {
+        wait_settings(&mut app, &dir, "主题色应即时保存", |s| {
             s.accent == id && s.appearance == AppearanceMode::Dark
         });
     }

@@ -8,7 +8,7 @@ use xrz_core::update::{Platform, Version};
 use crate::data::DataStore;
 use crate::session::{KernelSession, Phase};
 use crate::ui::{Toasts, default_button, default_button_dynamic, destructive_color, success_color};
-use crate::update::{APP_REPO, AppRelease, Client, DEFAULT_API_BASE, UpdateError};
+use crate::update::{APP_REPO, AppCheck, AppRelease, Client, DEFAULT_API_BASE, UpdateError};
 use xrz_model::settings::UpdateChannel;
 
 const RELEASE_TAG_BASE_URL: &str = "https://github.com/eno7ee/xun-desktop/releases/tag";
@@ -17,7 +17,7 @@ const RELEASE_TAG_BASE_URL: &str = "https://github.com/eno7ee/xun-desktop/releas
 enum State {
     #[default]
     Idle,
-    Checking,
+    Checking(AppCheck),
     UpToDate,
     Empty(UpdateChannel),
     Available {
@@ -36,7 +36,7 @@ pub(super) fn section(session: &KernelSession) -> View {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let channel = {
         let store = data.clone();
-        computed(move || store.settings().update_channel)
+        computed(move || store.display_preferences().update_channel)
     };
     super::super::shared::setting_group(
         "应用更新",
@@ -67,10 +67,11 @@ pub(super) fn section(session: &KernelSession) -> View {
                                     {
                                         return;
                                     }
-                                    match data.set_update_channel(value) {
-                                        Ok(()) => state.set(State::Idle),
-                                        Err(message) => toasts.failure("渠道未保存", message),
-                                    }
+                                    data.request_preference(
+                                        crate::data::Preference::UpdateChannel(value),
+                                        &toasts,
+                                    );
+                                    state.set(State::Idle);
                                 },
                             )
                         }),
@@ -79,7 +80,13 @@ pub(super) fn section(session: &KernelSession) -> View {
                 .child(
                     panel(
                         state,
-                        move || start_check(&check_session, state, channel.get()),
+                        move || {
+                            if data.saved_update_channel() == channel.get() {
+                                start_check(&check_session, state, channel.get());
+                            } else {
+                                toasts.info("更新渠道正在保存，请稍后检查");
+                            }
+                        },
                         move |latest| open_release_page(latest.clone(), action_toasts.clone()),
                     )
                     .flex_1()
@@ -93,12 +100,15 @@ pub(super) fn section(session: &KernelSession) -> View {
 fn panel(
     state: Signal<State>,
     check: impl Fn() + Clone + 'static,
-    open_release: impl Fn(&AppRelease) + 'static,
+    open_release: impl Fn(&AppRelease) + Clone + 'static,
 ) -> View {
     let main_check = check.clone();
     let on_press = move || match state.get_untracked() {
-        State::Available { latest } => open_release(&latest),
-        State::Checking => {}
+        State::Available { .. } => {}
+        State::Checking(check) => {
+            check.cancel();
+            state.set(State::Idle);
+        }
         State::Idle | State::Empty(_) | State::UpToDate | State::Failed { .. } => main_check(),
     };
     view()
@@ -119,18 +129,27 @@ fn panel(
                     move || matches!(state.get(), State::Available { .. }),
                     move || default_button("重新检查", || true, check.clone()),
                 ))
-                .child(default_button_dynamic(
-                    move || action_label(&state.get()),
-                    move || action_enabled(&state.get()),
-                    on_press,
-                )),
+                .child(dynamic(move || {
+                    if let State::Available { latest } = state.get() {
+                        let open_release = open_release.clone();
+                        crate::ui::default_link("打开发布页", move || open_release(&latest))
+                            .into_element()
+                    } else {
+                        default_button_dynamic(
+                            move || action_label(&state.get()),
+                            || true,
+                            on_press.clone(),
+                        )
+                        .into_element()
+                    }
+                })),
         )
 }
 
 fn status_line(state: Signal<State>) -> AnyElement {
     dynamic(move || match state.get() {
         State::Idle => view().hidden().into_element(),
-        State::Checking => text("正在检查应用更新…")
+        State::Checking(_) => text("正在检查应用更新…")
             .text_sm()
             .test_id("about-client-update-status")
             .text_color(|| theme().foreground)
@@ -173,7 +192,7 @@ fn status_line(state: Signal<State>) -> AnyElement {
 fn action_label(state: &State) -> &'static str {
     match state {
         State::Idle => "检查应用更新",
-        State::Checking => "检查中…",
+        State::Checking(_) => "取消检查",
         State::UpToDate | State::Empty(_) => "重新检查",
         State::Available { .. } => "打开发布页",
         State::Failed { .. } => "重试",
@@ -181,7 +200,7 @@ fn action_label(state: &State) -> &'static str {
 }
 
 fn action_enabled(state: &State) -> bool {
-    !matches!(state, State::Checking)
+    !matches!(state, State::Checking(_))
 }
 
 fn proxy_endpoint(phase: &Phase, http_port: Option<u16>) -> Option<String> {
@@ -229,10 +248,11 @@ fn check_latest(
     platform: Option<Platform>,
     endpoint: Option<String>,
     channel: UpdateChannel,
+    check: &AppCheck,
 ) -> CheckResult {
     let platform = platform.ok_or_else(|| "暂不支持检查当前平台的应用更新".to_owned())?;
     let client = Client::with_endpoint(APP_REPO, DEFAULT_API_BASE, None, endpoint.as_deref());
-    match client.check_app_channel(platform, channel) {
+    match client.check_app_with_budget(platform, channel, check) {
         Ok(app) => Ok(Some(app)),
         Err(UpdateError::NoRelease { .. }) => Ok(None),
         Err(error) => Err(describe_error(&error)),
@@ -264,12 +284,13 @@ fn spawn_check(
     platform: Option<Platform>,
     endpoint: Option<String>,
     channel: UpdateChannel,
+    check: AppCheck,
 ) -> Result<oneshot::Receiver<CheckResult>, String> {
     let (sender, receiver) = oneshot::channel();
     thread::Builder::new()
         .name("client-update-check".into())
         .spawn(move || {
-            let result = check_latest(platform, endpoint, channel);
+            let result = check_latest(platform, endpoint, channel, &check);
             let _ = sender.send(result);
         })
         .map_err(|error| crate::io_copy::thread_spawn("应用更新检查", &error))?;
@@ -280,12 +301,14 @@ fn start_check(session: &KernelSession, state: Signal<State>, channel: UpdateCha
     if !action_enabled(&state.get_untracked()) {
         return;
     }
-    state.set(State::Checking);
+    let check = AppCheck::new(crate::update::APP_CHECK_TIMEOUT);
+    state.set(State::Checking(check.clone()));
     let phase = session.phase();
     let receiver = match spawn_check(
         Platform::host(),
         proxy_endpoint(&phase, session.http_port()),
         channel,
+        check.clone(),
     ) {
         Ok(receiver) => receiver,
         Err(message) => {
@@ -295,6 +318,8 @@ fn start_check(session: &KernelSession, state: Signal<State>, channel: UpdateCha
     };
     let current = current_version();
     Owner::detached().run(|| {
+        let timer = check.clone();
+        set_timeout(check.remaining(), move || finish_check(state, &timer, None));
         spawn(async move {
             let next = match receiver.await {
                 Ok(result) => apply_check(current, result, channel),
@@ -302,8 +327,21 @@ fn start_check(session: &KernelSession, state: Signal<State>, channel: UpdateCha
                     message: "检查未能完成，请稍后重试".to_owned(),
                 },
             };
-            state.set(next);
+            finish_check(state, &check, Some(next));
         });
+    });
+}
+
+fn finish_check(state: Signal<State>, check: &AppCheck, next: Option<State>) {
+    if !matches!(state.try_get(), Some(State::Checking(active)) if active == *check) {
+        return;
+    }
+    check.cancel();
+    state.set(match next {
+        Some(result) if !check.remaining().is_zero() => result,
+        _ => State::Failed {
+            message: "检查超时，请重试".into(),
+        },
     });
 }
 
@@ -498,7 +536,9 @@ mod tests {
         assert!(action_enabled(&State::Failed {
             message: "无法连接发布源，请检查网络后重试".to_owned(),
         }));
-        assert!(!action_enabled(&State::Checking));
+        assert!(!action_enabled(&State::Checking(AppCheck::new(
+            Duration::from_secs(1)
+        ))));
     }
 
     #[test]
@@ -511,8 +551,13 @@ mod tests {
 
     #[test]
     fn platform_mismatch_does_not_promise_a_future_package() {
-        let unsupported =
-            check_latest(None, None, UpdateChannel::Stable).expect_err("unsupported platform");
+        let unsupported = check_latest(
+            None,
+            None,
+            UpdateChannel::Stable,
+            &AppCheck::new(Duration::from_secs(1)),
+        )
+        .expect_err("unsupported platform");
         assert!(!unsupported.contains("稍后"), "{unsupported}");
         assert!(unsupported.contains("当前平台"), "{unsupported}");
         let missing = describe_error(&UpdateError::NoRelease {
@@ -561,9 +606,9 @@ mod tests {
         assert!(!app.screen().matches("role:button[重新检查]")?);
         app.press("role:button[检查应用更新]")?;
         app.wait_for_within("v0.2.0 · 签名未核验", Duration::from_secs(10))?;
-        app.wait_for_within("role:button[打开发布页]", Duration::from_secs(10))?;
+        app.wait_for_within("role:link[打开发布页]", Duration::from_secs(10))?;
         app.wait_for_within("role:button[重新检查]", Duration::from_secs(10))?;
-        app.press("role:button[打开发布页]")?;
+        app.press("role:link[打开发布页]")?;
         app.wait_for_within("检查 1 打开 1 0.2.0", Duration::from_secs(10))?;
         app.press("role:button[重新检查]")?;
         app.wait_for_within("检查 2 打开 1 0.2.0", Duration::from_secs(10))?;
@@ -572,7 +617,11 @@ mod tests {
 
     #[component]
     fn CheckingFixture() -> impl IntoElement {
-        panel(signal(State::Checking), || {}, |_| {})
+        panel(
+            signal(State::Checking(AppCheck::new(Duration::from_secs(15)))),
+            || {},
+            |_| {},
+        )
     }
 
     #[test]
@@ -580,8 +629,8 @@ mod tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<CheckingFixture>()))
             .map_err(|error| error.to_string())?;
         app.wait_for_within("正在检查应用更新…", Duration::from_secs(10))?;
-        app.wait_for_within("role:button[检查中…]", Duration::from_secs(10))?;
-        assert!(!app.screen().enabled("role:button[检查中…]")?);
+        app.press("role:button[取消检查]")?;
+        app.wait_for("role:button[检查应用更新]")?;
         assert!(!app.screen().matches("role:button[重新检查]")?);
         Ok(())
     }
@@ -597,7 +646,7 @@ mod tests {
                 state,
                 move || {
                     checks.update(|count| *count += 1);
-                    state.set(State::Checking);
+                    state.set(State::Checking(AppCheck::new(Duration::from_secs(15))));
                 },
                 |_| {},
             ))
@@ -608,12 +657,12 @@ mod tests {
     fn available_panel_rechecks_without_allowing_concurrent_checks() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<AvailableFixture>()))
             .map_err(|error| error.to_string())?;
-        app.wait_for_within("role:button[打开发布页]", Duration::from_secs(10))?;
+        app.wait_for_within("role:link[打开发布页]", Duration::from_secs(10))?;
         app.wait_for_within("role:button[重新检查]", Duration::from_secs(10))?;
         app.press("role:button[重新检查]")?;
         app.wait_for_within("正在检查应用更新…", Duration::from_secs(10))?;
-        app.wait_for_within("role:button[检查中…]", Duration::from_secs(10))?;
-        assert!(!app.screen().enabled("role:button[检查中…]")?);
+        app.wait_for_within("role:button[取消检查]", Duration::from_secs(10))?;
+        assert!(!app.screen().matches("role:button[检查应用更新]")?);
         assert!(!app.screen().matches("role:button[重新检查]")?);
         app.wait_for_within("检查 1", Duration::from_secs(10))?;
         Ok(())
@@ -638,6 +687,28 @@ mod tests {
     }
 
     #[test]
+    fn timed_out_and_cancelled_checks_cannot_replace_retry_results() {
+        let runtime = nsh_core::element::reactive::Runtime::default();
+        let _entered = runtime.enter();
+        let expired = AppCheck::new(Duration::ZERO);
+        let state = signal(State::Checking(expired.clone()));
+        finish_check(state, &expired, Some(State::UpToDate));
+        assert!(matches!(state.get(), State::Failed {message} if message.contains("超时")));
+        let cancelled = AppCheck::new(Duration::from_secs(15));
+        state.set(State::Checking(cancelled.clone()));
+        cancelled.cancel();
+        state.set(State::Idle);
+        let retry = AppCheck::new(Duration::from_secs(15));
+        state.set(State::Checking(retry.clone()));
+        finish_check(state, &expired, None);
+        finish_check(state, &cancelled, Some(State::UpToDate));
+        assert_eq!(state.get(), State::Checking(retry.clone()));
+        finish_check(state, &retry, Some(State::Empty(UpdateChannel::Stable)));
+        finish_check(state, &retry, None);
+        assert_eq!(state.get(), State::Empty(UpdateChannel::Stable));
+    }
+
+    #[test]
     fn failed_check_can_be_retried() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<FailedFixture>()))
             .map_err(|error| error.to_string())?;
@@ -655,10 +726,12 @@ mod tests {
         let toasts = Toasts::new();
         let action_toasts = toasts.clone();
         view()
-            .child(default_button_dynamic(
-                || "打开发布页",
-                || true,
-                move || open_release_page(release("0.2.0"), action_toasts.clone()),
+            .child(panel(
+                signal(State::Available {
+                    latest: release("0.2.0"),
+                }),
+                || {},
+                move |latest| open_release_page(latest.clone(), action_toasts.clone()),
             ))
             .child(toasts.mount())
     }
@@ -667,8 +740,8 @@ mod tests {
     fn release_action_opens_only_the_validated_tag_page() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<OpenReleaseFixture>()))
             .map_err(|error| error.to_string())?;
-        app.wait_for_within("role:button[打开发布页]", Duration::from_secs(10))?;
-        app.press("role:button[打开发布页]")?;
+        app.wait_for_within("role:link[打开发布页]", Duration::from_secs(10))?;
+        app.press("role:link[打开发布页]")?;
         app.wait(Duration::from_millis(100))?;
         let opened = app.screen().opened_urls();
         assert_eq!(opened.len(), 1);
@@ -676,6 +749,9 @@ mod tests {
             opened[0],
             "https://github.com/eno7ee/xun-desktop/releases/tag/v0.2.0"
         );
+        app.fail_open_urls("https://github.com/eno7ee/xun-desktop/releases/tag/*")?;
+        app.press("role:link[打开发布页]")?;
+        app.wait_for("text:/打开发布页失败/")?;
         Ok(())
     }
 

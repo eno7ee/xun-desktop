@@ -128,11 +128,11 @@ fn link_chip(
     icon: crate::ui::IconName,
 ) -> impl IntoElement {
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
-    crate::ui::small_action(move || {
+    crate::ui::small_link(move || {
         let toasts = toasts.clone();
         spawn(async move {
             if !open_url(url).await {
-                toasts.failure("打开链接失败", format!("无法打开 {url}"));
+                toasts.failure("打开链接失败", "无法打开浏览器，请稍后重试");
             }
         });
     })

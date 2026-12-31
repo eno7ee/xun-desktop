@@ -194,6 +194,84 @@ fn overview_runs_only_on_request_and_can_cancel_a_shared_probe() {
 }
 
 #[test]
+fn diagnostic_multiple_rounds_keep_original_mode_and_label_last_result() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use xrz_core::connectivity::{LayerEvent, PingOutcome, ProbeReport, TcpOutcome};
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = common::preset_data_dir("diagnostic-rounds", &["private-node"]);
+    let store = xrz_model::Store::new(&dir);
+    let mut settings = store.load_settings();
+    settings.console_view = xrz_model::ConsoleView::Advanced;
+    store.save_settings(&settings).unwrap();
+    let calls = AtomicUsize::new(0);
+    xrz_app::probes::set_backend(std::sync::Arc::new(move |_, _, _, _, events| {
+        let tcp = match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => TcpOutcome::TimedOut,
+            4 => TcpOutcome::Connected {
+                rtt: Duration::from_millis(23),
+            },
+            _ => TcpOutcome::Failed("private-host".into()),
+        };
+        events
+            .send(LayerEvent::Done(ProbeReport {
+                icmp: PingOutcome::NoResponse,
+                tcp,
+                tunnel: None,
+                tunnel_probes_exit: false,
+            }))
+            .unwrap();
+    }));
+    let _backend = common::BackendGuard;
+    let mut app = common::desktop_app();
+    let wait = Duration::from_secs(10);
+    app.wait_for_within("多轮检测", wait).unwrap();
+    app.press("多轮检测").unwrap();
+    app.wait_for_within("text:/TCP 成功率 20%/", wait).unwrap();
+    app.press("id:console-probe-mode").unwrap();
+    app.press("快速").unwrap();
+    app.wait_for_within("id:probe-mode-changed", wait).unwrap();
+    app.press("id:console-menu").unwrap();
+    app.press("role:menuitem[设置…]").unwrap();
+    app.wait_for_within("id:settings-nav-item-diagnostics", wait)
+        .unwrap();
+    app.press("id:settings-nav-item-diagnostics").unwrap();
+    app.wait_for_within("id:diagnostic-stats >> text:/TCP 成功率 20%/", wait)
+        .unwrap();
+    app.wait_for_within("id:diagnostic-probe >> text:/完整 · 末轮结果/", wait)
+        .unwrap();
+    app.wait_for_within("text:/下次检测：快速/", wait).unwrap();
+    app.press("role:button[预览报告…]").unwrap();
+    let report = preview_text(&mut app);
+    for expected in [
+        "探测偏好：快速",
+        "完整 · 末轮结果",
+        "TCP 成功 1/5",
+        "TCP 成功率 20%",
+        "通过 · 23 ms",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+    assert!(!report.contains("private-"));
+    app.press("label:报告格式：JSON").unwrap();
+    let json = preview_text(&mut app);
+    assert!(!json.contains("private-"));
+    let payload: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let probe = &payload["probe"];
+    assert_eq!(probe["mode"], "完整");
+    assert_eq!(probe["checks_scope"], "last_round");
+    assert_eq!(probe["checks"][1]["status"], "passed");
+    assert_eq!(probe["stats"]["completed"], 5);
+    assert_eq!(probe["stats"]["success_rate"], 20);
+    let tcp = &probe["stats"]["layers"][1];
+    assert_eq!(tcp["timeouts"], 1);
+    assert_eq!(tcp["failures"], 3);
+    assert_eq!(tcp["median_ms"], 23);
+    assert_eq!(tcp["failure_reasons"][0]["reason"], "连接失败");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn diagnostic_refusal_agrees_with_both_report_formats() {
     let _guard = EnvGuard::acquire();
     let _backend = common::stub_refused_probe();
@@ -321,6 +399,31 @@ fn report_actions_wrap_inside_the_dialog_without_losing_the_submit_button() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn export_preview(app: &mut Headless, path: &std::path::Path) -> String {
+    let preview = preview_text(app);
+    app.press("role:button[导出报告…]").unwrap();
+    app.wait_until(
+        "报告已提交且显示成功提示",
+        Duration::from_secs(30),
+        |screen| path.is_file() && screen.matches("已导出脱敏诊断报告") == Ok(true),
+    )
+    .unwrap();
+    let report = std::fs::read_to_string(path).unwrap();
+    assert_eq!(report, preview);
+    assert!(
+        std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .all(|entry| {
+                entry
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_none_or(|ext| ext != "tmp")
+            })
+    );
+    report
+}
+
 #[test]
 fn diagnostic_export_equals_preview_and_excludes_private_fields() {
     let _guard = EnvGuard::acquire();
@@ -356,12 +459,7 @@ fn diagnostic_export_equals_preview_and_excludes_private_fields() {
     app.on_save_dialog(Some(path.clone())).unwrap();
     open_log_actions(&mut app);
     app.press("脱敏诊断报告…").unwrap();
-    let preview = preview_text(&mut app);
-    app.press("role:button[导出报告…]").unwrap();
-    app.wait_for_within("已导出脱敏诊断报告", Duration::from_secs(5))
-        .unwrap();
-    let report = std::fs::read_to_string(path).unwrap();
-    assert_eq!(report, preview);
+    let report = export_preview(&mut app, &path);
     assert!(report.contains("节点：1 个"));
     assert!(!report.contains("private-") && !report.contains("vless://"));
     assert!(!report.contains(&dir.to_string_lossy().to_string()));
@@ -381,12 +479,7 @@ fn diagnostic_export_equals_preview_and_excludes_private_fields() {
     app.press("role:button[预览报告…]").unwrap();
     assert_eq!(preview_text(&mut app), report);
     app.press("label:报告格式：JSON").unwrap();
-    let preview = preview_text(&mut app);
-    app.press("role:button[导出报告…]").unwrap();
-    app.wait_for_within("已导出脱敏诊断报告", Duration::from_secs(5))
-        .unwrap();
-    let json = std::fs::read_to_string(json_path).unwrap();
-    assert_eq!(json, preview);
+    let json = export_preview(&mut app, &json_path);
     let payload: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(payload["schema_version"], "1.0");
     assert_eq!(payload["saved"]["nodes"], 1);

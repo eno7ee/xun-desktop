@@ -37,6 +37,7 @@ fn prepare_config(
 
 fn prepare(
     dir: &Path,
+    settings_path: &Path,
     node: &Node,
     settings: &Settings,
     nodes: &[Node],
@@ -47,7 +48,7 @@ fn prepare(
     let mut next = settings.clone();
     next.current_node = Some(node.id.clone());
     let bytes = serde_json::to_vec_pretty(&next).map_err(|_| "节点选择序列化失败")?;
-    let settings = PreparedWrite::new(&dir.join("settings.json"), &bytes)
+    let settings = PreparedWrite::new(settings_path, &bytes)
         .map_err(|e| format!("保存节点选择失败：{}", crate::io_copy::reason(&e)))?;
     Ok(Prepared {
         assembled,
@@ -118,6 +119,13 @@ impl KernelSession {
             toasts.failure("无法切换节点", "缺少原运行配置，请先停止内核");
             return;
         };
+        let settings_path = match data.writable_settings_path() {
+            Ok(path) => path,
+            Err(reason) => {
+                toasts.failure("无法切换节点", reason);
+                return;
+            }
+        };
         let generation = self.start_generation();
         let request = PendingSwitch::node(node.id.clone(), rollback_to, generation);
         let original = data.settings();
@@ -131,7 +139,16 @@ impl KernelSession {
         let nodes = (*data.nodes()).clone();
         let kernel = previous.kernel.clone();
         let prepared_nodes = nodes.clone();
-        let task = blocking(move || prepare(&dir, &candidate, &settings, &prepared_nodes, &kernel));
+        let task = blocking(move || {
+            prepare(
+                &dir,
+                &settings_path,
+                &candidate,
+                &settings,
+                &prepared_nodes,
+                &kernel,
+            )
+        });
         self.owner.run(|| {
             spawn(async move {
                 let prepared = task
@@ -218,6 +235,7 @@ pub(super) fn replace<F: KernelFactory>(
     }
     let attempt = HostEvents {
         tx: events.tx.clone(),
+        background: events.background.clone(),
         wake: events.wake.clone(),
         switching: true,
     };

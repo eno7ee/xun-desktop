@@ -106,7 +106,7 @@ pub(crate) fn observe(services: &AppServices) {
     effect(move || {
         let kernel = Alert::for_kernel(&services.session.phase());
         let recovery = services.proxy.needs_recovery();
-        let eligible = services.data.settings().background_alerts
+        let eligible = services.data.display_preferences().background_alerts
             && !services.nav.sharing()
             && !services.session.is_exiting()
             && lifecycle() != Lifecycle::Active;
@@ -137,7 +137,7 @@ pub(crate) fn observe(services: &AppServices) {
                 continue;
             }
             crate::focus_main_window();
-            if services.data.settings().background_alerts
+            if services.data.display_preferences().background_alerts
                 && !services.nav.sharing()
                 && !services.session.is_exiting()
                 && let Some(target) = destination(

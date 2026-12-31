@@ -1154,3 +1154,132 @@ fn import_update_preview_keeps_local_name_note_and_identity() {
 
     let _ = std::fs::remove_dir_all(&data_dir);
 }
+
+fn exit_for_draft_check(app: &mut Headless) -> Option<nsh_core::AlertDialogRequest> {
+    app.answer_dialogs_myself();
+    app.quit_request().unwrap();
+    app.pending_dialog().cloned()
+}
+
+fn answer_exit(app: &mut Headless, label: &str) {
+    app.answer_dialog(nsh_testing::DialogAnswer::Press(label.to_owned()))
+        .unwrap_or_else(|error| panic!("无法回答 {label}：{error}"));
+}
+
+#[test]
+fn exit_confirmation_lists_node_draft_scopes_without_clearing_on_cancel() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let dir = preset_empty_dir("import-exit-draft");
+    let mut app = common::desktop_app();
+    app.wait_for_within("已停止", Duration::from_secs(10))?;
+
+    open_import_dialog(&mut app);
+    app.press("text:手动填写")?;
+    app.type_text("id:m-address", "192.0.2.10")?;
+    let dialog = exit_for_draft_check(&mut app).expect("未提交手动草稿应先确认");
+    let message = dialog.message.unwrap_or_default();
+    assert!(message.contains("手动填写的节点"), "{message}");
+    assert!(message.contains("尚未保存"), "{message}");
+    assert!(
+        !message.contains("192.0.2.10"),
+        "退出确认不得泄露输入：{message}"
+    );
+    answer_exit(&mut app, "返回编辑");
+    assert_eq!(
+        app.screen().input_text("id:m-address")?,
+        Some("192.0.2.10"),
+        "取消退出必须保留未提交输入"
+    );
+    assert!(app.screen().count("id:node-import-card")? == 1);
+    assert!(xrz_model::Store::new(&dir).load_nodes().is_empty());
+
+    app.press("text:取消")?;
+    app.wait_for_gone("id:node-import-card", Duration::from_secs(10))?;
+    let dialog = exit_for_draft_check(&mut app).expect("关闭对话框后草稿仍未提交");
+    assert!(
+        dialog
+            .message
+            .unwrap_or_default()
+            .contains("手动填写的节点")
+    );
+    answer_exit(&mut app, "返回编辑");
+    open_import_dialog(&mut app);
+    assert_eq!(
+        app.screen().input_text("id:m-address")?,
+        Some("192.0.2.10"),
+        "取消不清理，重开仍应看到原草稿"
+    );
+    app.press("text:取消")?;
+    app.wait_for_gone("id:node-import-card", Duration::from_secs(10))?;
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
+fn edited_node_exit_checks_changes_and_explicit_discard() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = common::preset_data_dir("exit-node-edit", &["香港 01"]);
+    let mut app = common::desktop_app();
+    app.wait_for("id:console-node-edit")?;
+    app.press("id:console-node-edit")?;
+    app.wait_for("text:编辑节点")?;
+    app.clear("id:m-name")?;
+    app.type_text("id:m-name", "敏感的节点名")?;
+    let message = exit_for_draft_check(&mut app).unwrap().message.unwrap();
+    assert!(message.contains("正在编辑的节点") && !message.contains("敏感"));
+    answer_exit(&mut app, "返回编辑");
+    assert_eq!(app.screen().input_text("id:m-name")?, Some("敏感的节点名"));
+    app.press("text:取消")?;
+    app.wait_for_gone("text:编辑节点", Duration::from_secs(5))?;
+    app.press("id:console-node-edit")?;
+    app.wait_for("text:编辑节点")?;
+    assert_eq!(app.screen().input_text("id:m-name")?, Some("香港 01"));
+    assert!(exit_for_draft_check(&mut app).is_none());
+    assert_eq!(xrz_model::Store::new(&dir).load_nodes()[0].name, "香港 01");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+fn saved_manual_draft_does_not_trigger_exit_confirmation() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let dir = preset_empty_dir("import-exit-saved");
+    let mut app = common::desktop_app();
+    app.wait_for_within("已停止", Duration::from_secs(10))?;
+    open_import_dialog(&mut app);
+    app.press("text:手动填写")?;
+    app.type_text("id:m-address", "192.0.2.10")?;
+    app.type_text("id:m-port", "8443")?;
+    app.type_text("id:m-uuid", "b831381d-6324-4d53-ad4f-8cda48b30811")?;
+    app.press("text:导入")?;
+    app.wait_for_gone("text:导入节点", IMPORT_WRITE_WAIT)?;
+    assert_eq!(xrz_model::Store::new(&dir).load_nodes().len(), 1);
+
+    let dialog = exit_for_draft_check(&mut app);
+    assert!(dialog.is_none(), "保存完成后不应再要求放弃草稿：{dialog:?}");
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
+fn abandoned_exit_clears_node_draft_after_confirmation() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let dir = preset_empty_dir("import-exit-discard");
+    let mut app = common::desktop_app();
+    app.wait_for_within("已停止", Duration::from_secs(10))?;
+    open_import_dialog(&mut app);
+    app.type_text("id:paste-input", TOKYO_LINK)?;
+    app.wait_for_within("text:tokyo.example.com:443", Duration::from_secs(10))?;
+    let dialog = exit_for_draft_check(&mut app).expect("未导入链接应触发确认");
+    let message = dialog.message.unwrap_or_default();
+    assert!(message.contains("未导入链接"), "{message}");
+    assert!(!message.contains("tokyo.example.com"), "{message}");
+    answer_exit(&mut app, "放弃并退出");
+    app.wait_for_within("text:/退出|正在退出|清理完成/", Duration::from_secs(10))?;
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}

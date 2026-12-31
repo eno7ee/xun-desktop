@@ -1060,6 +1060,9 @@ fn sharing_hides_identity_search_and_shortcuts_then_restores_the_workspace() {
         "id:console-node-addr",
         "id:console-panel",
         "id:console-add-node",
+        "id:local-port-options",
+        "id:open-local-ports",
+        "label:/复制 (SOCKS5|HTTP) 地址/",
     ] {
         assert_eq!(app.screen().count(selector).unwrap(), 0, "{selector}");
     }

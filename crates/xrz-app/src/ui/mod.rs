@@ -22,9 +22,11 @@ mod typography;
 #[cfg(test)]
 mod theme_contrast;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use buttons::default_link;
 pub(crate) use buttons::{
     add_button, button_shell, compact_icon_button, detail_button, disclosure_button, icon_button,
-    quiet_button, reorder_button, search_button, small_action, small_icon_button,
+    quiet_button, reorder_button, search_button, small_action, small_icon_button, small_link,
 };
 pub use buttons::{
     compact_button, default_button, default_button_dynamic, destructive_button, primary_button,

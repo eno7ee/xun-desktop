@@ -54,11 +54,9 @@ fn probe_mode_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
             mode.label(),
             "探测档位",
             || true,
-            move || for_checked.settings().probe.mode == mode,
+            move || for_checked.display_preferences().probe.mode == mode,
             move || {
-                if let Err(error) = for_select.set_probe_mode(mode) {
-                    toasts_select.failure("保存探测档位失败", error);
-                }
+                for_select.request_preference(crate::data::Preference::Probe(mode), &toasts_select)
             },
         ));
     }
@@ -308,7 +306,7 @@ fn preferences(data: DataStore, toasts: Toasts, log_level: Signal<LogLevel>) -> 
                 super::shared::setting_row_dynamic_hint(
                     "探测档位",
                     probe_mode_choices(data.clone(), toasts.clone()),
-                    text(move || detail_data.settings().probe.mode.detail())
+                    text(move || detail_data.display_preferences().probe.mode.detail())
                         .ui_hint()
                         .text_color(|| theme().muted_foreground)
                         .into_element(),

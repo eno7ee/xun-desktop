@@ -1,4 +1,8 @@
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel, sync_channel};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use xrz_core::{ControlPlane, LogRing, Readiness};
@@ -38,7 +42,7 @@ impl Monitor {
         if let Some(worker) = &self.worker {
             let _ = worker.tick.try_send(());
         } else {
-            self.worker = Worker::start(control.clone(), policy).ok();
+            self.worker = Worker::start(control.clone(), policy, events.background.clone()).ok();
         }
         while let Some(worker) = &self.worker {
             match worker.samples.try_recv() {
@@ -73,8 +77,16 @@ impl Monitor {
     }
 }
 
+fn sample_due(background: bool, elapsed: Option<Duration>, health_due: bool) -> bool {
+    !background || health_due || elapsed.is_none_or(|age| age >= Duration::from_secs(1))
+}
+
 impl Worker {
-    fn start(control: ControlPlane, policy: HostPolicy) -> std::io::Result<Self> {
+    fn start(
+        control: ControlPlane,
+        policy: HostPolicy,
+        background: Arc<AtomicBool>,
+    ) -> std::io::Result<Self> {
         let (tick, ticks) = sync_channel(0);
         let (tx, samples) = channel();
         std::thread::Builder::new()
@@ -86,6 +98,7 @@ impl Worker {
                     .map(|n| PUMP_INTERVAL.saturating_mul(n));
                 let mut last_health = Instant::now() - PUMP_INTERVAL;
                 let mut last_uptime = last_health;
+                let mut last_sample: Option<Instant> = None;
                 loop {
                     let started = Instant::now();
                     let readiness = health_period
@@ -97,6 +110,17 @@ impl Worker {
                     if ticks.try_recv() == Err(TryRecvError::Disconnected) {
                         break;
                     }
+                    if !sample_due(
+                        background.load(Ordering::Relaxed),
+                        last_sample.map(|at| started.duration_since(at)),
+                        readiness.is_some(),
+                    ) {
+                        if ticks.recv().is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    last_sample = Some(started);
                     let traffic = metrics
                         .stats_query(&LOCAL_INBOUND_PATTERN, false)
                         .ok()
@@ -147,7 +171,61 @@ mod tests {
         ExitInfo, ExitKind, HeldProcess, HostState, KernelHandle, KernelState, StopError,
         WaitReadyError, tick,
     };
-    use std::sync::Arc;
+
+    #[test]
+    fn hidden_sampling_keeps_first_health_and_foreground_ticks() {
+        let due = |tick| sample_due(true, Some(PUMP_INTERVAL * tick), false);
+        assert!(sample_due(true, None, false));
+        assert!((1..5).all(|tick| !due(tick)));
+        assert!(due(5));
+        assert!(sample_due(true, Some(PUMP_INTERVAL), true));
+        assert!(sample_due(false, Some(PUMP_INTERVAL), false));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn only_invisible_windows_request_background_sampling() -> Result<(), String> {
+        use nsh_core::platform::Lifecycle;
+        use nsh_core::prelude::*;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn Fixture() -> impl IntoElement {
+            let session = crate::session::KernelSession::start();
+            session.observe_events();
+            let hidden = signal(false);
+            view()
+                .flex_col()
+                .child(crate::ui::default_button(
+                    "检查采样",
+                    || true,
+                    move || {
+                        hidden.set(session.background.load(Ordering::Relaxed));
+                    },
+                ))
+                .child(text(move || {
+                    if hidden.get() {
+                        "后台频率"
+                    } else {
+                        "前台频率"
+                    }
+                }))
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Fixture>())).unwrap();
+        for (state, expected) in [
+            (Lifecycle::Background, "后台频率"),
+            (Lifecycle::Inactive, "前台频率"),
+            (Lifecycle::Background, "后台频率"),
+            (Lifecycle::Active, "前台频率"),
+        ] {
+            app.set_environment("改变可见性", |env| env.lifecycle = state)?;
+            app.press("检查采样")?;
+            app.wait_for(expected)?;
+        }
+        Ok(())
+    }
 
     struct Exited;
 

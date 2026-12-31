@@ -88,6 +88,17 @@ pub(crate) fn small_action(on_press: impl Fn() + 'static) -> nsh_ui::ButtonEleme
         .active(motion::press_compact)
 }
 
+pub(crate) fn small_link(on_press: impl Fn() + 'static) -> nsh_ui::ButtonElement {
+    small_action(on_press).role(Some(AccessibilityRole::Link))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn default_link(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
+    action_button(label, Variant::Default, || true, on_press)
+        .py_2()
+        .role(Some(AccessibilityRole::Link))
+}
+
 pub fn section_button(padding: impl Fn() -> f32 + 'static) -> nsh_ui::ButtonElement {
     button_shell()
         .self_stretch()

@@ -508,25 +508,13 @@ fn read_log_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>) -> std::io::Resu
     out.clear();
     let limit = MAX_LOG_LINE_BYTES as u64 + 1;
     let mut bounded = std::io::Read::take(&mut *reader, limit);
-    let mut total = bounded.read_until(b'\n', out)?;
+    let total = bounded.read_until(b'\n', out)?;
     if total as u64 != limit || out.ends_with(b"\n") {
         return Ok(total);
     }
     out.truncate(MAX_LOG_LINE_BYTES);
     out.extend_from_slice(TRUNCATED_LINE_MARKER.as_bytes());
-    let mut scratch = Vec::new();
-    loop {
-        scratch.clear();
-        let skipped = reader.read_until(b'\n', &mut scratch)?;
-        if skipped == 0 {
-            break;
-        }
-        total += skipped;
-        if scratch.ends_with(b"\n") {
-            break;
-        }
-    }
-    Ok(total)
+    Ok(total.saturating_add(reader.skip_until(b'\n')?))
 }
 
 fn strip_ansi(input: &str) -> String {
@@ -637,6 +625,46 @@ mod tests {
         out.clear();
         read_log_line(&mut reader, &mut out).expect("read");
         assert_eq!(out, b"next\n", "整行必须读完并丢弃，余下从下一行继续");
+    }
+
+    #[test]
+    fn read_log_line_discards_the_tail_without_collecting_it() {
+        struct Stream(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for Stream {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                std::io::Read::read(&mut self.0, buf)
+            }
+        }
+        impl BufRead for Stream {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                let bytes = self.0.fill_buf()?;
+                Ok(&bytes[..bytes.len().min(127)])
+            }
+            fn consume(&mut self, n: usize) {
+                self.0.consume(n);
+            }
+            fn read_until(&mut self, _: u8, _: &mut Vec<u8>) -> std::io::Result<usize> {
+                panic!("禁止把未限长的余行读进临时 Vec")
+            }
+        }
+        let mut bytes = vec![b'a'; MAX_LOG_LINE_BYTES];
+        bytes.push(b'\n');
+        bytes.extend(std::iter::repeat_n(b'b', 256 * 1024));
+        bytes.extend_from_slice(b"\nok\n");
+        let mut reader = Stream(std::io::Cursor::new(bytes));
+        let mut out = Vec::new();
+        assert_eq!(
+            read_log_line(&mut reader, &mut out).unwrap(),
+            MAX_LOG_LINE_BYTES + 1
+        );
+        assert!(out.ends_with(b"a\n"));
+        assert_eq!(
+            read_log_line(&mut reader, &mut out).unwrap(),
+            256 * 1024 + 1
+        );
+        assert!(out.ends_with(TRUNCATED_LINE_MARKER.as_bytes()));
+        assert_eq!(read_log_line(&mut reader, &mut out).unwrap(), 3);
+        assert_eq!(out, b"ok\n");
     }
 
     #[test]

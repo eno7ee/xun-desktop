@@ -44,6 +44,23 @@ fn is_uuid_shape(text: &str) -> bool {
         })
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct ManualSnapshot {
+    name: String,
+    address: String,
+    port: String,
+    uuid: String,
+    network: &'static str,
+    path: String,
+    host: String,
+    flow: &'static str,
+    reality: &'static str,
+    sni: String,
+    pbk: String,
+    sid: String,
+    fingerprint: String,
+}
+
 impl ManualForm {
     pub(super) fn new() -> Self {
         let form = Self {
@@ -101,6 +118,24 @@ impl ManualForm {
         self.pbk.set(String::new());
         self.sid.set(String::new());
         self.fingerprint.set("chrome".to_owned());
+    }
+
+    pub(super) fn snapshot(&self) -> ManualSnapshot {
+        ManualSnapshot {
+            name: self.name.get_untracked(),
+            address: self.address.get_untracked(),
+            port: self.port.get_untracked(),
+            uuid: self.uuid.get_untracked(),
+            network: self.network.get_untracked(),
+            path: self.path.get_untracked(),
+            host: self.host.get_untracked(),
+            flow: self.flow.get_untracked(),
+            reality: self.reality.get_untracked(),
+            sni: self.sni.get_untracked(),
+            pbk: self.pbk.get_untracked(),
+            sid: self.sid.get_untracked(),
+            fingerprint: self.fingerprint.get_untracked(),
+        }
     }
 
     pub(super) fn fill(&self, node: &Node) {
