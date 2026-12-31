@@ -443,6 +443,75 @@ fn console_holds_together_at_minimum_window_size() {
 }
 
 #[test]
+fn proxy_scope_keeps_console_controls_in_place() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = common::preset_data_dir("proxy-scope-layout", &["节点一", "节点二"]);
+    let mut config = common::desktop_config(Root::of::<xrz_app::App>());
+    config.environment.os = nsh_core::platform::Os::Windows;
+    config.environment.pixel_ratio = 1.5;
+    let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+    app.wait_for("已停止")?;
+    let trigger = "role:button[适用范围]";
+    let scope = "text:开启后，仅遵循系统代理且未绕过的流量会交给本机内核。";
+    let bounds = |app: &Headless, id: &str| {
+        app.screen()
+            .layout(id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("缺少 {id}"))
+            .bounds
+    };
+    let frames = |app: &Headless| {
+        [
+            "id:console-choices",
+            "id:console-routing-segments",
+            "id:console-sysproxy-sub",
+            trigger,
+            "id:console-sysproxy-choice",
+            "id:console-bigswitch",
+            "id:console-stage-scroll",
+        ]
+        .map(|id| bounds(app, id))
+    };
+    for (width, height, scale) in [(560., 720., 1.), (MIN_W, MIN_H, 1.5), (960., 720., 1.)] {
+        app.set_viewport(Size::new(Points(width), Points(height)))?;
+        app.set_environment("调整字号", |env| env.font_scale = scale)?;
+        if width == 960. {
+            app.press("更多操作")?;
+            app.press("高级视图")?;
+            app.wait_for("id:probe-all")?;
+        }
+        app.settle();
+        let before = frames(&app);
+        app.press(trigger)?;
+        app.wait_for(scope)?;
+        app.settle();
+        assert_eq!(frames(&app), before, "{width}×{height} 展开说明");
+        assert_eq!(
+            app.screen().accessibility_state(trigger)?.expanded,
+            Some(true)
+        );
+        let hint = app.screen().layout(scope)?.unwrap();
+        assert!(!hint.hidden && !hint.clipped && hint.bounds.size.height.0 > 0.);
+        assert!(hint.bounds.bottom() <= bounds(&app, trigger).top());
+        app.press_key("escape")?;
+        app.wait_for_gone(scope, Duration::from_secs(2))?;
+        app.settle();
+        assert_eq!(frames(&app), before, "{width}×{height} 收起说明");
+        assert_eq!(
+            app.screen().accessibility_state(trigger)?.expanded,
+            Some(false)
+        );
+    }
+    app.press(trigger)?;
+    app.wait_for(scope)?;
+    app.press("更多操作")?;
+    app.wait_for_gone(scope, Duration::from_secs(2))?;
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn advanced_panel_height_settles_across_resizes() {
     let _guard = EnvGuard::acquire();
     let (data_dir, _socks_port) = common::preset_data_dir("panel-settle", &["香港 01", "日本 02"]);
@@ -674,6 +743,19 @@ fn enlarged_text_keeps_node_actions_reachable_with_reduced_motion() {
     assert_inside(&nodes, "console-node-name", "console-node-switch");
     assert_inside(&nodes, "console-node-addr", "console-node-id");
     assert_inside(&nodes, "console-node-port", "console-node-addr");
+    let address = nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("console-node-addr"))
+        .unwrap();
+    let children: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.parent == address.id && !node.hidden && node.bounds.size.width.0 > 0.)
+        .collect();
+    assert!(!children.is_empty());
+    for child in children {
+        assert!(child.bounds.left().0 - address.bounds.left().0 >= 7.);
+        assert!(address.bounds.right().0 - child.bounds.right().0 >= 7.);
+    }
     assert_eq!(
         app.screen()
             .count("label:/edge.example.net:18443/")

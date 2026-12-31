@@ -164,7 +164,7 @@ pub(crate) fn setting_row_dynamic_hint(
     label: &'static str,
     control: impl IntoElement,
     hint: AnyElement,
-) -> impl IntoElement {
+) -> View {
     setting_row_base(label, control, Some(hint))
 }
 
@@ -198,7 +198,7 @@ fn setting_row_base(
     label: &'static str,
     control: impl IntoElement,
     hint: Option<AnyElement>,
-) -> impl IntoElement {
+) -> View {
     view()
         .flex_row()
         .flex_wrap()

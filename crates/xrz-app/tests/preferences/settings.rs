@@ -260,6 +260,34 @@ fn sysproxy_protocol_toggles_persist_and_keep_one_on() {
 }
 
 #[test]
+fn bypass_disclosure_keeps_network_controls_anchored() {
+    let _dir = common::DataDirGuard::acquire("settings-bypass-layout");
+    let mut app = start_section!(xrz_app::settings_window::SectionNetworkHost);
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(960.),
+        nsh_core::Points(720.),
+    ))
+    .unwrap();
+    app.wait_for("id:bypass-items").unwrap();
+    let positions = |app: &Headless| {
+        [
+            "id:bypass-items",
+            "id:sysproxy-bypass",
+            "id:sysproxy-readonly-check",
+            "role:button[应用绕过列表]",
+        ]
+        .map(|id| app.screen().layout(id).unwrap().unwrap().bounds)
+    };
+    let initial = positions(&app);
+    assert!((initial[1].right().0 - initial[2].right().0).abs() <= 1.);
+    for _ in 0..2 {
+        app.press("id:bypass-items").unwrap();
+        pump(&mut app);
+        assert_eq!(positions(&app), initial);
+    }
+}
+
+#[test]
 fn sysproxy_bypass_saves_and_resets_to_default() {
     let _guard = EnvGuard::acquire();
     let dir = common::temp_data_dir("settings-sysproxy-bypass");
@@ -793,6 +821,39 @@ fn kernel_section_rejects_missing_geo_dir() {
 }
 
 #[test]
+fn kernel_section_centers_idle_version_and_pads_disclosures() -> Result<(), String> {
+    let _data = common::DataDirGuard::acquire("kernel-layout");
+    let mut app = start_section!(xrz_app::settings_window::SectionKernelHost);
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(960.),
+        nsh_core::Points(720.),
+    ))?;
+    app.wait_for("id:settings-kernel-version")?;
+    for scale in [1., 1.5] {
+        app.set_environment("内核设置字号", |env| env.font_scale = scale)?;
+        app.settle();
+        let bounds = |id: &str| app.screen().layout(id).unwrap().unwrap().bounds;
+        let version = bounds("id:settings-kernel-version");
+        let install = bounds("role:button[从文件安装…]");
+        assert_eq!(app.screen().count("id:about-update-progress")?, 0);
+        assert!(
+            (version.center().y.0 - install.center().y.0).abs() <= 1.,
+            "{version:?} {install:?}"
+        );
+        for name in ["内核更新凭据", "存储位置与恢复"] {
+            let button = bounds(&format!("role:button[{name}]"));
+            let label = bounds(&format!("text:{name}"));
+            assert!(
+                label.left().0 - button.left().0 >= 8.,
+                "{name} {label:?} {button:?}"
+            );
+            assert!((label.center().y.0 - button.center().y.0).abs() <= 1.);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn kernel_token_dialog_saves_to_settings() {
     let _guard = EnvGuard::acquire();
     let dir = common::temp_data_dir("kernel-token");
@@ -966,6 +1027,13 @@ fn general_switches_save_immediately() {
             .map(|id| app.screen().layout(id).unwrap().unwrap().bounds)
     };
     let initial = positions(&app);
+    let title = app
+        .screen()
+        .layout("text:打开应用时启动内核")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!((title.center().y.0 - initial[0].center().y.0).abs() <= 1.0);
     for name in ["退出应用", "隐藏到托盘"] {
         let selector = format!("role:radio[关闭主窗口：{name}]");
         assert!(

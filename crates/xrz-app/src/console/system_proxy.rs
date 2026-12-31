@@ -132,8 +132,7 @@ pub fn sysproxy_choice() -> impl IntoElement {
             }
         }
     };
-    let scope_open = signal(false);
-    let row = view()
+    view()
         .test_id("console-sysproxy-choice")
         .w_full()
         .flex_row()
@@ -168,7 +167,7 @@ pub fn sysproxy_choice() -> impl IntoElement {
                         }),
                 ),
         )
-        .child(crate::ui::detail_button(scope_open, "适用范围", "适用范围"))
+        .child(proxy_scope())
         .child(dynamic(move || {
             let change = change.clone();
             if hint_proxy.pending().is_none() && hint_proxy.port_hint().is_some() {
@@ -200,17 +199,25 @@ pub fn sysproxy_choice() -> impl IntoElement {
                 )
                 .into_element()
             }
-        }));
-    view().w_full().flex_col().child(row).child(when(
-        move || scope_open.get(),
-        || {
+        }))
+}
+
+fn proxy_scope() -> impl IntoElement {
+    nsh_ui::popover()
+        .placement(Placement::Top)
+        .align(Align::End)
+        .trigger(
+            crate::ui::small_icon_button("适用范围", || {}).child(crate::ui::icon_dynamic(
+                IconName::Info,
+                16.0,
+                || theme().muted_foreground,
+            )),
+        )
+        .child(
             text("开启后，仅遵循系统代理且未绕过的流量会交给本机内核。")
                 .ui_hint()
-                .text_color(|| theme().muted_foreground)
-                .px(px(CONTENT_INSET))
-                .pb(move || px(super::stage::row_pad()))
-        },
-    ))
+                .text_color(|| theme().popover_foreground),
+        )
 }
 
 fn sysproxy_sub(

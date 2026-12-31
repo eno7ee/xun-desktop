@@ -6,7 +6,7 @@ use xrz_model::routing::parse_domain_list;
 use xrz_model::{DnsHost, DnsPrefs};
 
 use crate::settings_window::shared::{
-    dialog_footer, form_dialog, inline_error, setting_card, setting_row, setting_row_dynamic_hint,
+    dialog_footer, form_dialog, setting_card, setting_row, setting_row_dynamic_hint,
 };
 use crate::ui::{Toasts, Typography, compact_button, mono_family, primary_button_dynamic};
 
@@ -220,27 +220,26 @@ pub(super) struct HostDialog {
     editing: Signal<Option<usize>>,
     domain: Signal<String>,
     ips: Signal<String>,
-    error: Signal<Option<String>>,
+    submitted: Signal<bool>,
 }
 
 pub(super) struct HostDialogState {
     pub(super) dialog: HostDialog,
     pub(super) open_host: EditHost,
-    pub(super) submit_host: Rc<dyn Fn()>,
 }
 
-pub(super) fn host_dialog_state(dns: Signal<DnsPrefs>) -> HostDialogState {
+pub(super) fn host_dialog_state() -> HostDialogState {
     let open = signal(false);
     let editing = signal(None::<usize>);
     let domain = signal(String::new());
     let ips = signal(String::new());
-    let error = signal(None::<String>);
+    let submitted = signal(false);
     let dialog = HostDialog {
         open,
         editing,
         domain,
         ips,
-        error,
+        submitted,
     };
 
     let open_host = Rc::new(move |existing: Option<(usize, DnsHost)>| {
@@ -256,39 +255,16 @@ pub(super) fn host_dialog_state(dns: Signal<DnsPrefs>) -> HostDialogState {
                 ips.set(String::new());
             }
         }
-        error.set(None);
+        submitted.set(false);
         open.set(true);
     }) as EditHost;
 
-    let submit_host = Rc::new(move || {
-        let host_domain = domain.get();
-        let host_ips = parse_domain_list(&ips.get());
-        let editing_index = editing.get();
-        let mut draft = dns.get();
-        let result = match editing_index {
-            Some(index) => draft.replace_host(index, host_domain, host_ips),
-            None => draft.add_host(host_domain, host_ips),
-        };
-        match result {
-            Ok(()) => {
-                dns.set(draft);
-                error.set(None);
-                open.set(false);
-            }
-            Err(reason) => error.set(Some(reason)),
-        }
-    }) as Rc<dyn Fn()>;
-
-    HostDialogState {
-        dialog,
-        open_host,
-        submit_host,
-    }
+    HostDialogState { dialog, open_host }
 }
 
 pub(super) fn host_dialog(
     dialog: HostDialog,
-    submit: Rc<dyn Fn()>,
+    dns: Signal<DnsPrefs>,
     geo: Memo<Rc<xrz_model::GeoAssets>>,
 ) -> impl IntoElement {
     let HostDialog {
@@ -296,7 +272,7 @@ pub(super) fn host_dialog(
         editing,
         domain,
         ips,
-        error,
+        submitted,
     } = dialog;
     let title = move || {
         if editing.get().is_some() {
@@ -306,8 +282,14 @@ pub(super) fn host_dialog(
         }
     };
     let close = move || open.set(false);
-    let confirm = submit;
     form_dialog(open, title, 500.0, move || {
+        let (feedback, confirm) = super::dns_form_feedback(dns, open, submitted, move |draft| {
+            let values = parse_domain_list(&ips.get());
+            match editing.get() {
+                Some(index) => draft.replace_host(index, domain.get(), values),
+                None => draft.add_host(domain.get(), values),
+            }
+        });
         let body = view()
             .w_full()
             .flex_col()
@@ -320,21 +302,19 @@ pub(super) fn host_dialog(
             .child(
                 crate::ui::tech_input(domain, "Hosts 域名", move |text: &str| {
                     domain.set(text.to_owned());
-                    error.set(None);
                 })
                 .test_id("dns-host-domain")
                 .placeholder("example.com / full:example.test / geosite:cn"),
             )
-            .child(super::category_search(geo, domain, error, false))
+            .child(super::category_search(geo, domain, None, false))
             .child(
                 crate::ui::tech_input(ips, "Hosts IP", move |text: &str| {
                     ips.set(text.to_owned());
-                    error.set(None);
                 })
                 .test_id("dns-host-ips")
                 .placeholder("192.0.2.9, 2001:db8::9"),
             )
-            .child(inline_error(error));
+            .child(feedback);
         let actions = dialog_footer(
             close,
             primary_button_dynamic(
@@ -346,10 +326,7 @@ pub(super) fn host_dialog(
                     }
                 },
                 || true,
-                {
-                    let confirm = Rc::clone(&confirm);
-                    move || confirm()
-                },
+                confirm,
             )
             .into_element(),
         );

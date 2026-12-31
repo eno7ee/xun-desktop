@@ -37,7 +37,7 @@ use crate::ui::{
     success_color, warning_color,
 };
 
-use super::shared::{SaveError, inline_error, save_bar_with_summary, setting_card};
+use super::shared::{SaveError, save_bar_with_summary, setting_card};
 
 type EditDns = Rc<dyn Fn(Option<(usize, DnsServer)>)>;
 
@@ -227,8 +227,8 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
     let browser = navigator::BrowserState::new();
     let jump = navigator::Jump::new(tab);
     let rule_state = rule_dialog_state(rules, data.clone(), jump);
-    let dns_state = dns_dialog_state(dns);
-    let host_state = dns_settings::host_dialog_state(dns);
+    let dns_state = dns_dialog_state();
+    let host_state = dns_settings::host_dialog_state();
     let (enabled, label, save, dirty) = save_actions(&data, &session, &flow, &toasts, draft);
     {
         let open_rule = rule_state.open_rule.clone();
@@ -360,12 +360,8 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
             data.clone(),
             geo,
         ))
-        .child(dns_dialog(dns_state.dialog, dns_state.submit_dns, geo))
-        .child(dns_settings::host_dialog(
-            host_state.dialog,
-            host_state.submit_host,
-            geo,
-        ))
+        .child(dns_dialog(dns_state.dialog, dns, geo))
+        .child(dns_settings::host_dialog(host_state.dialog, dns, geo))
         .child(rule_io::import_dialog(transfer, toasts.clone()))
         .child(rule_io::export_dialog(transfer, toasts.clone()))
 }
@@ -373,23 +369,22 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
 struct DnsDialogState {
     dialog: DnsDialog,
     open_dns: EditDns,
-    submit_dns: Rc<dyn Fn()>,
 }
 
-fn dns_dialog_state(dns: Signal<DnsPrefs>) -> DnsDialogState {
+fn dns_dialog_state() -> DnsDialogState {
     let dns_open = signal(false);
     let dns_editing = signal(None::<usize>);
     let dns_address = signal(String::new());
     let dns_domains = signal(String::new());
     let dns_skip_fallback = signal(false);
-    let dns_error = signal(None::<String>);
+    let submitted = signal(false);
     let dialog = DnsDialog {
         open: dns_open,
         editing: dns_editing,
         address: dns_address,
         domains: dns_domains,
         skip_fallback: dns_skip_fallback,
-        error: dns_error,
+        submitted,
     };
 
     let open_dns = Rc::new(move |existing: Option<(usize, DnsServer)>| {
@@ -407,34 +402,11 @@ fn dns_dialog_state(dns: Signal<DnsPrefs>) -> DnsDialogState {
                 dns_skip_fallback.set(false);
             }
         }
-        dns_error.set(None);
+        submitted.set(false);
         dns_open.set(true);
     }) as Rc<dyn Fn(Option<(usize, DnsServer)>)>;
 
-    let submit_dns = Rc::new(move || {
-        let address = dns_address.get();
-        let domains = parse_domain_list(&dns_domains.get());
-        let editing = dns_editing.get();
-        let mut draft = dns.get();
-        let result = match editing {
-            Some(index) => draft.replace_server(index, address, domains, dns_skip_fallback.get()),
-            None => draft.add_server(address, domains, dns_skip_fallback.get()),
-        };
-        match result {
-            Ok(()) => {
-                dns.set(draft);
-                dns_error.set(None);
-                dns_open.set(false);
-            }
-            Err(reason) => dns_error.set(Some(reason)),
-        }
-    }) as Rc<dyn Fn()>;
-
-    DnsDialogState {
-        dialog,
-        open_dns,
-        submit_dns,
-    }
+    DnsDialogState { dialog, open_dns }
 }
 
 fn mode_banner(data: DataStore) -> impl IntoElement {
@@ -1471,13 +1443,13 @@ struct DnsDialog {
     address: Signal<String>,
     domains: Signal<String>,
     skip_fallback: Signal<bool>,
-    error: Signal<Option<String>>,
+    submitted: Signal<bool>,
 }
 
 fn category_search(
     geo: Memo<Rc<GeoAssets>>,
     input: Signal<String>,
-    error: Signal<Option<String>>,
+    rule_error: Option<Signal<Option<String>>>,
     multiple: bool,
 ) -> impl IntoElement {
     when(
@@ -1505,7 +1477,9 @@ fn category_search(
                                     current.trim_end_matches([';', '；', ' '])
                                 ));
                             }
-                            error.set(None);
+                            if let Some(error) = rule_error {
+                                error.set(None);
+                            }
                         },
                     )
                 }))
@@ -1513,9 +1487,52 @@ fn category_search(
     )
 }
 
+fn reveal_feedback(anchor: ElementRef) {
+    anchor.reveal(
+        nsh_core::RevealOptions::default()
+            .vertical(nsh_core::ScrollAlignment::Nearest)
+            .animated(false),
+    );
+}
+
+fn dns_form_feedback(
+    dns: Signal<DnsPrefs>,
+    open: Signal<bool>,
+    submitted: Signal<bool>,
+    edit: impl Fn(&mut DnsPrefs) -> Result<(), String> + Copy + 'static,
+) -> (impl IntoElement, impl Fn() + 'static) {
+    let anchor = element_ref();
+    let error = computed(move || {
+        if open.get() && submitted.get() {
+            edit(&mut dns.get()).err()
+        } else {
+            None
+        }
+    });
+    let feedback = view().element_ref(&anchor).child(when(
+        move || error.with(Option::is_some),
+        move || {
+            text(move || error.get().unwrap_or_default())
+                .text_xs()
+                .text_color(crate::ui::destructive_color())
+        },
+    ));
+    let submit = move || {
+        let mut next = dns.get();
+        if edit(&mut next).is_ok() {
+            open.set(false);
+            dns.set(next);
+        } else {
+            submitted.set(true);
+            reveal_feedback(anchor);
+        }
+    };
+    (feedback, submit)
+}
+
 fn dns_dialog(
     dialog: DnsDialog,
-    submit: Rc<dyn Fn()>,
+    dns: Signal<DnsPrefs>,
     geo: Memo<Rc<GeoAssets>>,
 ) -> impl IntoElement {
     let DnsDialog {
@@ -1524,7 +1541,7 @@ fn dns_dialog(
         address,
         domains,
         skip_fallback,
-        error,
+        submitted,
     } = dialog;
     let title = move || {
         if editing.get().is_some() {
@@ -1534,8 +1551,17 @@ fn dns_dialog(
         }
     };
     let close = move || open.set(false);
-    let confirm = submit;
     super::shared::form_dialog(open, title, 500.0, move || {
+        let (feedback, confirm) = dns_form_feedback(dns, open, submitted, move |draft| {
+            let targets = parse_domain_list(&domains.get());
+            match editing.get() {
+                Some(index) => {
+                    draft.replace_server(index, address.get(), targets, skip_fallback.get())
+                }
+                None => draft.add_server(address.get(), targets, skip_fallback.get()),
+            }
+        });
+        let fallback = element_ref();
         let body = view()
             .w_full()
             .flex_col()
@@ -1548,7 +1574,6 @@ fn dns_dialog(
             .child(
                 crate::ui::tech_input(address, "DNS 服务器地址", move |text: &str| {
                     address.set(text.to_owned());
-                    error.set(None);
                 })
                 .test_id("dns-address")
                 .placeholder("https://dns.example/dns-query"),
@@ -1563,13 +1588,12 @@ fn dns_dialog(
                     "优先使用这台服务器的域名",
                     move |text: &str| {
                         domains.set(text.to_owned());
-                        error.set(None);
                     },
                 )
                 .test_id("dns-domains")
                 .placeholder("domain:example.com;full:api.example.org"),
             )
-            .child(category_search(geo, domains, error, true))
+            .child(category_search(geo, domains, None, true))
             .child(
                 view()
                     .flex_row()
@@ -1579,7 +1603,12 @@ fn dns_dialog(
                         "允许回落",
                         move || !skip_fallback.get(),
                         || true,
-                        move |enabled| skip_fallback.set(!enabled),
+                        move |enabled| {
+                            skip_fallback.set(!enabled);
+                            if !enabled {
+                                reveal_feedback(fallback);
+                            }
+                        },
                     ))
                     .child(
                         text("允许回落")
@@ -1587,15 +1616,15 @@ fn dns_dialog(
                             .text_color(move || theme().foreground),
                     ),
             )
-            .child(when(
+            .child(view().element_ref(&fallback).child(when(
                 move || skip_fallback.get(),
                 || {
                     micro_label_zh(
                         "域名未匹配时跳过此服务器。若无匹配也无回落，仍会使用列表中的第一台。",
                     )
                 },
-            ))
-            .child(inline_error(error));
+            )))
+            .child(feedback);
         let actions = super::shared::dialog_footer(
             close,
             primary_button_dynamic(
@@ -1607,10 +1636,7 @@ fn dns_dialog(
                     }
                 },
                 || true,
-                {
-                    let confirm = Rc::clone(&confirm);
-                    move || confirm()
-                },
+                confirm,
             )
             .into_element(),
         );

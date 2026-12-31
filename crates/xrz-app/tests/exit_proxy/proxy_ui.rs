@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nsh_core::prelude::*;
-use nsh_engine::{EngineConfig, Root};
+use nsh_engine::Root;
 use nsh_testing::Headless;
 
 use xrz_app::data::DataStore;
@@ -18,6 +18,7 @@ use crate::common::EnvGuard;
 use crate::common::exit_fake::{applied_snapshot, sample_snapshot};
 
 static WRITES: AtomicUsize = AtomicUsize::new(0);
+const PROXY_SCOPE: &str = "text:开启后，仅遵循系统代理且未绕过的流量会交给本机内核。";
 
 struct TestProxy {
     fail_apply: bool,
@@ -57,12 +58,16 @@ impl SysProxy for TestProxy {
 
 #[component]
 fn ProxyFixture() -> impl IntoElement {
-    build_proxy_view(true)
+    nsh_core::element::desktop::window()
+        .id("main")
+        .content(|| build_proxy_view(true))
 }
 
 #[component]
 fn WorkingProxyFixture() -> impl IntoElement {
-    build_proxy_view(false)
+    nsh_core::element::desktop::window()
+        .id("main")
+        .content(|| build_proxy_view(false))
 }
 
 fn build_proxy_view(fail_apply: bool) -> impl IntoElement {
@@ -113,14 +118,25 @@ fn build_proxy_view(fail_apply: bool) -> impl IntoElement {
 }
 
 fn check_scope_disclosure(app: &mut Headless) {
-    let scope = "text:开启后，仅遵循系统代理且未绕过的流量会交给本机内核。";
     let writes = WRITES.load(Ordering::SeqCst);
-    app.wait_for_gone(scope, Duration::from_secs(5)).unwrap();
+    app.wait_for_gone(PROXY_SCOPE, Duration::from_secs(5))
+        .unwrap();
+    let switch = |app: &Headless| {
+        app.screen()
+            .layout("role:switch[系统代理]")
+            .unwrap()
+            .unwrap()
+            .bounds
+    };
+    let before = switch(app);
     app.press("role:button[适用范围]").unwrap();
-    app.wait_for_within(scope, Duration::from_secs(5)).unwrap();
+    app.wait_for(PROXY_SCOPE).unwrap();
+    assert_eq!(switch(app), before);
     assert_eq!(WRITES.load(Ordering::SeqCst), writes);
     app.press("role:button[适用范围]").unwrap();
-    app.wait_for_gone(scope, Duration::from_secs(5)).unwrap();
+    app.wait_for_gone(PROXY_SCOPE, Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(switch(app), before);
     assert_eq!(WRITES.load(Ordering::SeqCst), writes);
 }
 
@@ -129,11 +145,16 @@ fn sysproxy_toggle_before_connect_guides_user() {
     let _guard = EnvGuard::acquire();
     let (data_dir, _socks_port) = common::preset_data_dir("sysproxy-idle", &["香港 01"]);
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<ProxyFixture>())).unwrap();
+    let mut app = Headless::start(common::desktop_config(Root::of::<ProxyFixture>())).unwrap();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("系统代理", Duration::from_secs(10))
         .unwrap();
+    app.press_key("tab").unwrap();
+    app.press_key("tab").unwrap();
+    app.press_key("space").unwrap();
+    app.wait_for(PROXY_SCOPE).unwrap();
+    app.press_key("escape").unwrap();
     check_scope_disclosure(&mut app);
 
     let error = app
@@ -168,7 +189,7 @@ fn system_proxy_hint_follows_the_active_routing_mode() {
         settings.routing.mode = mode;
         store.save_settings(&settings).unwrap();
         let mut app =
-            Headless::start(EngineConfig::new(Root::of::<WorkingProxyFixture>())).unwrap();
+            Headless::start(common::desktop_config(Root::of::<WorkingProxyFixture>())).unwrap();
         app.wait_for_within("已停止", Duration::from_secs(10))
             .unwrap();
         app.press("role:switch[本地内核]").unwrap();
@@ -206,7 +227,7 @@ fn sysproxy_toggle_on_running_kernel_reports_apply_failure_and_rollback() {
 
     let (data_dir, _socks_port) = common::preset_data_dir("sysproxy-run", &["香港 01"]);
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<ProxyFixture>())).unwrap();
+    let mut app = Headless::start(common::desktop_config(Root::of::<ProxyFixture>())).unwrap();
     app.wait_for_within("已停止", Duration::from_secs(10))
         .unwrap();
     app.press("role:switch[本地内核]").unwrap();

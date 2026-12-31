@@ -53,15 +53,13 @@ pub(super) fn update_card(
                 .child(download_progress_bar(&bar_updater))
                 .child(dynamic(move || {
                     if let Some(reason) = backup_hint_updater.write_blocker() {
-                        return meta_text(reason).into_element();
+                        return Some(meta_text(reason).into_element());
                     }
-                    match backup_hint(
+                    backup_hint(
                         &backup_hint_updater.backup(),
                         can_rollback(&backup_hint_updater, &backup_session),
-                    ) {
-                        Some(text) => meta_text(text).into_element(),
-                        None => view().into_element(),
-                    }
+                    )
+                    .map(|text| meta_text(text).into_element())
                 }))
                 .child(when(
                     move || {
@@ -479,20 +477,20 @@ fn file_confirmation(
 fn download_progress_bar(updater: &Updater) -> impl IntoElement {
     let cond = updater.clone();
     let content = updater.clone();
-    view()
-        .test_id("about-update-progress")
-        .h(px(6.0))
-        .flex_row()
-        .items_center()
-        .child(when(
-            move || download_ratio(&cond).is_some(),
-            move || {
-                let updater = content.clone();
-                crate::ui::download_progress(move || {
+    when(
+        move || download_ratio(&cond).is_some(),
+        move || {
+            let updater = content.clone();
+            view()
+                .test_id("about-update-progress")
+                .h(px(6.0))
+                .flex_row()
+                .items_center()
+                .child(crate::ui::download_progress(move || {
                     download_ratio(&updater).unwrap_or(0.0) * 100.0
-                })
-            },
-        ))
+                }))
+        },
+    )
 }
 
 fn download_ratio(updater: &Updater) -> Option<f32> {

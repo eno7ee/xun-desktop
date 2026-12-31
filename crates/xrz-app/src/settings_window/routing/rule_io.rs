@@ -147,6 +147,12 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
         move || {
             let pick = Rc::clone(&pick_file);
             let apply = Rc::clone(&apply);
+            let error_anchor = element_ref();
+            effect(move || {
+                if import_error.with(Option::is_some) {
+                    super::reveal_feedback(error_anchor);
+                }
+            });
             let body = view()
                 .w_full()
                 .flex_col()
@@ -172,25 +178,33 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
                     .test_id("rule-import-input")
                     .h(px(140.0)),
                 )
-                .child(inline_error(import_error))
+                .child(
+                    view()
+                        .element_ref(&error_anchor)
+                        .child(inline_error(import_error)),
+                )
                 .child(dynamic(move || match preview.get() {
                     None => view()
-                        .gap_1()
+                        .min_h(|| px(8.0 + 36.0 * font_scale()))
                         .child(
                             text("等待规则 · 仅更新草稿")
                                 .text_sm()
                                 .text_color(move || theme().muted_foreground),
                         )
                         .into_element(),
-                    Some(Err(reason)) => view()
-                        .gap_1()
-                        .child(
-                            text(format!("规则校验失败：{reason}"))
-                                .text_sm()
-                                .test_id("rule-import-error")
-                                .text_color(destructive_color()),
-                        )
-                        .into_element(),
+                    Some(Err(reason)) => {
+                        let anchor = element_ref();
+                        effect(move || super::reveal_feedback(anchor));
+                        view()
+                            .element_ref(&anchor)
+                            .child(
+                                text(format!("规则校验失败：{reason}"))
+                                    .text_sm()
+                                    .test_id("rule-import-error")
+                                    .text_color(destructive_color()),
+                            )
+                            .into_element()
+                    }
                     Some(Ok(plan)) => import_preview_view(plan).into_element(),
                 }));
             let actions = dialog_footer(
@@ -224,8 +238,14 @@ fn import_preview_view(plan: RuleImportPreview) -> impl IntoElement {
         plan.invalid()
     );
     let mut rows: Vec<AnyElement> = Vec::new();
-    for item in plan.items.iter().take(PREVIEW_ROW_LIMIT) {
-        rows.push(import_item_row(item));
+    let first = element_ref();
+    effect(move || super::reveal_feedback(first));
+    for (index, item) in plan.items.iter().take(PREVIEW_ROW_LIMIT).enumerate() {
+        rows.push(
+            import_item_row(item)
+                .when(index == 0, |row| row.element_ref(&first))
+                .into_element(),
+        );
     }
     if total > PREVIEW_ROW_LIMIT {
         rows.push(
@@ -252,7 +272,7 @@ fn import_preview_view(plan: RuleImportPreview) -> impl IntoElement {
         )
 }
 
-fn import_item_row(item: &RuleImportItem) -> AnyElement {
+fn import_item_row(item: &RuleImportItem) -> View {
     let (badge, color) = match &item.status {
         RuleImportStatus::Add => ("新增", success_color()),
         RuleImportStatus::Update => ("更新", warning_color()),
@@ -302,7 +322,6 @@ fn import_item_row(item: &RuleImportItem) -> AnyElement {
                 .text_xs()
                 .text_color(move || theme().muted_foreground),
         )
-        .into_element()
 }
 
 pub(super) fn export_dialog(state: TransferState, toasts: Toasts) -> impl IntoElement {
