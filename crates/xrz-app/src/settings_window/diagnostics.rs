@@ -164,19 +164,17 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
     let filtered = logs.filtered;
     let source = snapshot::Sources::new(computed(move || filtered.with(|lines| lines.retained)));
     let preview = report::Preview::new();
-    let tabs = nsh_base::radio_group()
-        .flex_row()
-        .flex_wrap()
-        .gap_1()
-        .children(
-            [
-                (Tab::Overview, "概览"),
-                (Tab::Events, "事件"),
-                (Tab::Logs, "日志"),
-                (Tab::Preferences, "偏好"),
-            ]
-            .map(|(value, label)| crate::ui::section_tab("诊断视图", label, tab, value)),
-        );
+    let tabs = crate::ui::section_tabs(
+        "诊断视图",
+        tab,
+        [
+            (Tab::Overview, "概览"),
+            (Tab::Events, "事件"),
+            (Tab::Logs, "日志"),
+            (Tab::Preferences, "偏好"),
+        ],
+        4.0,
+    );
     let dirty = computed(level_dirty);
     view()
         .flex_1()

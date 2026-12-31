@@ -1,10 +1,9 @@
-use nsh_base::menu;
 use nsh_core::prelude::*;
 
 use crate::data::DataStore;
 use crate::nav::Nav;
 use crate::ui::{
-    IconName, Toasts, menu_action as item, menu_action_choice, menu_popup, menu_separator,
+    IconName, Toasts, dropdown_menu, menu_action as item, menu_action_choice, menu_separator,
     menu_trigger,
 };
 use xrz_model::ConsoleView;
@@ -30,7 +29,7 @@ pub fn more_menu(data: DataStore, nav: Nav) -> impl IntoElement {
             available.get().then(|| "有可用内核更新".into())
         })
         .child(when(move || available.get(), crate::ui::notice_dot));
-    let mut m = menu_popup(menu().offset(px(4.0)).align(Align::End), Some(200.0)).trigger(trigger);
+    let mut m = dropdown_menu(Align::End, Some(200.0)).trigger(trigger);
 
     let settings_nav = nav;
     m = m.child(item(IconName::Settings, "设置…").on_select(move || settings_nav.open_settings()));

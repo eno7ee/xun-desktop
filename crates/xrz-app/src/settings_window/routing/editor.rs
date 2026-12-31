@@ -668,7 +668,8 @@ fn advanced_fields(
                 }
             },
         )
-        .expanded(move || Some(shown.get()))
+        .expandable(true)
+        .expanded(move || shown.get())
         .child(dynamic(move || {
             crate::ui::icon(
                 if shown.get() {
@@ -1139,7 +1140,8 @@ pub(super) fn rule_dialog(
                             };
                             crate::ui::icon(icon, 14.0, theme().muted_foreground)
                         }))
-                        .expanded(move || Some(advanced_open.get()))
+                        .expandable(true)
+                        .expanded(move || advanced_open.get())
                         .test_id("rule-advanced-toggle"),
                     )
                     .child(when(

@@ -12,7 +12,7 @@ use crate::ui::{
     LIST_INSET, Toasts, Typography, card, clear_search, compact_button, empty_state,
     primary_button, save_private, text_field,
 };
-use nsh_base::{menu, theme};
+use nsh_base::theme;
 use xrz_model::{Node, filter_nodes};
 
 mod batch_delete;
@@ -321,31 +321,30 @@ fn list_menu(mode: Signal<ListMode>) -> impl IntoElement {
         ListMode::Untested => "仅未检测",
         ListMode::Favorites => "仅收藏",
     };
-    let mut menu = crate::ui::menu_popup(menu().align(Align::End).offset(px(4.0)), Some(144.0))
-        .trigger(
-            view()
-                .role(AccessibilityRole::Button)
-                .test_id("node-list-mode")
-                .label(move || SharedString::from(format!("节点筛选与排序，{}", label(mode.get()))))
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .h_8()
-                .rounded(|| px(crate::ui::radius_tile()))
-                .focus_visible(crate::ui::keyboard_focus)
-                .hover(|s| s.bg(|| theme().accent))
-                .child(
-                    text(move || label(mode.get()))
-                        .text_sm()
-                        .text_color(|| theme().foreground),
-                )
-                .child(crate::ui::icon_dynamic(
-                    crate::ui::IconName::Select,
-                    16.,
-                    || theme().muted_foreground,
-                )),
-        );
+    let mut menu = crate::ui::dropdown_menu(Align::End, Some(144.0)).trigger(
+        view()
+            .role(AccessibilityRole::Button)
+            .test_id("node-list-mode")
+            .label(move || SharedString::from(format!("节点筛选与排序，{}", label(mode.get()))))
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .h_8()
+            .rounded(|| px(crate::ui::radius_tile()))
+            .focus_visible(crate::ui::keyboard_focus)
+            .hover(|s| s.bg(|| theme().accent))
+            .child(
+                text(move || label(mode.get()))
+                    .text_sm()
+                    .text_color(|| theme().foreground),
+            )
+            .child(crate::ui::icon_dynamic(
+                crate::ui::IconName::Select,
+                16.,
+                || theme().muted_foreground,
+            )),
+    );
     for value in [
         ListMode::All,
         ListMode::ByName,

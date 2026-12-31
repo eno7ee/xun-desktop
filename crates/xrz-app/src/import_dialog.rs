@@ -1,4 +1,4 @@
-use nsh_base::{radio_group, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use crate::import::capped_input;
 use crate::preview::{ImportPreview, analyze_link};
 use crate::ui::{
     Toasts, Typography, app_dialog_named, default_button, destructive_color, dialog_card,
-    primary_button_dynamic, success_color, text_field, warning_color,
+    primary_button_dynamic, success_color, text_area, warning_color,
 };
 use xrz_core::validate::PASS_CONCLUSION;
 use xrz_model::Node;
@@ -647,22 +647,12 @@ fn dialog_header(
         .child(when(
             move || editing.get().is_none(),
             move || {
-                radio_group()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .child(crate::ui::section_tab(
-                        "导入方式",
-                        TAB_LINK,
-                        active_tab,
-                        TAB_LINK,
-                    ))
-                    .child(crate::ui::section_tab(
-                        "导入方式",
-                        TAB_MANUAL,
-                        active_tab,
-                        TAB_MANUAL,
-                    ))
+                crate::ui::section_tabs(
+                    "导入方式",
+                    active_tab,
+                    [(TAB_LINK, TAB_LINK), (TAB_MANUAL, TAB_MANUAL)],
+                    12.0,
+                )
             },
         ))
 }
@@ -723,16 +713,14 @@ fn link_tab_body(
         )
         .child(
             view().child(
-                text_field(
+                text_area(
                     session.paste,
                     "vless://…（每行一条）",
                     "节点链接（每行一条）",
+                    move |text| session.paste.set(text),
                 )
                 .test_id("paste-input")
-                .multiline(true)
-                .h(px(88.0))
-                .py_2()
-                .ui_data(),
+                .h(px(88.0)),
             ),
         )
         .child(when(

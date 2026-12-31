@@ -1,4 +1,5 @@
-use nsh_base::{ButtonElement, button, theme};
+use nsh_base::theme;
+use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
 
 use super::{
@@ -13,33 +14,60 @@ enum Variant {
     Destructive,
 }
 
+fn button_focus(s: StyleRefinement) -> StyleRefinement {
+    keyboard_focus(s).expanded(keyboard_focus).ring(px(0.0))
+}
+
+fn primary_button_focus(s: StyleRefinement) -> StyleRefinement {
+    keyboard_focus_primary(s)
+        .expanded(keyboard_focus_primary)
+        .ring(px(0.0))
+}
+
+pub(crate) fn button_shell() -> nsh_ui::ButtonElement {
+    nsh_ui::button()
+        .variant(nsh_ui::ButtonVariant::Ghost)
+        .size(nsh_ui::Size::Sm)
+        .h(auto())
+        .rounded(|| px(radius_control()))
+        .focus_visible(button_focus)
+        .transition()
+        .duration(motion::feedback)
+}
+
 fn action_button(
     label: impl IntoReactive<SharedString>,
     variant: Variant,
     enabled: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
-) -> ButtonElement {
+) -> nsh_ui::ButtonElement {
     let enabled = computed(enabled);
-    let base = button()
+    let base = button_shell()
         .disabled(move || !enabled.get())
-        .on_press(on_press)
+        .on_press(move |_: &nsh_ui::PressEvent| on_press())
         .px_3()
-        .rounded(|| px(radius_control()))
-        .transition()
-        .duration(motion::feedback)
         .ease_out()
-        .active(motion::press_action);
+        .active(move |s| {
+            motion::press_action(match variant {
+                Variant::Primary => s.bg(primary_hover_color),
+                Variant::Default | Variant::Destructive => s.bg(surface::action_hover),
+            })
+        });
     let base = match variant {
         Variant::Primary => base
             .bg(accent::accent_primary)
             .hover(|s| s.bg(primary_hover_color))
-            .focus_visible(keyboard_focus_primary)
-            .disabled_style(|s| s.bg(|| theme().muted)),
-        Variant::Default | Variant::Destructive => base
-            .bg(surface::action_fill)
-            .hover(|s| s.bg(surface::action_hover))
-            .focus_visible(keyboard_focus)
-            .disabled_style(|s| s.bg(surface::action_fill).opacity(0.5)),
+            .focus_visible(primary_button_focus)
+            .disabled_style(|s| s.bg(|| theme().muted).opacity(1.0)),
+        Variant::Default | Variant::Destructive => {
+            Styled::expanded(base, |s| s.bg(surface::action_fill))
+                .bg(surface::action_fill)
+                .hover(|s| {
+                    s.bg(surface::action_hover)
+                        .expanded(|s| s.bg(surface::action_hover))
+                })
+                .disabled_style(|s| s.bg(surface::action_fill).opacity(0.5))
+        }
     };
     base.child(text(label).ui_label().text_color(move || match variant {
         Variant::Primary if !enabled.get() => theme().muted_foreground,
@@ -49,22 +77,19 @@ fn action_button(
     }))
 }
 
-pub(crate) fn small_action(on_press: impl Fn() + 'static) -> ButtonElement {
-    button()
-        .on_press(on_press)
+pub(crate) fn small_action(on_press: impl Fn() + 'static) -> nsh_ui::ButtonElement {
+    button_shell()
+        .on_press(move |_: &nsh_ui::PressEvent| on_press())
         .px_2()
         .py_1()
         .rounded(|| px(super::radius_tile()))
         .bg(surface::action_fill)
         .hover(|s| s.bg(surface::action_hover))
-        .focus_visible(keyboard_focus)
-        .transition()
-        .duration(motion::feedback)
         .active(motion::press_compact)
 }
 
-pub fn section_button(padding: impl Fn() -> f32 + 'static) -> nsh_base::ButtonElement {
-    button()
+pub fn section_button(padding: impl Fn() -> f32 + 'static) -> nsh_ui::ButtonElement {
+    button_shell()
         .self_stretch()
         .flex_row()
         .items_center()
@@ -75,7 +100,6 @@ pub fn section_button(padding: impl Fn() -> f32 + 'static) -> nsh_base::ButtonEl
         .rounded(move || px(radius_control()))
         .hover(|s| s.bg(move || theme().accent.opacity(0.6)))
         .active(|s| s.bg(move || theme().muted))
-        .focus_visible(keyboard_focus)
         .transition_colors()
         .duration(motion::feedback)
 }
@@ -84,7 +108,7 @@ pub fn primary_button(
     label: impl Into<String>,
     enabled: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
+) -> nsh_ui::ButtonElement {
     action_button(label.into(), Variant::Primary, enabled, on_press).py_2()
 }
 
@@ -130,7 +154,7 @@ pub fn compact_button(
     label: impl IntoReactive<SharedString>,
     enabled: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
+) -> nsh_ui::ButtonElement {
     action_button(label, Variant::Default, enabled, on_press)
         .h_8()
         .flex_row()
@@ -144,7 +168,7 @@ pub(crate) fn compact_icon_button(
     icon: super::IconName,
     secondary: bool,
     on_press: impl Fn() + 'static,
-) -> ButtonElement {
+) -> nsh_ui::ButtonElement {
     let action = if secondary {
         quiet_button(label, on_press)
     } else {
@@ -162,9 +186,10 @@ pub(crate) fn compact_icon_button(
 pub(crate) fn disclosure_button(
     label: impl IntoReactive<SharedString>,
     expanded: Signal<bool>,
-) -> ButtonElement {
+) -> nsh_ui::ButtonElement {
     quiet_button(label, move || expanded.update(|value| *value = !*value))
-        .expanded(move || Some(expanded.get()))
+        .expandable(true)
+        .expanded(move || expanded.get())
         .flex_row()
         .gap_2()
         .child(dynamic(move || {
@@ -182,20 +207,15 @@ fn icon_control(
     on_press: impl Fn() + 'static,
 ) -> nsh_ui::ButtonElement {
     let label = label.into_reactive();
-    nsh_ui::button()
-        .variant(nsh_ui::ButtonVariant::Ghost)
-        .size(nsh_ui::Size::Sm)
+    button_shell()
         .icon_only(true)
         .w(px(28.0))
         .h(px(28.0))
         .rounded(|| px(super::radius_tile()))
         .tooltip(super::action_tooltip(label.clone()))
         .accessibility_label(move || Some(label.get()))
-        .focus_visible(|s| keyboard_focus(s).expanded(keyboard_focus).ring(px(0.0)))
         .hover(|s| s.bg(|| theme().accent))
         .active(motion::press_compact)
-        .transition()
-        .duration(motion::feedback)
         .on_press(move |_: &nsh_ui::PressEvent| on_press())
 }
 
@@ -280,7 +300,10 @@ pub(crate) fn detail_button(
         ))
 }
 
-pub(crate) fn add_button(label: &'static str, on_press: impl Fn() + 'static) -> ButtonElement {
+pub(crate) fn add_button(
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> nsh_ui::ButtonElement {
     compact_button(label, || true, on_press)
         .group_named(super::icons::ICON_GROUP)
         .flex_row_reverse()
@@ -290,9 +313,9 @@ pub(crate) fn add_button(label: &'static str, on_press: impl Fn() + 'static) -> 
 pub(crate) fn quiet_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> ButtonElement {
-    button()
-        .on_press(on_press)
+) -> nsh_ui::ButtonElement {
+    button_shell()
+        .on_press(move |_: &nsh_ui::PressEvent| on_press())
         .px_2()
         .min_h(px(28.0))
         .items_center()
@@ -300,9 +323,6 @@ pub(crate) fn quiet_button(
         .rounded(|| px(super::radius_tile()))
         .hover(|s| s.bg(|| theme().accent))
         .active(motion::press_compact)
-        .focus_visible(keyboard_focus)
-        .transition()
-        .duration(motion::feedback)
         .child(
             text(label)
                 .ui_hint()
@@ -318,15 +338,17 @@ pub fn static_button(label: &'static str, on_press: impl Fn() + 'static) -> impl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::IconName;
+    use crate::ui::{
+        IconName,
+        tests::{assert_no_focus_decoration, observe_style},
+    };
     use nsh_core::{
-        MountItem, NodeId, TransformKind, ViewStyle,
+        TransformKind,
         platform::{ColorScheme, Os},
         tailwind::state,
     };
     use nsh_engine::{Clock, EngineConfig};
     use nsh_testing::{Headless, windowed_root};
-    use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
 
     #[component]
@@ -349,8 +371,37 @@ mod tests {
             .child(text(move || format!("次数 {}", presses.get())))
     }
 
-    fn start(os: Os, scheme: ColorScheme, reduce_motion: bool) -> Headless {
-        let mut config = EngineConfig::new(windowed_root::<IconActions>());
+    #[component]
+    fn Actions() -> impl IntoElement {
+        nsh_core::element::set_tokens(crate::app_tokens(None).unwrap().0);
+        let saved = signal(false);
+        let expanded = signal(false);
+        view()
+            .items_start()
+            .child(primary_button_dynamic(
+                move || if saved.get() { "已保存" } else { "保存" },
+                move || !saved.get(),
+                move || saved.set(true),
+            ))
+            .child(disclosure_button("选项", expanded))
+            .child(
+                compact_button("详情", || true, move || expanded.set(false))
+                    .expandable(true)
+                    .expanded(move || expanded.get()),
+            )
+            .child(destructive_button(
+                "删除",
+                || false,
+                || panic!("禁用操作被触发"),
+            ))
+    }
+
+    fn start<C: Component<Props = ()>>(
+        os: Os,
+        scheme: ColorScheme,
+        reduce_motion: bool,
+    ) -> Headless {
+        let mut config = EngineConfig::new(windowed_root::<C>());
         config.environment.os = os;
         config.environment.color_scheme = scheme;
         config.environment.reduce_motion = reduce_motion;
@@ -358,21 +409,6 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
         app.first_render().unwrap();
         app
-    }
-
-    fn observe_style(app: &mut Headless, target: NodeId) -> impl Fn() -> ViewStyle + use<> {
-        let latest = Arc::new(Mutex::new(None));
-        let observed = latest.clone();
-        app.observe(move |_, batch| {
-            for item in &batch.items {
-                if let MountItem::ViewStyle { id, style } = item
-                    && *id == target
-                {
-                    *observed.lock().unwrap() = Some((**style).clone());
-                }
-            }
-        });
-        move || latest.lock().unwrap().clone().expect("按钮样式应已更新")
     }
 
     fn detail_fill(app: &Headless) -> Option<u32> {
@@ -384,10 +420,60 @@ mod tests {
     }
 
     #[test]
+    fn actions_update_labels_and_keep_focus_inside_the_button() -> Result<(), String> {
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let mut app = start::<Actions>(Os::Linux, scheme, true);
+            let save = "role:button[保存]";
+            let id = app.screen().id(save)?;
+            let rest = app.screen().view_style(save)?.unwrap().background_color;
+            let style = observe_style(&mut app, id);
+            app.press_key("tab")?;
+            let focused = app.screen().view_style(save)?.unwrap();
+            assert_ne!(focused.background_color, rest);
+            assert_eq!(focused.border_widths, [px(0.0); 4]);
+            assert_no_focus_decoration(style());
+            app.press_key("enter")?;
+            let done = "role:button[已保存]";
+            app.wait_for(done)?;
+            assert_eq!(app.screen().id(done)?, id);
+            assert!(!app.screen().enabled(done)?);
+            assert!(app.press("role:button[删除]").is_err());
+            let options = "role:button[选项]";
+            let details = "role:button[详情]";
+            let idle = app.screen().view_style(details)?.unwrap().background_color;
+            app.press_key("tab")?;
+            let fill = app.screen().view_style(options)?.unwrap().background_color;
+            assert_eq!(
+                app.screen().accessibility_state(options)?.expanded,
+                Some(false)
+            );
+            app.press_key("space")?;
+            assert_eq!(
+                app.screen().accessibility_state(options)?.expanded,
+                Some(true)
+            );
+            assert_eq!(
+                app.screen().view_style(options)?.unwrap().background_color,
+                fill
+            );
+            assert_eq!(
+                app.screen().view_style(details)?.unwrap().background_color,
+                idle
+            );
+            app.press_key("tab")?;
+            assert_eq!(
+                app.screen().view_style(details)?.unwrap().background_color,
+                fill
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn icon_actions_keep_keyboard_focus_and_accessible_state() -> Result<(), String> {
         for os in [Os::Linux, Os::Windows, Os::MacOs] {
             for scheme in [ColorScheme::Light, ColorScheme::Dark] {
-                let mut app = start(os, scheme, true);
+                let mut app = start::<IconActions>(os, scheme, true);
                 let add = "role:button[添加节点]";
                 let bounds = app.screen().layout(add)?.unwrap().bounds;
                 assert_eq!(bounds.size, size(px(28.), px(28.)));
@@ -395,17 +481,7 @@ mod tests {
                 let target = app.screen().id(add)?;
                 let style = observe_style(&mut app, target);
                 app.press_key("tab")?;
-                let native = style();
-                assert!(!native.outline.is_visible());
-                assert!(
-                    !native.effects.as_ref().is_some_and(|effects| {
-                        effects
-                            .box_shadows
-                            .iter()
-                            .any(|shadow| shadow.spread > px(0.) && shadow.color.0 & 0xff != 0)
-                    }),
-                    "图标按钮不应绘制焦点环"
-                );
+                assert_no_focus_decoration(style());
                 let focused = app.screen().view_style(add)?.unwrap();
                 assert_ne!(focused.background_color, rest, "{os:?} {scheme:?}");
                 assert_eq!(focused.border_widths, [px(0.); 4]);
@@ -449,7 +525,7 @@ mod tests {
     #[test]
     fn icon_press_respects_reduced_motion() -> Result<(), String> {
         for reduced in [false, true] {
-            let mut app = start(Os::Windows, ColorScheme::Dark, reduced);
+            let mut app = start::<IconActions>(Os::Windows, ColorScheme::Dark, reduced);
             let target = app.screen().id("id:info")?;
             let style = observe_style(&mut app, target);
             app.engine().control().set_states(target, state::PRESSED);
@@ -476,7 +552,7 @@ mod tests {
 
     #[test]
     fn icon_tooltip_follows_the_action_and_does_not_intercept_presses() -> Result<(), String> {
-        let mut app = start(Os::Linux, ColorScheme::Light, false);
+        let mut app = start::<IconActions>(Os::Linux, ColorScheme::Light, false);
         let idle = detail_fill(&app);
         app.hover("id:info")?;
         app.run_for(Duration::from_millis(250))?;

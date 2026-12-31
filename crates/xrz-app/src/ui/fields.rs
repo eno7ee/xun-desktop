@@ -1,36 +1,80 @@
-use nsh_base::{input, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{IconName, Typography, mono_family, radius_control};
 
-fn field(value: Signal<String>, label: &'static str, on_change: impl Fn(&str) + 'static) -> Input {
-    input()
-        .label(label)
-        .auto_correct(false)
-        .value(move || value.get())
-        .on_change(move |text: &str| on_change(text))
-        .placeholder_color(|| color(theme().muted_foreground))
-        .h_9()
+fn field_style<E: Styled>(field: E) -> E {
+    field
+        .style_when(true, |s| s.placeholder_color(|| theme().muted_foreground))
         .px_3()
         .text_sm()
         .rounded(|| px(radius_control()))
         .border(super::stroke_width)
         .border_color(|| theme().input)
+}
+
+pub(crate) fn manual_field(
+    value: Signal<String>,
+    placeholder: &'static str,
+    label: &'static str,
+) -> Input {
+    field_style(nsh_base::input())
+        .label(label)
+        .auto_correct(false)
+        .value(move || value.get())
+        .on_change(move |text: &str| value.set(text.to_owned()))
+        .placeholder(placeholder)
+        .focus(|s| s.bg(|| theme().accent))
+        .flex_1()
+}
+
+fn field(value: Signal<String>, label: &'static str) -> nsh_ui::InputElement {
+    field_style(nsh_ui::input())
+        .variant(nsh_ui::InputVariant::Unstyled)
+        .accessibility_label(label)
+        .auto_correct(false)
+        .value(move || Some(value.get().into()))
+        .h_9()
         .focus(|s| s.bg(|| theme().accent))
 }
 
-pub fn text_field(value: Signal<String>, placeholder: &'static str, label: &'static str) -> Input {
-    field(value, label, move |text| value.set(text.to_owned()))
+pub fn text_field(
+    value: Signal<String>,
+    placeholder: &'static str,
+    label: &'static str,
+) -> nsh_ui::InputElement {
+    field(value, label)
+        .on_change(move |text: &String| value.set(text.clone()))
         .placeholder(placeholder)
         .flex_1()
+}
+
+pub(crate) fn text_area(
+    value: Signal<String>,
+    placeholder: &'static str,
+    label: &'static str,
+    on_change: impl Fn(String) + 'static,
+) -> nsh_ui::TextareaElement {
+    field_style(nsh_ui::textarea())
+        .variant(nsh_ui::InputVariant::Unstyled)
+        .accessibility_label(label)
+        .auto_correct(false)
+        .value(move || Some(value.get().into()))
+        .on_change(move |text: &String| on_change(text.clone()))
+        .placeholder(placeholder)
+        .focus(|s| s.bg(|| theme().accent))
+        .py_2()
+        .ui_data()
 }
 
 pub(crate) fn tech_input(
     value: Signal<String>,
     label: &'static str,
     on_change: impl Fn(&str) + 'static,
-) -> Input {
-    field(value, label, on_change).font_family(mono_family)
+) -> nsh_ui::InputElement {
+    field(value, label)
+        .on_change(move |text: &String| on_change(text))
+        .font_family(mono_family)
 }
 
 pub(crate) fn compact_select(label: &'static str, id: &'static str) -> nsh_ui::SelectElement {
@@ -109,17 +153,21 @@ pub(crate) fn category_picker(
     select: impl Fn(&str) + 'static,
 ) -> impl IntoElement {
     let query = signal(SharedString::default());
-    nsh_base::combobox()
+    nsh_ui::combobox()
         .accessibility_label("搜索域名分类")
         .input_test_id("geo-search")
         .placeholder("搜索分类，如 GitHub、广告")
-        .filterable(false)
+        .trigger_visible(false)
         .query(move || Some(query.get()))
         .value(|| Some(Vec::<SharedString>::new()))
         .items(move || {
-            matches(&query.get())
+            let search = query.get();
+            matches(&search)
                 .into_iter()
-                .map(|name| nsh_base::SelectItem::new(name.clone(), format!("geosite:{name}")))
+                .map(|name| {
+                    nsh_ui::SelectItem::new(name.clone(), format!("geosite:{name}"))
+                        .keywords([search.clone()])
+                })
                 .collect::<Vec<_>>()
         })
         .on_query_change(move |value: &SharedString| query.set(value.clone()))
@@ -134,16 +182,21 @@ pub(crate) fn category_picker(
         .h_9()
         .flex_row()
         .items_center()
-        .gap_2()
-        .px_3()
         .rounded(|| px(radius_control()))
         .border(super::stroke_width)
         .border_color(|| theme().input)
+        .bg(AdaptiveColor::TRANSPARENT)
+        .shadow_none()
+        .focus_within(|s| {
+            s.ring(px(0.))
+                .border_color(|| theme().input)
+                .bg(|| theme().accent)
+        })
         .input_class(
             "flex-1 text-sm text-foreground placeholder:text-muted-foreground focus:bg-accent",
         )
         .item_class("rounded-sm px-2 py-1.5 text-sm text-popover-foreground focus:bg-focus-fill")
-        .popup_style(|s| {
+        .content_style(|s| {
             s.p_1()
                 .bg(|| theme().popover)
                 .border(super::stroke_width)
@@ -174,4 +227,79 @@ pub(crate) fn no_matching_nodes() -> impl IntoElement {
             .ui_section()
             .text_color(|| theme().foreground),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::{assert_no_focus_decoration, desktop, observe_style};
+
+    #[component]
+    fn Fields() -> impl IntoElement {
+        nsh_core::element::set_tokens(crate::app_tokens(None).unwrap().0);
+        let query = signal(String::new());
+        let notes = signal(String::new());
+        view()
+            .child(
+                tech_input(query, "查询", move |value| query.set(value.to_owned()))
+                    .test_id("query"),
+            )
+            .child(
+                text_area(notes, "每行一项", "列表", move |value| {
+                    notes.set(value)
+                })
+                .test_id("notes")
+                .h(px(88.)),
+            )
+            .child(category_picker(
+                |search| {
+                    if search == "广告" {
+                        vec!["category-ads-all".to_owned()]
+                    } else {
+                        vec![]
+                    }
+                },
+                move |name| query.set(name.to_owned()),
+            ))
+    }
+
+    #[test]
+    fn fields_keep_their_edges_and_accept_aliases_and_newlines() -> Result<(), String> {
+        let mut app = desktop::<Fields>();
+        let search = app.screen().id("id:geo-search")?;
+        let frame = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| n.id == search)
+            .unwrap()
+            .parent;
+        for selector in [
+            "id:query".to_owned(),
+            "id:notes".to_owned(),
+            format!("view:{frame}"),
+        ] {
+            let id = app.screen().id(&selector)?;
+            let rest = app.screen().view_style(&selector)?.unwrap();
+            let style = observe_style(&mut app, id);
+            app.press_key("tab")?;
+            let focused = app.screen().view_style(&selector)?.unwrap();
+            assert_eq!(focused.border_widths, rest.border_widths, "{selector}");
+            assert_eq!(focused.border_colors, rest.border_colors, "{selector}");
+            assert_ne!(
+                focused.background_color, rest.background_color,
+                "{selector}"
+            );
+            assert_no_focus_decoration(style());
+        }
+        app.type_text("id:geo-search", "广告")?;
+        app.press("text:geosite:category-ads-all")?;
+        assert_eq!(
+            app.screen().input_text("id:query")?,
+            Some("category-ads-all")
+        );
+        app.type_text("id:notes", "甲\n乙")?;
+        assert_eq!(app.screen().input_text("id:notes")?, Some("甲\n乙"));
+        Ok(())
+    }
 }

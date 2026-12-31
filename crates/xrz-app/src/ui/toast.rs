@@ -1,10 +1,10 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use crate::ui::error_records::{RecordId, RecordOutcome, RecordStore};
-use crate::ui::{IconName, Typography, icon_dynamic, keyboard_focus, motion, radius_card};
+use crate::ui::{IconName, Typography, icon_dynamic, motion, radius_card};
 use nsh_base::{
-    Anchor, ToastManager, ToastMotion, ToastOptions, ToastTransitionStatus, alert_dialog, button,
-    theme, toast, toast_stack,
+    Anchor, ToastManager, ToastMotion, ToastOptions, ToastTransitionStatus, alert_dialog, theme,
+    toast, toast_stack,
 };
 use nsh_core::prelude::*;
 use nsh_core::time::{Instant, now};
@@ -477,10 +477,10 @@ impl Toasts {
                     }
                 });
                 let press = move || open.open_records();
-                button()
+                super::buttons::button_shell()
                     .test_id("error-record-entry")
                     .accessibility_label("错误记录…")
-                    .on_press(press)
+                    .on_press(move |_: &nsh_ui::PressEvent| press())
                     .flex_shrink_0()
                     .flex_row()
                     .items_center()
@@ -488,7 +488,6 @@ impl Toasts {
                     .px_2()
                     .h_8()
                     .rounded(move || theme().radius)
-                    .focus_visible(keyboard_focus)
                     .hover(|s| s.bg(move || theme().accent.opacity(0.55)))
                     .transition_colors()
                     .duration(motion::feedback)

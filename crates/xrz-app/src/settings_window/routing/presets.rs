@@ -171,7 +171,8 @@ pub(super) fn preset_block(
             .basis(preset_width)
             .h(auto())
             .min_h(px(crate::ui::COMPACT_CONTROL_HEIGHT))
-            .expanded(move || Some(specialized.get()))
+            .expandable(true)
+            .expanded(move || specialized.get())
             .child(dynamic(move || {
                 icon(
                     if specialized.get() {
@@ -236,8 +237,11 @@ pub(super) fn preset_block(
                             .mx_0()
                             .px_0()
                             .test_id("routing-geo-toggle")
-                            .expanded(move || Some(expanded.get()))
-                            .on_press(move || expanded.set(!expanded.get_untracked()))
+                            .expandable(true)
+                            .expanded(move || expanded.get())
+                            .on_press(move |_: &nsh_ui::PressEvent| {
+                                expanded.set(!expanded.get_untracked())
+                            })
                             .child(text(status).text_sm().flex_1().min_w_0().text_color(
                                 move || {
                                     if blocked {

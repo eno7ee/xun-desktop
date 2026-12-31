@@ -306,8 +306,9 @@ fn nav_rail(section: Signal<SettingsSection>, nav: Nav) -> impl IntoElement {
 
 fn nav_item(section: Signal<SettingsSection>, nav: Nav, item: SettingsSection) -> impl IntoElement {
     let selected = move || section.get() == item;
-    button()
+    crate::ui::button_shell()
         .test_id(section_test_id(item))
+        .justify_start()
         .group_named(icons::ICON_GROUP)
         .selected(selected)
         .flex_row()
@@ -318,7 +319,7 @@ fn nav_item(section: Signal<SettingsSection>, nav: Nav, item: SettingsSection) -
         .py_2()
         .rounded(move || px(radius_tile()))
         .choice_surface(selected)
-        .on_press(move || {
+        .on_press(move |_: &nsh_ui::PressEvent| {
             section.set(item);
             nav.visit_settings_section(item);
         })

@@ -450,7 +450,7 @@ fn port_input(
     error: Signal<Option<String>>,
     test_id: &'static str,
     label: &'static str,
-) -> Input {
+) -> nsh_ui::InputElement {
     let clear = move || error.set(None);
     crate::ui::tech_input(value, label, move |text: &str| {
         value.set(text.to_owned());
@@ -565,7 +565,8 @@ fn bypass_label(value: Signal<String>) -> View {
                         move || expanded.get() || entries.with(|items| !items.is_empty()),
                         move || expanded.update(|open| *open = !*open),
                     )
-                    .expanded(move || Some(expanded.get()))
+                    .expandable(true)
+                    .expanded(move || expanded.get())
                     .test_id("bypass-items")
                     .accessibility_label(move || {
                         Some(SharedString::from(if expanded.get() {
@@ -643,18 +644,18 @@ fn bypass_control(
         .gap_2()
         .child(
             view().flex_row().flex_wrap().items_center().gap_2().child(
-                crate::ui::text_field(value, "localhost;127.0.0.1", "绕过列表")
-                    .test_id("sysproxy-bypass")
-                    .multiline(true)
-                    .h(px(80.0))
-                    .py_2()
-                    .ui_data()
-                    .on_submit(move |_: &str| {
-                        if can_submit() {
-                            submit();
-                        }
-                    })
-                    .min_w(px(160.0)),
+                crate::ui::text_area(value, "localhost;127.0.0.1", "绕过列表", move |text| {
+                    value.set(text)
+                })
+                .test_id("sysproxy-bypass")
+                .flex_1()
+                .h(px(80.0))
+                .on_submit(move |_: &String| {
+                    if can_submit() {
+                        submit();
+                    }
+                })
+                .min_w(px(160.0)),
             ),
         )
         .child(when(

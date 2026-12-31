@@ -252,7 +252,7 @@ pub(super) fn save_parsed<T>(
 pub(super) fn geo_batch_button(
     geo: &GeoManager,
     download: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
+) -> nsh_ui::ButtonElement {
     let cancel = geo.clone();
     let status = geo.clone();
     crate::ui::compact_button(

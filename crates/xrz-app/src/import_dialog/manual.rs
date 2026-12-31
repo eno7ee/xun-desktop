@@ -1,6 +1,6 @@
 use crate::ui::{
-    Typography, destructive_color, divider_color, mono_family, radius_tile, settings_select,
-    text_field,
+    Typography, destructive_color, divider_color, manual_field, mono_family, radius_tile,
+    settings_select,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -517,7 +517,7 @@ fn manual_input(
     placeholder: &'static str,
     error: Memo<Option<String>>,
 ) -> Input {
-    text_field(value, placeholder, label)
+    manual_field(value, placeholder, label)
         .h_8()
         .px_2()
         .ui_hint()

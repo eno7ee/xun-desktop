@@ -161,7 +161,7 @@ impl Panel {
             self.invalidate();
         })
         .submit_behavior(SubmitBehavior::Submit)
-        .on_submit(move |_: &str| {
+        .on_submit(move |_: &String| {
             if configured.get() {
                 submitted.replace(true);
                 submit_run()

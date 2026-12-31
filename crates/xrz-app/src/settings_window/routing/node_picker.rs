@@ -4,7 +4,7 @@ use nsh_core::prelude::*;
 use crate::data::DataStore;
 use crate::nav::Nav;
 use crate::ui::{
-    IconName, Typography, clear_search, icon_dynamic, keyboard_focus, motion, no_matching_nodes,
+    IconName, Typography, clear_search, icon_dynamic, keyboard_focus, no_matching_nodes,
     radius_tile, warning_color,
 };
 
@@ -103,28 +103,24 @@ pub(super) fn fixed_node_picker(fixed: Signal<Option<String>>) -> impl IntoEleme
             theme().muted_foreground
         }));
 
-    nsh_base::popover()
+    nsh_ui::popover()
         .open(move || Some(open.get()))
-        .offset(px(4.0))
-        .margin(px(8.0))
-        .popup_style(|s| {
-            s.transition_opacity()
-                .duration(motion::feedback)
-                .p_1()
-                .rounded(move || theme().radius)
+        .style(|s| {
+            s.p_1()
+                .w(auto())
+                .rounded(|| theme().radius)
                 .border(crate::ui::stroke_width)
                 .border_color(|| theme().border)
                 .bg(|| theme().popover)
                 .shadow_md()
         })
-        .popup_starting_class("opacity-0")
-        .close_on_escape(move || true)
+        .close_on_escape(true)
         .on_cancel(move || {
             query.set(String::new());
             open.set(false);
         })
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(next, _) = event {
+        .on_open_change(move |event: &nsh_ui::PopoverEvent| {
+            if let nsh_ui::PopoverEvent::OpenChange(next, _) = event {
                 if *next {
                     query.set(String::new());
                 }

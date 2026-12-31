@@ -16,8 +16,8 @@ use crate::ui::compact_height as compact;
 use crate::ui::toast::clipboard_feedback;
 use crate::ui::{
     CONTENT_INSET, IconName, SWITCH_GROUP, Toasts, Typography, VisualRole, card, compact_button,
-    compact_icon_button, default_button, info_label, info_row, keyboard_focus, mono_family, motion,
-    primary_button, primary_focus, radius_tile, role_color, section_button, switch_thumb_color,
+    compact_icon_button, default_button, info_label, info_row, mono_family, motion, primary_button,
+    primary_focus, radius_tile, role_color, section_button, switch_thumb_color,
     switch_thumb_unavailable_color, switch_track_color, switch_track_focus_color,
     switch_track_hover_color, warning_color,
 };
@@ -380,8 +380,9 @@ fn collapsible_section(
                         .min_w_0()
                         .test_id(head_id)
                         .accessibility_label(move || Some(hint()))
-                        .expanded(move || Some(open()))
-                        .on_press(move || {
+                        .expandable(true)
+                        .expanded(open)
+                        .on_press(move |_: &nsh_ui::PressEvent| {
                             let next = !open();
                             override_open.set(Some(next));
                         })
@@ -460,7 +461,7 @@ fn kernel_missing_guidance() -> impl IntoElement {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn kernel_maintenance_button(kind: crate::ConnectionMenu) -> nsh_base::ButtonElement {
+fn kernel_maintenance_button(kind: crate::ConnectionMenu) -> nsh_ui::ButtonElement {
     let nav = use_context::<Nav>().expect("Nav");
     let session = use_context::<KernelSession>().expect("KernelSession");
     let flow = use_context::<SwitchFlow>().expect("SwitchFlow");
@@ -841,7 +842,7 @@ fn node_identity() -> impl IntoElement {
                 .accessibility_label(move || {
                     SharedString::from(format!("编辑节点，当前 {label_name}"))
                 })
-                .on_press(move || {
+                .on_press(move |_: &nsh_ui::PressEvent| {
                     if let Some(node) = &edit_node {
                         editor.begin(node);
                     }
@@ -981,8 +982,9 @@ fn copy_address_chip(address: String, toasts: &Toasts) -> impl IntoElement {
     let (host, port) = address.rsplit_once(':').expect("节点地址带端口");
     let host = host.to_owned();
     let port = format!(":{port}");
-    nsh_base::button()
+    crate::ui::button_shell()
         .test_id("console-node-addr")
+        .px_0()
         .min_w_0()
         .max_w(relative(1.0))
         .flex_shrink(1.0)
@@ -991,12 +993,11 @@ fn copy_address_chip(address: String, toasts: &Toasts) -> impl IntoElement {
         .gap_1()
         .py_1()
         .rounded(move || px(radius_tile()))
-        .focus_visible(keyboard_focus)
         .hover(|s| s.bg(move || theme().accent))
         .active(|s| s.bg(move || theme().accent.opacity(0.7)))
         .transition_colors()
         .duration(motion::feedback)
-        .on_press(copy)
+        .on_press(move |_: &nsh_ui::PressEvent| copy())
         .accessibility_label(label)
         .child(
             view()

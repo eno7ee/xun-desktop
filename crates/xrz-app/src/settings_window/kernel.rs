@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::data::DataStore;
@@ -8,8 +8,8 @@ use crate::geo_manager::GeoRequest;
 use crate::session::KernelSession;
 use crate::switch::SwitchFlow;
 use crate::ui::{
-    Toasts, Typography, compact_button, default_button, destructive_color, keyboard_focus,
-    meta_text, mono_family, motion, primary_button, radius_tile, success_color,
+    Toasts, Typography, compact_button, default_button, destructive_color, meta_text, mono_family,
+    motion, primary_button, radius_tile, success_color,
 };
 use xrz_model::geo::{GeoFile, GeoSource};
 use xrz_model::{KernelToken, validate_geo_asset_dir};
@@ -836,9 +836,9 @@ fn custom_url_status(saved: &GeoSource, draft: &str) -> Option<String> {
 }
 
 fn token_entry(data: DataStore, open: Signal<bool>, draft: Signal<String>) -> impl IntoElement {
-    button()
+    crate::ui::button_shell()
         .accessibility_label("GitHub token")
-        .on_press(move || {
+        .on_press(move |_: &nsh_ui::PressEvent| {
             draft.set(String::new());
             open.set(true);
         })
@@ -847,7 +847,6 @@ fn token_entry(data: DataStore, open: Signal<bool>, draft: Signal<String>) -> im
         .items_center()
         .justify_center()
         .rounded(move || px(radius_tile()))
-        .focus_visible(keyboard_focus)
         .hover(|s| s.bg(move || theme().accent))
         .transition_colors()
         .duration(motion::feedback)
@@ -948,7 +947,7 @@ fn token_dialog_body(
                 draft.set(text.to_owned())
             })
             .test_id("kernel-token")
-            .on_submit(move |_: &str| submit())
+            .on_submit(move |_: &String| submit())
             .placeholder("ghp_…")
             .w_full(),
         );

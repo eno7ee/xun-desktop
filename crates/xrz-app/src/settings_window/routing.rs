@@ -19,7 +19,7 @@ use save::{change_summary, save_actions};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use nsh_base::{menu, menu_item, radio_group, theme};
+use nsh_base::{menu_item, radio_group, theme};
 use nsh_core::prelude::*;
 use xrz_model::routing::parse_domain_list;
 use xrz_model::{
@@ -31,10 +31,10 @@ use crate::nav::Nav;
 use crate::session::KernelSession;
 use crate::switch::SwitchFlow;
 use crate::ui::{
-    IconName, Toasts, Typography, compact_button, destructive_color, menu_action,
-    menu_item_surface, menu_popup, micro_label_zh, mono_family, preference_switch,
-    preference_switch_dynamic, primary_button_dynamic, radio_chip, radius_tile, row_menu_trigger,
-    success_color, warning_color,
+    IconName, Toasts, Typography, compact_button, destructive_color, dropdown_menu, menu_action,
+    menu_item_surface, micro_label_zh, mono_family, preference_switch, preference_switch_dynamic,
+    primary_button_dynamic, radio_chip, radius_tile, row_menu_trigger, success_color,
+    warning_color,
 };
 
 use super::shared::{SaveError, inline_error, save_bar_with_summary, setting_card};
@@ -470,12 +470,7 @@ fn tab_row(tab: Signal<Tab>) -> impl IntoElement {
         (Tab::Dns, TAB_DNS),
         (Tab::Resolve, "解析测试"),
     ];
-    radio_group()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .children(TABS.map(|(item, label)| crate::ui::section_tab("分流分区", label, tab, item)))
+    crate::ui::section_tabs("分流分区", tab, TABS, 12.0)
 }
 
 struct RulesPanelAux {
@@ -1141,7 +1136,7 @@ fn rule_menu(
         }
     });
 
-    let m = menu_popup(menu().offset(px(4.0)), None);
+    let m = dropdown_menu(Align::Start, None);
     m.trigger(row_menu_trigger())
         .child(edit)
         .child(
@@ -1430,7 +1425,7 @@ fn dns_menu(
         });
     });
 
-    let m = menu_popup(menu().offset(px(4.0)), None);
+    let m = dropdown_menu(Align::Start, None);
     m.trigger(row_menu_trigger())
         .child(edit)
         .child(
