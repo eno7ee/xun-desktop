@@ -19,7 +19,7 @@ use save::{change_summary, save_actions};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use nsh_base::{menu_item, radio_group, theme};
+use nsh_base::{menu_item, theme};
 use nsh_core::prelude::*;
 use xrz_model::routing::parse_domain_list;
 use xrz_model::{
@@ -33,7 +33,7 @@ use crate::switch::SwitchFlow;
 use crate::ui::{
     IconName, Toasts, Typography, compact_button, destructive_color, dropdown_menu, keyboard_focus,
     menu_action, menu_item_surface, micro_label_zh, mono_family, preference_switch,
-    preference_switch_dynamic, primary_button_dynamic, radio_chip, radius_tile, row_menu_trigger,
+    preference_switch_dynamic, primary_button_dynamic, radius_tile, row_menu_trigger,
     success_color, warning_color,
 };
 
@@ -1188,15 +1188,20 @@ fn dns_panel(
         .child(dns_settings::preset_row(dns, toasts))
         .child(crate::ui::hairline())
         .child(when(servers, move || {
-            let strategy = radio_group().flex_row().flex_wrap().gap_2().children(
+            let strategy = crate::ui::radio_chips(
+                "查询策略",
                 [
-                    QueryStrategy::UseIp,
-                    QueryStrategy::UseIpv4,
-                    QueryStrategy::UseIpv6,
-                ]
-                .into_iter()
-                .map(|option| strategy_chip(dns, option)),
-            );
+                    (QueryStrategy::UseIp, QueryStrategy::UseIp.label()),
+                    (QueryStrategy::UseIpv4, QueryStrategy::UseIpv4.label()),
+                    (QueryStrategy::UseIpv6, QueryStrategy::UseIpv6.label()),
+                ],
+                move || dns.with(|prefs| prefs.query_strategy),
+                move || dns.with(|p| !p.servers.is_empty()),
+                move |strategy| {
+                    dns.update(|prefs| prefs.query_strategy = strategy);
+                },
+            )
+            .gap_2();
             super::shared::setting_row("查询策略", strategy, "")
         }))
         .child(when(move || !empty(), move || dns_settings::cache_row(dns)))
@@ -1260,18 +1265,6 @@ fn dns_panel(
                 ))
         }))
         .into_element()
-}
-
-fn strategy_chip(dns: Signal<DnsPrefs>, strategy: QueryStrategy) -> impl IntoElement {
-    radio_chip(
-        strategy.label(),
-        "查询策略",
-        move || dns.with(|p| !p.servers.is_empty()),
-        move || dns.with(|prefs| prefs.query_strategy == strategy),
-        move || {
-            dns.update(|prefs| prefs.query_strategy = strategy);
-        },
-    )
 }
 
 fn dns_list(draft: RoutingDraft, open_edit: EditDns) -> impl IntoElement {

@@ -946,6 +946,87 @@ fn diagnostics_section_saves_log_level() {
 }
 
 #[test]
+fn appearance_arrows_update_only_the_active_group_and_persist() -> Result<(), String> {
+    use xrz_model::settings::AppearanceMode;
+    let _guard = EnvGuard::acquire();
+    let dir = common::temp_data_dir("appearance-keyboard");
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
+    let mut config = common::desktop_config(nsh_testing::windowed_root::<
+        xrz_app::settings_window::SectionGeneralHost,
+    >());
+    config.environment.reduce_motion = true;
+    config.clock = nsh_engine::Clock::manual(std::time::SystemTime::now());
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    let system = "role:radio[外观模式：跟随系统]";
+    let light = "role:radio[外观模式：浅色]";
+    let dark = "role:radio[外观模式：深色]";
+    let font = "role:radio[字体方案：现代精致]";
+    app.wait_for(system)?;
+    let initial = app.screen().view_style(system)?.unwrap().background_color;
+    for _ in 0..app.screen().layout_nodes().len() {
+        app.press_key("Tab")?;
+        if app.screen().view_style(system)?.unwrap().background_color != initial {
+            break;
+        }
+    }
+    assert_ne!(
+        app.screen().view_style(system)?.unwrap().background_color,
+        initial
+    );
+    app.press_key("ArrowRight")?;
+    wait_checked(&mut app, light, nsh_core::Checked::True, "方向键选择浅色");
+    app.press_key("ArrowRight")?;
+    wait_checked(&mut app, dark, nsh_core::Checked::True, "方向键选择深色");
+    wait_settings(&mut app, &dir, "外观模式落盘", |s| {
+        s.appearance == AppearanceMode::Dark
+    });
+    for id in [system, light] {
+        assert_eq!(
+            app.screen().accessibility_state(id)?.checked,
+            Some(nsh_core::Checked::False)
+        );
+    }
+    assert_eq!(
+        app.screen().accessibility_state(font)?.checked,
+        Some(nsh_core::Checked::True)
+    );
+    let first_accent = "role:radio[主题色：鼠尾草]";
+    assert_eq!(
+        app.screen().layout(first_accent)?.unwrap().bounds.size,
+        app.screen().layout(system)?.unwrap().bounds.size,
+        "主题色与外观选项应等宽等高"
+    );
+    let accent_rest = app
+        .screen()
+        .view_style(first_accent)?
+        .unwrap()
+        .background_color;
+    app.press_key("Tab")?;
+    assert_ne!(
+        app.screen()
+            .view_style(first_accent)?
+            .unwrap()
+            .background_color,
+        accent_rest
+    );
+    app.press_key("ArrowRight")?;
+    wait_settings(&mut app, &dir, "主题色落盘", |s| s.accent == "honey");
+    wait_checked(
+        &mut app,
+        "role:radio[主题色：蜂蜜金]",
+        nsh_core::Checked::True,
+        "方向键选择主题色",
+    );
+    assert_eq!(
+        app.screen().accessibility_state(dark)?.checked,
+        Some(nsh_core::Checked::True)
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
 fn font_choice_previews_without_writing_and_survives_restart() {
     use xrz_model::settings::FontMode;
     let _guard = EnvGuard::acquire();

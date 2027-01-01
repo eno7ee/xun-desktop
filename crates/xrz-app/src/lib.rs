@@ -134,6 +134,17 @@ impl AppServices {
 }
 
 pub(crate) fn mount_services() -> AppServices {
+    nsh_ui::set_translator(|label| {
+        use nsh_ui::labels::Label;
+        Some(match label {
+            Label::ClearSelection => "清除全部勾选".into(),
+            Label::CountSelected => "已选 {count} 个".into(),
+            Label::Pagination => "分页".into(),
+            Label::Previous | Label::GoToPreviousPage => "上一页".into(),
+            Label::Next | Label::GoToNextPage => "下一页".into(),
+            _ => return None,
+        })
+    });
     let nav = Nav::new();
     provide_context(nav);
     let data = DataStore::open();

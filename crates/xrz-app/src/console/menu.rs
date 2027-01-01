@@ -2,9 +2,9 @@ use nsh_core::prelude::*;
 
 use crate::data::DataStore;
 use crate::nav::Nav;
+use crate::ui::menu_choices::dropdown_radio_options;
 use crate::ui::{
-    IconName, Toasts, dropdown_menu, menu_action as item, menu_action_choice, menu_separator,
-    menu_trigger,
+    IconName, Toasts, dropdown_menu, menu_action as item, menu_separator, menu_trigger,
 };
 use xrz_model::ConsoleView;
 
@@ -34,22 +34,25 @@ pub fn more_menu(data: DataStore, nav: Nav) -> impl IntoElement {
     let settings_nav = nav;
     m = m.child(item(IconName::Settings, "设置…").on_select(move || settings_nav.open_settings()));
     m = m.child(menu_separator());
-    for view_mode in [ConsoleView::Default, ConsoleView::Advanced] {
-        let data = data.clone();
-        let toasts = toasts.clone();
-        let current = data.clone();
-        m = m.child(
-            menu_action_choice(
-                match view_mode {
-                    ConsoleView::Default => IconName::Overview,
-                    ConsoleView::Advanced => IconName::Panels,
-                },
-                view_mode.label(),
-                move || current.console_view() == view_mode,
-            )
-            .on_select(move || data.request_console_view(view_mode, &toasts)),
-        );
-    }
+    let current = data.clone();
+    let view_data = data.clone();
+    let view_toasts = toasts.clone();
+    m = m.child(dropdown_radio_options(
+        [
+            (
+                ConsoleView::Default,
+                Some(IconName::Overview),
+                ConsoleView::Default.label(),
+            ),
+            (
+                ConsoleView::Advanced,
+                Some(IconName::Panels),
+                ConsoleView::Advanced.label(),
+            ),
+        ],
+        move || current.console_view(),
+        move |view| view_data.request_console_view(view, &view_toasts),
+    ));
     m = m.child(menu_separator());
     m = m.child(
         item(

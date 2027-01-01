@@ -203,34 +203,34 @@ fn login_at_startup_hint(login_item: LoginItemService) -> AnyElement {
 fn appearance_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
     let source = data.clone();
     let saved = computed(move || source.display_preferences().appearance);
-    let mut row = super::shared::choice_group();
-    for (mode, label) in [
-        (AppearanceMode::System, "跟随系统"),
-        (AppearanceMode::Light, "浅色"),
-        (AppearanceMode::Dark, "深色"),
-    ] {
-        let data = data.clone();
-        let toasts = toasts.clone();
-        row = row.child(super::shared::choice_cell(crate::ui::radio_chip(
-            label,
-            "外观模式",
-            || true,
-            move || saved.get() == mode,
-            move || data.request_preference(Preference::Appearance(mode), &toasts),
-        )));
-    }
-    row
+    super::shared::choice_group(
+        "外观模式",
+        [
+            (AppearanceMode::System, "跟随系统"),
+            (AppearanceMode::Light, "浅色"),
+            (AppearanceMode::Dark, "深色"),
+        ],
+        move || saved.get(),
+        move |mode| data.request_preference(Preference::Appearance(mode), &toasts),
+    )
 }
 
 fn accent_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
-    let mut row = super::shared::choice_group();
-    for accent in crate::ui::accent::Accent::ALL {
-        let data = data.clone();
-        let toasts = toasts.clone();
-        row = row.child(super::shared::choice_cell(crate::ui::accent_choice(
-            accent,
-            move || data.request_preference(Preference::Accent(accent.id().into()), &toasts),
-        )));
-    }
-    row
+    let choices = crate::ui::accent::Accent::ALL;
+    crate::ui::radio_group(
+        "主题色",
+        choices,
+        computed(crate::ui::accent::current_accent),
+        || true,
+        move |accent| data.request_preference(Preference::Accent(accent.id().into()), &toasts),
+    )
+    .flex_wrap()
+    .w(px(super::shared::CHOICE_WIDTH))
+    .max_w(relative(1.0))
+    .justify_between()
+    .children(
+        choices.into_iter().enumerate().map(|(index, accent)| {
+            super::shared::choice_cell(crate::ui::accent_choice(index, accent))
+        }),
+    )
 }

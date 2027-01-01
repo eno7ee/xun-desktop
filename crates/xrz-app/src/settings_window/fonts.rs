@@ -13,34 +13,30 @@ pub(super) fn choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
     let open = signal(false);
     let source = data.clone();
     let saved = computed(move || source.display_preferences().fonts);
-    let mut modes = super::shared::choice_group();
-    for (mode, label) in [
-        (FontMode::System, "跟随系统"),
-        (FontMode::Modern, "现代精致"),
-        (FontMode::Custom, "自定义"),
-    ] {
-        let data = data.clone();
-        let toasts = toasts.clone();
-        modes = modes.child(super::shared::choice_cell(ui::radio_chip(
-            label,
-            "字体方案",
-            || true,
-            move || saved.with(|fonts| fonts.mode == mode),
-            move || {
-                if mode == FontMode::Custom {
-                    open.set(true);
-                    return;
-                }
-                data.request_preference(
-                    crate::data::Preference::Fonts(FontPrefs {
-                        mode,
-                        ..saved.get()
-                    }),
-                    &toasts,
-                );
-            },
-        )));
-    }
+    let editor_data = data.clone();
+    let editor_toasts = toasts.clone();
+    let modes = super::shared::choice_group(
+        "字体方案",
+        [
+            (FontMode::System, "跟随系统"),
+            (FontMode::Modern, "现代精致"),
+            (FontMode::Custom, "自定义"),
+        ],
+        move || saved.with(|fonts| fonts.mode),
+        move |mode| {
+            if mode == FontMode::Custom {
+                open.set(true);
+                return;
+            }
+            data.request_preference(
+                crate::data::Preference::Fonts(FontPrefs {
+                    mode,
+                    ..saved.get()
+                }),
+                &toasts,
+            );
+        },
+    );
     let hint = dynamic(move || saved.with(font_labels));
     view()
         .gap_3()
@@ -59,7 +55,13 @@ pub(super) fn choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
             open,
             || "自定义字体".to_owned(),
             move || {
-                editor(open, data.clone(), saved.get_untracked(), toasts.clone()).into_element()
+                editor(
+                    open,
+                    editor_data.clone(),
+                    saved.get_untracked(),
+                    editor_toasts.clone(),
+                )
+                .into_element()
             },
         ))
 }

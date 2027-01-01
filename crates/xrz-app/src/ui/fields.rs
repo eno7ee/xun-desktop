@@ -17,15 +17,12 @@ pub(crate) fn manual_field(
     value: Signal<String>,
     placeholder: &'static str,
     label: &'static str,
-) -> Input {
-    field_style(nsh_base::input())
-        .label(label)
-        .auto_correct(false)
-        .value(move || value.get())
-        .on_change(move |text: &str| value.set(text.to_owned()))
-        .placeholder(placeholder)
-        .focus(|s| s.bg(|| theme().accent))
-        .flex_1()
+) -> nsh_ui::InputElement {
+    text_field(value, placeholder, label)
+        .h_8()
+        .px_2()
+        .rounded(|| px(super::radius_tile()))
+        .min_w_0()
 }
 
 fn field(value: Signal<String>, label: &'static str) -> nsh_ui::InputElement {

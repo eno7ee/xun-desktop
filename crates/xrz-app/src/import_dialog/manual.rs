@@ -332,6 +332,8 @@ pub(super) fn manual_tab_body(
     let address_error = form.error(ManualForm::address);
     let uuid_error = form.error(ManualForm::uuid);
     let port_error = form.error(ManualForm::port);
+    let address_message = (ADDRESS_REQUIRED, element_ref());
+    let port_messages = [PORT_INVALID, PORT_ZERO].map(|message| (message, element_ref()));
     let flow_error = form.error(ManualForm::flow);
     let security_error = form.error(ManualForm::security);
     let pbk_error = form.error(ManualForm::public_key);
@@ -383,25 +385,31 @@ pub(super) fn manual_tab_body(
                                 .flex_row()
                                 .items_center()
                                 .gap_3()
-                                .child(view().flex_1().min_w_0().child(manual_input(
+                                .child(view().flex_1().min_w_0().child(reserved_input(
                                     form.address,
                                     "m-address",
                                     "地址",
                                     "example.com",
                                     address_error,
+                                    [address_message],
                                 )))
                                 .child(field_label("端口"))
-                                .child(view().w(px(76.0)).flex_shrink_0().child(manual_input(
-                                    form.port, "m-port", "端口", "443", port_error,
+                                .child(view().w(px(76.0)).flex_shrink_0().child(reserved_input(
+                                    form.port,
+                                    "m-port",
+                                    "端口",
+                                    "443",
+                                    port_error,
+                                    port_messages,
                                 ))),
                         )
                         .child(
                             view()
                                 .flex_row()
                                 .gap_2()
-                                .child(reserved_error(address_error, ADDRESS_REQUIRED))
+                                .child(reserved_error(address_error, address_message))
                                 .child(view().flex_1().min_w_0().grid().grid_cols(1).children(
-                                    [PORT_INVALID, PORT_ZERO].map(|message| {
+                                    port_messages.map(|message| {
                                         reserved_error(port_error, message)
                                             .col_start(1)
                                             .row_start(1)
@@ -567,9 +575,9 @@ fn form_row(label: &'static str, body: impl IntoElement) -> View {
 
 fn paired_fields(
     label: &'static str,
-    field: Input,
+    field: nsh_ui::InputElement,
     trailing_label: &'static str,
-    trailing: Input,
+    trailing: nsh_ui::InputElement,
 ) -> impl IntoElement {
     form_row(
         label,
@@ -592,11 +600,18 @@ pub(super) fn field_row(
 ) -> View {
     form_row(
         label,
-        view()
-            .flex_col()
+        nsh_ui::field()
+            .invalid(move || error.get().is_some())
             .gap_1()
             .child(manual_input(value, test_id, label, placeholder, error))
-            .child(field_error(error)),
+            .child(
+                nsh_ui::field_error()
+                    .mt_0()
+                    .text_xs()
+                    .line_height(px(16.))
+                    .text_color(destructive_color())
+                    .errors(move || error.get().into_iter().collect::<nsh_ui::FieldErrors>()),
+            ),
     )
 }
 
@@ -606,13 +621,10 @@ fn manual_input(
     label: &'static str,
     placeholder: &'static str,
     error: Memo<Option<String>>,
-) -> Input {
+) -> nsh_ui::InputElement {
     manual_field(value, placeholder, label)
-        .h_8()
-        .px_2()
         .ui_hint()
         .when(id != "m-name", |input| input.font_family(mono_family))
-        .rounded(move || px(radius_tile()))
         .border_color(move || {
             if error.get().is_some() {
                 destructive_color()
@@ -621,31 +633,41 @@ fn manual_input(
             }
         })
         .test_id(id)
-        .optional_accessibility_description(move || error.get().map(Into::into))
-        .accessibility_state(move || nsh_core::AccessibilityState {
-            invalid: error.get().is_some(),
-            ..Default::default()
-        })
+        .invalid(move || error.get().is_some())
 }
 
-fn reserved_error(error: Memo<Option<String>>, message: &'static str) -> Text {
+fn reserved_input<const N: usize>(
+    value: Signal<String>,
+    id: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
+    error: Memo<Option<String>>,
+    messages: [(&'static str, ElementRef); N],
+) -> impl IntoElement {
+    dynamic(move || {
+        let field = nsh_ui::foundation::field::provide(move || error.get().is_some(), || false);
+        effect(move || {
+            if let Some(message) = error.get()
+                && let Some((_, node)) = messages.iter().find(|(text, _)| *text == message)
+            {
+                field.register_error(*node);
+            }
+        });
+        manual_input(value, id, label, placeholder, error)
+    })
+}
+
+fn reserved_error(
+    error: Memo<Option<String>>,
+    (message, node): (&'static str, ElementRef),
+) -> Text {
     let hidden = computed(move || error.with(|current| current.as_deref() != Some(message)));
     text(message)
+        .element_ref(&node)
         .text_xs()
         .text_color(destructive_color())
         .accessibility_elements_hidden(hidden)
         .style_when(hidden, |s| s.invisible())
-}
-
-fn field_error(error: Memo<Option<String>>) -> impl IntoElement {
-    when(
-        move || error.get().is_some(),
-        move || {
-            text(move || error.get().unwrap_or_default())
-                .text_xs()
-                .text_color(destructive_color())
-        },
-    )
 }
 
 fn reveal_on_focus() -> ElementRef {

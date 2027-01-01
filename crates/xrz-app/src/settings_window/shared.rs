@@ -88,15 +88,34 @@ pub(super) fn choice_cell(control: impl IntoElement) -> View {
     view().flex_1().min_w(px(76.0)).child(control)
 }
 
-pub(super) fn choice_group() -> nsh_base::RadioGroupElement {
-    nsh_base::radio_group()
-        .flex_row()
-        .flex_wrap()
-        .w(px(CHOICE_WIDTH))
-        .max_w(relative(1.0))
-        .justify_between()
-        .items_center()
-        .gap_1()
+pub(super) fn choice_group<T: Copy + PartialEq + 'static, const N: usize>(
+    label: &'static str,
+    options: [(T, &'static str); N],
+    value: impl Fn() -> T + 'static,
+    select: impl Fn(T) + 'static,
+) -> impl IntoElement {
+    let current = computed(value);
+    crate::ui::radio_group(
+        label,
+        options.map(|(value, _)| value),
+        current,
+        || true,
+        select,
+    )
+    .flex_wrap()
+    .w(px(CHOICE_WIDTH))
+    .max_w(relative(1.0))
+    .justify_between()
+    .children(
+        options
+            .into_iter()
+            .enumerate()
+            .map(move |(index, (item, name))| {
+                choice_cell(crate::ui::radio_chip(label, index, name, move || {
+                    current.get() == item
+                }))
+            }),
+    )
 }
 
 pub(super) fn group_surface() -> View {

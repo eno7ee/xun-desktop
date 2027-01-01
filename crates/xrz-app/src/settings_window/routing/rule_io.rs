@@ -241,50 +241,26 @@ fn import_preview_view(plan: RuleImportPreview, page_signal: Signal<usize>) -> i
     let page_start = computed(move || page.get() * PREVIEW_PAGE_SIZE);
     let page_end = computed(move || (page_start.get() + PREVIEW_PAGE_SIZE).min(total));
     let pager = when(page_count > 1, move || {
-        view()
-            .test_id("rule-import-pager")
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                compact_button(
-                    "上一页",
-                    move || page.get() > 0,
-                    move || {
-                        let current = page.get_untracked();
-                        page_signal.set(current.saturating_sub(1));
-                    },
+        crate::ui::pagination::compact_pager("规则导入预览分页", page_signal, move || {
+            page_count
+        })
+        .test_id("rule-import-pager")
+        .child(
+            text(move || {
+                format!(
+                    "第 {} / {} 页 · 第 {}–{} 项，共 {} 项",
+                    page.get() + 1,
+                    page_count,
+                    page_start.get() + 1,
+                    page_end.get(),
+                    total
                 )
-                .test_id("rule-import-prev"),
-            )
-            .child(
-                text(move || {
-                    format!(
-                        "第 {} / {} 页 · 第 {}–{} 项，共 {} 项",
-                        page.get() + 1,
-                        page_count,
-                        page_start.get() + 1,
-                        page_end.get(),
-                        total
-                    )
-                })
-                .test_id("rule-import-page")
-                .text_xs()
-                .tabular_nums()
-                .text_color(move || theme().muted_foreground),
-            )
-            .child(
-                compact_button(
-                    "下一页",
-                    move || page.get() + 1 < page_count,
-                    move || {
-                        let next = (page.get_untracked() + 1).min(page_count - 1);
-                        page_signal.set(next);
-                    },
-                )
-                .test_id("rule-import-next"),
-            )
+            })
+            .test_id("rule-import-page")
+            .text_xs()
+            .tabular_nums()
+            .text_color(move || theme().muted_foreground),
+        )
     });
     view()
         .test_id("rule-import-preview")

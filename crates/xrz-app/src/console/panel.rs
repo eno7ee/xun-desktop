@@ -15,7 +15,9 @@ use crate::ui::{
 use nsh_base::theme;
 use xrz_model::{Node, filter_nodes};
 
+mod batch_bar;
 mod batch_delete;
+use batch_bar::batch_bar;
 
 const MAX_PROGRESS_DOTS: usize = 8;
 const SEARCH_THRESHOLD: usize = 6;
@@ -223,64 +225,6 @@ pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
         .child(share_qr_dialog(qr))
 }
 
-fn batch_bar(
-    data: DataStore,
-    filtered: Memo<Rc<Vec<Node>>>,
-    batch: BatchSelection,
-) -> impl IntoElement {
-    let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
-    let count = computed(move || batch.count());
-    let all_selected = computed(move || filtered.with(|rows| batch.all_selected(rows)));
-    let export_data = data.clone();
-    let export_toasts = toasts.clone();
-    let confirm = signal(false);
-    view()
-        .test_id("batch-bar")
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .pb_2()
-        .child(
-            text(move || format!("已选 {} 个", count.get()))
-                .ui_hint()
-                .tabular_nums()
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(
-            compact_button(
-                move || {
-                    if all_selected.get() {
-                        "清空选择".to_owned()
-                    } else {
-                        "全选".to_owned()
-                    }
-                },
-                move || filtered.with(|rows| !rows.is_empty()),
-                move || filtered.with(|rows| batch.toggle_all(rows)),
-            )
-            .test_id("batch-select-all"),
-        )
-        .child(view().flex_1())
-        .child(
-            compact_button(
-                move || "导出…".to_owned(),
-                move || count.get() > 0,
-                move || export_batch(&export_toasts, &export_data, &batch.selected_ids()),
-            )
-            .test_id("batch-export"),
-        )
-        .child(
-            compact_button(
-                move || "删除…".to_owned(),
-                move || count.get() > 0,
-                move || confirm.set(true),
-            )
-            .test_id("batch-delete"),
-        )
-        .child(batch_delete::dialog(confirm, data, filtered, batch, toasts))
-}
-
 fn export_batch(toasts: &Toasts, data: &DataStore, ids: &[String]) {
     let nodes = data.nodes();
     let selected: Vec<&Node> = ids
@@ -321,7 +265,7 @@ fn list_menu(mode: Signal<ListMode>) -> impl IntoElement {
         ListMode::Untested => "仅未检测",
         ListMode::Favorites => "仅收藏",
     };
-    let mut menu = crate::ui::dropdown_menu(Align::End, Some(144.0)).trigger(
+    let menu = crate::ui::dropdown_menu(Align::End, Some(144.0)).trigger(
         view()
             .role(AccessibilityRole::Button)
             .test_id("node-list-mode")
@@ -345,18 +289,23 @@ fn list_menu(mode: Signal<ListMode>) -> impl IntoElement {
                 || theme().muted_foreground,
             )),
     );
-    for value in [
+    let modes = [
         ListMode::All,
         ListMode::ByName,
         ListMode::Untested,
         ListMode::Favorites,
-    ] {
-        menu = menu.child(
-            crate::ui::menu_choice(label(value), move || value == mode.get())
-                .on_select(move || mode.set(value)),
-        );
-    }
-    menu
+    ];
+    nsh_ui::theme_scope()
+        .tokens(
+            nsh_ui::ScopeTokens::new()
+                .set("menu-item-check-side", 1)
+                .set("menu-item-check-size-md", 14),
+        )
+        .child(menu.child(crate::ui::menu_choices::dropdown_radio_options(
+            modes.map(|value| (value, None, label(value))),
+            move || mode.get(),
+            move |value| mode.set(value),
+        )))
 }
 
 fn panel_search(query: Signal<String>, field: ElementRef) -> impl IntoElement {

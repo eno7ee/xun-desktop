@@ -34,6 +34,8 @@ pub(super) fn section(session: &KernelSession) -> View {
     let check_session = session.clone();
     let action_toasts = toasts.clone();
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
+    let channel_data = data.clone();
+    let channel_toasts = toasts.clone();
     let channel = {
         let store = data.clone();
         computed(move || store.display_preferences().update_channel)
@@ -48,34 +50,26 @@ pub(super) fn section(session: &KernelSession) -> View {
                 .items_center()
                 .gap_2()
                 .child(
-                    nsh_base::radio_group().flex_row().gap_2().children(
+                    crate::ui::radio_chips(
+                        "更新渠道",
                         [
                             (UpdateChannel::Stable, "稳定版"),
                             (UpdateChannel::Preview, "预览版"),
-                        ]
-                        .map(|(value, label)| {
-                            let data = data.clone();
-                            let toasts = toasts.clone();
-                            crate::ui::radio_chip(
-                                label,
-                                "更新渠道",
-                                move || action_enabled(&state.get()),
-                                move || channel.get() == value,
-                                move || {
-                                    if channel.get() == value
-                                        || !action_enabled(&state.get_untracked())
-                                    {
-                                        return;
-                                    }
-                                    data.request_preference(
-                                        crate::data::Preference::UpdateChannel(value),
-                                        &toasts,
-                                    );
-                                    state.set(State::Idle);
-                                },
-                            )
-                        }),
-                    ),
+                        ],
+                        move || channel.get(),
+                        move || action_enabled(&state.get()),
+                        move |value| {
+                            if channel.get() == value || !action_enabled(&state.get_untracked()) {
+                                return;
+                            }
+                            channel_data.request_preference(
+                                crate::data::Preference::UpdateChannel(value),
+                                &channel_toasts,
+                            );
+                            state.set(State::Idle);
+                        },
+                    )
+                    .gap_2(),
                 )
                 .child(
                     panel(

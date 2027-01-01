@@ -1,10 +1,8 @@
 use super::super::shared::{close_footer, dialog_footer, form_dialog};
 use super::{
     DataStore, GeoAssets, Nav, RoutingPrefs, RoutingRule, Tab, Toasts, advanced, compact_button,
-    destructive_color, outlet_label, presets::preset_missing, radio_chip, rule_title,
-    warning_color,
+    destructive_color, outlet_label, presets::preset_missing, rule_title, warning_color,
 };
-use nsh_base::radio_group;
 use nsh_core::prelude::*;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -318,26 +316,19 @@ impl Browser {
                             .flex_1()
                             .min_w(px(130.0)),
                         )
-                        .child(
-                            radio_group().flex_row().flex_wrap().gap_1().children(
-                                [
-                                    (Filter::All, "全部"),
-                                    (Filter::Enabled, "启用"),
-                                    (Filter::Disabled, "停用"),
-                                    (Filter::Fixed, "固定出口"),
-                                    (Filter::Issues, "问题"),
-                                ]
-                                .map(|(mode, label)| {
-                                    radio_chip(
-                                        label,
-                                        "筛选规则",
-                                        || true,
-                                        move || self.filter.get() == mode,
-                                        move || self.filter.set(mode),
-                                    )
-                                }),
-                            ),
-                        )
+                        .child(crate::ui::radio_chips(
+                            "筛选规则",
+                            [
+                                (Filter::All, "全部"),
+                                (Filter::Enabled, "启用"),
+                                (Filter::Disabled, "停用"),
+                                (Filter::Fixed, "固定出口"),
+                                (Filter::Issues, "问题"),
+                            ],
+                            move || self.filter.get(),
+                            || true,
+                            move |mode| self.filter.set(mode),
+                        ))
                 },
             ))
             .child(when(

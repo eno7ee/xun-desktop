@@ -957,31 +957,29 @@ fn batch_preview(lines: Arc<[LinkLine]>) -> impl IntoElement {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(crate::ui::compact_button(
-                        "上一页",
-                        move || page.get() > 0,
-                        move || page.update(|p| *p = p.saturating_sub(1)),
-                    ))
                     .child(
-                        text(move || format!("第 {} / {} 页", page.get() + 1, pages.get()))
-                            .ui_hint()
-                            .text_color(move || theme().muted_foreground),
+                        crate::ui::pagination::compact_pager(
+                            "节点导入预览分页",
+                            page,
+                            move || pages.get(),
+                        )
+                        .w(auto())
+                        .child(
+                            text(move || format!("第 {} / {} 页", page.get() + 1, pages.get()))
+                                .ui_hint()
+                                .text_color(move || theme().muted_foreground),
+                        ),
                     )
-                    .child(crate::ui::compact_button(
-                        "下一页",
-                        move || page.get() + 1 < pages.get(),
-                        move || page.update(|p| *p += 1),
-                    ))
                     .child(crate::ui::compact_button(
                         "末页",
                         move || page.get() + 1 < pages.get(),
-                        move || page.set(pages.get() - 1),
+                        move || page.set(pages.get().saturating_sub(1)),
                     ))
             },
         ))
         .child(dynamic(move || {
             let filter = only_issues.get();
-            let offset = page.get() * PAGE_SIZE;
+            let offset = page.get().min(pages.get().saturating_sub(1)) * PAGE_SIZE;
             scroll()
                 .flex_1()
                 .min_h_0()
@@ -1677,12 +1675,12 @@ mod tests {
         let batch = format!("bad-link\n{}", format!("{TOKYO}\n").repeat(PAGE_SIZE));
         app.paste("id:paste-input", &nsh_core::PasteEvent::new(batch))?;
         app.wait_for("共 51 行 · 可导入 1 行")?;
-        app.press("下一页")?;
+        app.press("role:button[下一页]")?;
         app.wait_for("text:#51")?;
         app.press("只看待修正 · 1")?;
         app.wait_for("text:#1")?;
         assert_eq!(app.screen().count("text:/^#[0-9]+$/")?, 1);
-        assert_eq!(app.screen().count("下一页")?, 0);
+        assert_eq!(app.screen().count("role:button[下一页]")?, 0);
         assert_eq!(app.screen().count("共 51 行 · 可导入 1 行")?, 1);
         app.press("显示全部")?;
         app.wait_for("第 1 / 2 页")?;

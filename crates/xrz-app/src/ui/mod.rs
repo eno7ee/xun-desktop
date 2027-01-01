@@ -1,8 +1,8 @@
 pub mod accent;
 mod buttons;
 mod choices;
-pub(crate) use choices::{accent_choice, segmented_choice};
-pub use choices::{radio_chip, segment_chip, toggle_chip};
+pub(crate) use choices::{accent_choice, radio_chip, radio_chips, radio_group, segmented_choice};
+pub use choices::{segment_chip, toggle_chip};
 pub(crate) mod dot_matrix;
 mod error_records;
 mod export;
@@ -10,8 +10,13 @@ mod fields;
 pub(crate) mod fonts;
 pub mod icons;
 pub mod latency;
+pub(crate) mod menu_choices;
 pub(crate) mod motion;
 pub mod node_row;
+pub(crate) mod pagination;
+mod presentation;
+pub use presentation::empty_state;
+pub(crate) use presentation::{keycap, shortcut_hint};
 pub mod sparkline;
 pub(crate) mod surface;
 mod tabs;
@@ -632,52 +637,6 @@ pub(crate) fn menu_action(name: IconName, label: &'static str) -> nsh_ui::Dropdo
         .child(label)
 }
 
-pub(crate) fn menu_action_choice(
-    name: IconName,
-    label: &'static str,
-    selected: impl Fn() -> bool + 'static,
-) -> nsh_base::MenuItemElement {
-    let checked = computed(selected);
-    menu_item_surface(nsh_base::menu_item())
-        .role(Some(AccessibilityRole::MenuItemRadio))
-        .checked(move || Some(checked.get()))
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(icon_dynamic(name, 16.0, || theme().muted_foreground).flex_shrink_0())
-        .child(
-            text(label)
-                .flex_1()
-                .text_sm()
-                .text_color(|| theme().foreground),
-        )
-        .child(when(
-            move || checked.get(),
-            || icon_dynamic(IconName::Check, 14.0, accent::accent_primary),
-        ))
-}
-
-pub(crate) fn menu_choice(
-    label: &'static str,
-    selected: impl Fn() -> bool + 'static,
-) -> nsh_base::MenuItemElement {
-    let checked = computed(selected);
-    menu_item_surface(nsh_base::menu_item())
-        .role(Some(AccessibilityRole::MenuItemRadio))
-        .checked(move || Some(checked.get()))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(view().w_4().child(when(
-                    move || checked.get(),
-                    || icon_dynamic(IconName::Check, 14.0, accent::accent_primary),
-                )))
-                .child(text(label).text_sm().text_color(|| theme().foreground)),
-        )
-}
-
 pub fn menu_item_surface<M: ComponentBuilder + Styled>(m: M) -> M {
     m.px_3()
         .py_2()
@@ -770,21 +729,6 @@ pub fn micro_label_zh(content: impl Into<String>) -> impl IntoElement {
         .text_color(move || theme().muted_foreground)
 }
 
-pub(crate) fn keycap(content: impl IntoElement) -> View {
-    view()
-        .min_w(px(20.0))
-        .min_h(px(20.0))
-        .px_1()
-        .items_center()
-        .justify_center()
-        .rounded_sm()
-        .border(stroke_width)
-        .border_color(|| theme().muted_foreground.opacity(0.35))
-        .bg(|| theme().muted)
-        .accessibility_elements_hidden(true)
-        .child(content)
-}
-
 pub fn footer_meta(content: impl Into<String>) -> impl IntoElement {
     text(content.into())
         .text_size(px(TYPE_MICRO))
@@ -830,42 +774,6 @@ pub fn role_color(role: VisualRole) -> AdaptiveColor {
         VisualRole::Destructive => destructive_color(),
         VisualRole::Muted => theme().muted_foreground,
     }
-}
-
-pub fn empty_state(
-    glyph: Option<IconName>,
-    title: &'static str,
-    description: &'static str,
-    action: AnyElement,
-) -> impl IntoElement {
-    let glyph_view = match glyph {
-        Some(name) => view()
-            .mb_2()
-            .child(icon(name, 48.0, theme().muted_foreground)),
-        None => view(),
-    };
-    view().flex_1().items_center().justify_center().child(
-        view()
-            .max_w(px(360.0))
-            .flex_col()
-            .items_center()
-            .gap_2()
-            .child(glyph_view)
-            .child(
-                text(title)
-                    .ui_heading()
-                    .text_color(move || theme().foreground),
-            )
-            .when(!description.is_empty(), |v| {
-                v.child(
-                    text(description)
-                        .text_sm()
-                        .text_center()
-                        .text_color(move || theme().muted_foreground),
-                )
-            })
-            .child(action),
-    )
 }
 
 pub fn text_action(label: impl Into<String>, on_press: impl Fn() + 'static) -> impl IntoElement {
@@ -1121,10 +1029,11 @@ mod tests {
                 dropdown_menu(Align::End, Some(160.0))
                     .trigger(menu_trigger("更多", IconName::Ellipsis))
                     .child(menu_text("不可用").disabled(true))
-                    .child(
-                        menu_choice("高级", move || selected.get())
-                            .on_select(move || selected.set(true)),
-                    ),
+                    .child(menu_choices::dropdown_radio_options(
+                        [(true, None, "高级")],
+                        move || selected.get(),
+                        move |value| selected.set(value),
+                    )),
             )
             .child(text(move || {
                 if selected.get() {

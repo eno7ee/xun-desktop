@@ -186,6 +186,21 @@ fn assert_manual_error(app: &Headless, selector: &str, message: &str, invalid: b
         usize::from(invalid),
         "{message}"
     );
+    if matches!(
+        selector,
+        "id:m-address" | "id:m-port" | "id:m-uuid" | "id:m-pbk"
+    ) {
+        let target = screen.accessibility_described_by(selector).unwrap();
+        assert_eq!(target.is_some(), invalid, "{selector}");
+        if let Some(target) = target {
+            let text = format!("text:{message}");
+            assert!(
+                screen.id(&text).unwrap() == target
+                    || screen.matches(&format!("view:{target} >> {text}")).unwrap(),
+                "{selector} 指向的提示应包含 {message}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -377,6 +392,11 @@ fn import_dialog_manual_errors_land_on_their_fields() {
     app.type_text("id:m-uuid", "-6324-4d53-ad4f-8cda48b30811")
         .unwrap();
     assert_manual_error(&app, "id:m-uuid", malformed, false);
+    app.clear("id:m-uuid").unwrap();
+    assert_manual_error(&app, "id:m-uuid", uuid, true);
+    app.type_text("id:m-uuid", "b831381d-6324-4d53-ad4f-8cda48b30811")
+        .unwrap();
+    assert_manual_error(&app, "id:m-uuid", uuid, false);
     assert_eq!(positions(&app), initial);
     assert_eq!(app.screen().count("text:UUID 不能为空").unwrap(), 0);
     choose_manual_setting(&mut app, "m-network", "WS");
@@ -401,6 +421,8 @@ fn import_dialog_manual_errors_land_on_their_fields() {
     app.type_text("id:m-pbk", "ADGUQsFFkQEMLnEeykWWFJ_Iwyk4zb3LSwCVrBIt1Hg")
         .unwrap();
     assert_manual_error(&app, "id:m-pbk", "REALITY 需要公钥 pbk", false);
+    app.clear("id:m-pbk").unwrap();
+    assert_manual_error(&app, "id:m-pbk", "REALITY 需要公钥 pbk", true);
 
     let _ = std::fs::remove_dir_all(&data_dir);
 }
@@ -785,16 +807,42 @@ fn paged_import_filters_before_paging_and_submits_the_whole_batch() -> Result<()
     let batch = format!("{TOKYO_LINK}\n{invalid}\n{second}\n{TOKYO_LINK}");
     app.paste("id:paste-input", &nsh_core::PasteEvent::new(batch))?;
     app.wait_for("共 54 行 · 可导入 2 行")?;
-    app.press("下一页")?;
+    let previous = "role:navigation[节点导入预览分页] >> role:button[上一页]";
+    let next = "role:navigation[节点导入预览分页] >> role:button[下一页]";
+    let last = "role:button[末页]";
+    app.wait_for("text:第 1 / 2 页")?;
+    for width in [450., 960.] {
+        app.set_viewport(nsh_core::Size::new(
+            nsh_core::Points(width),
+            nsh_core::Points(600.),
+        ))?;
+        app.settle();
+        let card = app.screen().layout("id:node-import-card")?.unwrap().bounds;
+        for item in [previous, "text:第 1 / 2 页", next, last] {
+            let layout = app.screen().layout(item)?.unwrap();
+            assert!(
+                !layout.hidden && !layout.clipped && layout.bounds.is_contained_within(&card),
+                "{width} {item}: {layout:?}"
+            );
+        }
+    }
+    assert!(!app.screen().enabled(previous)?);
+    assert!(app.screen().enabled(next)?);
+    assert!(app.screen().enabled(last)?);
+    app.press(next)?;
     app.wait_for("text:#54")?;
+    assert!(!app.screen().enabled(next)?);
+    assert!(!app.screen().enabled(last)?);
     app.wait_for(xrz_app::import::DUPLICATE_LINE)?;
     app.press("只看待修正 · 51")?;
     app.wait_for("text:#2")?;
     assert_eq!(app.screen().count("text:#1")?, 0);
-    app.press("下一页")?;
+    assert!(!app.screen().enabled(previous)?);
+    app.press(next)?;
     app.wait_for("text:#52")?;
     assert_eq!(app.screen().count("text:/^#[0-9]+$/")?, 1);
-    app.press("上一页")?;
+    assert!(!app.screen().enabled(next)?);
+    app.press(previous)?;
     app.wait_for("text:#2")?;
     app.press("显示全部")?;
     app.wait_for("text:#1")?;

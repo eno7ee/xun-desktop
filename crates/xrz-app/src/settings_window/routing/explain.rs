@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nsh_base::{radio_group, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
 use xrz_core::explain::{ReplayInputs, replay_with_inputs};
@@ -22,7 +22,7 @@ use crate::settings_window::shared::{
 };
 use crate::ui::{
     Toasts, Typography, default_button, destructive_button, destructive_color, micro_label_zh,
-    mono_family, preference_switch, primary_button_dynamic, radio_chip, radius_tile, success_color,
+    mono_family, preference_switch, primary_button_dynamic, radius_tile, success_color,
     warning_color,
 };
 
@@ -202,20 +202,17 @@ impl Panel {
     }
 
     fn extra_inputs(self) -> impl IntoElement {
-        let inbound = radio_group().flex_row().gap_2().children(
-            [(SOCKS_INBOUND_TAG, "SOCKS"), (HTTP_INBOUND_TAG, "HTTP")].map(|(tag, label)| {
-                radio_chip(
-                    label,
-                    "试算入站",
-                    || true,
-                    move || self.inbound.get() == tag,
-                    move || {
-                        self.inbound.set(tag);
-                        self.invalidate();
-                    },
-                )
-            }),
-        );
+        let inbound = crate::ui::radio_chips(
+            "试算入站",
+            [(SOCKS_INBOUND_TAG, "SOCKS"), (HTTP_INBOUND_TAG, "HTTP")],
+            move || self.inbound.get(),
+            || true,
+            move |tag| {
+                self.inbound.set(tag);
+                self.invalidate();
+            },
+        )
+        .gap_2();
         let source = crate::ui::tech_input(self.source, "来源端口", move |v: &str| {
             self.source.set(v.to_owned());
             self.invalidate();
@@ -267,29 +264,17 @@ impl Panel {
             }
         };
 
-        let network_chips = radio_group()
-            .flex_row()
-            .gap_2()
-            .child(radio_chip(
-                "TCP",
-                "模拟网络",
-                || true,
-                move || self.network.get() == Network::Tcp,
-                move || {
-                    self.network.set(Network::Tcp);
-                    self.invalidate();
-                },
-            ))
-            .child(radio_chip(
-                "UDP",
-                "模拟网络",
-                || true,
-                move || self.network.get() == Network::Udp,
-                move || {
-                    self.network.set(Network::Udp);
-                    self.invalidate();
-                },
-            ));
+        let network_chips = crate::ui::radio_chips(
+            "模拟网络",
+            [(Network::Tcp, "TCP"), (Network::Udp, "UDP")],
+            move || self.network.get(),
+            || true,
+            move |network| {
+                self.network.set(network);
+                self.invalidate();
+            },
+        )
+        .gap_2();
 
         let submitted = stored(false);
         let target_input = crate::ui::tech_input(self.target, "试算目标", move |text: &str| {
@@ -312,39 +297,21 @@ impl Panel {
         let sniff_protocol_row = when(show_sniff_protocol, move || {
             setting_row(
                 "嗅探协议（假设）",
-                radio_group()
-                    .flex_row()
-                    .gap_2()
-                    .child(radio_chip(
-                        "不假设",
-                        "嗅探协议",
-                        || true,
-                        move || self.sniff_protocol.get().is_none(),
-                        move || {
-                            self.sniff_protocol.set(None);
-                            self.invalidate();
-                        },
-                    ))
-                    .child(radio_chip(
-                        "HTTP",
-                        "嗅探协议",
-                        || true,
-                        move || self.sniff_protocol.get() == Some(RuleProtocol::Http),
-                        move || {
-                            self.sniff_protocol.set(Some(RuleProtocol::Http));
-                            self.invalidate();
-                        },
-                    ))
-                    .child(radio_chip(
-                        "TLS",
-                        "嗅探协议",
-                        || true,
-                        move || self.sniff_protocol.get() == Some(RuleProtocol::Tls),
-                        move || {
-                            self.sniff_protocol.set(Some(RuleProtocol::Tls));
-                            self.invalidate();
-                        },
-                    )),
+                crate::ui::radio_chips(
+                    "嗅探协议",
+                    [
+                        (None, "不假设"),
+                        (Some(RuleProtocol::Http), "HTTP"),
+                        (Some(RuleProtocol::Tls), "TLS"),
+                    ],
+                    move || self.sniff_protocol.get(),
+                    || true,
+                    move |protocol| {
+                        self.sniff_protocol.set(protocol);
+                        self.invalidate();
+                    },
+                )
+                .gap_2(),
                 "协议假设 · 不是实测 · 不记录载荷、不改写拨号目标",
             )
             .into_element()
@@ -375,19 +342,15 @@ impl Panel {
                                 })
                                 .text_xs(),
                             )
-                            .child(radio_group().flex_row().gap_1().children(
-                                [(false, "当前档"), (true, "规则档试算")].map(|(mode, label)| {
-                                    radio_chip(
-                                        label,
-                                        "试算档位",
-                                        || true,
-                                        move || self.simulate.get() == mode,
-                                        move || {
-                                            self.simulate.set(mode);
-                                            self.invalidate();
-                                        },
-                                    )
-                                }),
+                            .child(crate::ui::radio_chips(
+                                "试算档位",
+                                [(false, "当前档"), (true, "规则档试算")],
+                                move || self.simulate.get(),
+                                || true,
+                                move |mode| {
+                                    self.simulate.set(mode);
+                                    self.invalidate();
+                                },
                             ))
                     },
                 )

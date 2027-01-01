@@ -4004,8 +4004,11 @@ fn rule_import_preview_paginates_errors_resets_and_applies_all_pages() {
         Ok(1)
     );
     assert_eq!(app.screen().count("id:rule-import-row"), Ok(50));
-    assert!(!app.screen().enabled("id:rule-import-prev").unwrap());
-    app.press("id:rule-import-next").unwrap();
+    let previous = "id:rule-import-pager >> role:button[上一页]";
+    let next = "id:rule-import-pager >> role:button[下一页]";
+    assert!(!app.screen().enabled(previous).unwrap());
+    assert!(app.screen().enabled(next).unwrap());
+    app.press(next).unwrap();
     app.wait_for_within(
         "id:rule-import-preview >> text:/第 2 \\/ 2 页 · 第 51–97 项，共 97 项/",
         Duration::from_secs(10),
@@ -4016,7 +4019,8 @@ fn rule_import_preview_paginates_errors_resets_and_applies_all_pages() {
         app.screen().count("id:rule-import-scroll >> text:#50"),
         Ok(0)
     );
-    assert!(!app.screen().enabled("id:rule-import-next").unwrap());
+    assert!(app.screen().enabled(previous).unwrap());
+    assert!(!app.screen().enabled(next).unwrap());
     for expected in [
         "id:rule-import-scroll >> text:#81",
         "id:rule-import-scroll >> text:端口 80",
@@ -4053,7 +4057,7 @@ fn rule_import_preview_paginates_errors_resets_and_applies_all_pages() {
     .unwrap();
     app.wait_for_within("id:rule-import-scroll >> text:#1", Duration::from_secs(10))
         .unwrap();
-    assert!(!app.screen().enabled("id:rule-import-prev").unwrap());
+    assert!(!app.screen().enabled(previous).unwrap());
     app.press("应用到草稿").unwrap();
     app.wait_for_gone("id:settings-form-card", Duration::from_secs(10))
         .unwrap();
