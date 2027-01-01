@@ -5,9 +5,9 @@ use super::{
 use crate::data::DataStore;
 use crate::ui::{
     Typography, compact_button, destructive_color, detail_button, micro_label_zh,
-    primary_button_dynamic, radio_chip, warning_color,
+    primary_button_dynamic, warning_color,
 };
-use nsh_base::{radio_group, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use std::rc::Rc;
 use xrz_model::routing::{DomainMatch, parse_domain_list};
@@ -431,21 +431,16 @@ fn rule_options<T: Copy + PartialEq + 'static>(
         .gap_3()
         .child(rule_field_label(label))
         .child(
-            radio_group()
-                .flex_1()
-                .min_w(px(244.0))
-                .flex_row()
-                .flex_wrap()
-                .gap_2()
-                .children(choices.map(|(value, name)| {
-                    radio_chip(
-                        name,
-                        label,
-                        || true,
-                        move || selected.get() == value,
-                        move || selected.set(value),
-                    )
-                })),
+            crate::ui::radio_chips(
+                label,
+                choices,
+                move || selected.get(),
+                || true,
+                move |value| selected.set(value),
+            )
+            .flex_1()
+            .min_w(px(244.0))
+            .gap_2(),
         )
 }
 
@@ -924,24 +919,18 @@ fn advanced_fields(
                 .gap_1()
                 .child(micro_label_zh("网络协议"))
                 .child(
-                    radio_group().flex_row().flex_wrap().gap_2().children(
+                    crate::ui::radio_chips(
+                        "网络协议",
                         [
-                            RuleNetwork::Any,
-                            RuleNetwork::Tcp,
-                            RuleNetwork::Udp,
-                            RuleNetwork::TcpUdp,
-                        ]
-                        .into_iter()
-                        .map(|option| {
-                            radio_chip(
-                                option.label(),
-                                "网络协议",
-                                || true,
-                                move || network.get() == option,
-                                move || network.set(option),
-                            )
-                        }),
-                    ),
+                            (RuleNetwork::Any, RuleNetwork::Any.label()),
+                            (RuleNetwork::Tcp, RuleNetwork::Tcp.label()),
+                            (RuleNetwork::Udp, RuleNetwork::Udp.label()),
+                            (RuleNetwork::TcpUdp, RuleNetwork::TcpUdp.label()),
+                        ],
+                        move || network.get(),
+                        || true,
+                        move |option| network.set(option),
+                    ).gap_2(),
                 ),
         )
         .child(
@@ -950,31 +939,17 @@ fn advanced_fields(
                 .gap_1()
                 .child(micro_label_zh("协议条件"))
                 .child(
-                    radio_group()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(radio_chip(
-                            "不限",
-                            "协议条件",
-                            || true,
-                            move || protocol.get().is_none(),
-                            move || protocol.set(None),
-                        ))
-                        .child(radio_chip(
-                            "HTTP",
-                            "协议条件",
-                            || true,
-                            move || protocol.get() == Some(RuleProtocol::Http),
-                            move || protocol.set(Some(RuleProtocol::Http)),
-                        ))
-                        .child(radio_chip(
-                            "TLS",
-                            "协议条件",
-                            || true,
-                            move || protocol.get() == Some(RuleProtocol::Tls),
-                            move || protocol.set(Some(RuleProtocol::Tls)),
-                        )),
+                    crate::ui::radio_chips(
+                        "协议条件",
+                        [
+                            (None, "不限"),
+                            (Some(RuleProtocol::Http), "HTTP"),
+                            (Some(RuleProtocol::Tls), "TLS"),
+                        ],
+                        move || protocol.get(),
+                        || true,
+                        move |option| protocol.set(option),
+                    ).gap_2(),
                 )
                 .child(when(
                     move || {

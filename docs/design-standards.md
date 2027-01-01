@@ -145,12 +145,15 @@
 
 - 功能图标参考 Lucide 的 24 × 24 网格、2 单位圆头圆角描边，借鉴 Phosphor 对留白与视觉重量的平衡。小尺寸适度加粗，品牌与实心图形单独填充。
 - 扩展入口：在 `crates/xrz-app/src/ui/icons/catalog.rs` 按语义增加一条 SVG 路径，选用 Stroke 或 Fill。绘制与尺寸补偿由 `ui/icons.rs` 管理；只在 `ui/icons/interaction.rs` 组合状态动效，页面复用 `ui` 出口并提供真实状态。图标不接管输入或创建业务计时器。
+- 原生构建显式启用 `nsh-core/svg`，供 `nsh-ui` 绘制内置图标。用打包后的应用核对菜单选中标记、复选框、批量栏清除按钮与分页箭头；无头测试的状态断言无法验证图标是否绘制。
 - 检查：`cargo nextest run --locked -p xrz-app --no-default-features -E 'test(ui::icons) | test(/^(console_panel|settings)::/)'`。对照 12、16、20、24pt 深浅背景，确认小尺寸内孔、外缘、焦点和减少动态效果。
 - 不以品牌标识替代功能图标。
 - 含义明确的高频操作优先使用纯图标按钮，提供悬停提示与可访问名称。含义或作用范围不明显时保留可见文字。所有纯图标操作都须有可访问名称。
 - `ui/buttons.rs` 用 `nsh-ui` 的 Button 统一普通、主操作、破坏性和图标按钮。展开操作同步报告展开状态；纯图标按钮的提示和辅助名称共用同一份操作文案。`ui/` 统一封装 Tooltip，操作提示优先向上，读数和节点详情优先向下，最大宽度为 280 点，长文本自动换行。
-- 常规下拉菜单共用 `ui::dropdown_menu`，由 DropdownMenu 管理触发、键盘导航与焦点恢复。单选菜单项保留 `menuitemradio` 和勾选状态。动态刷新的探测档位菜单使用 `nsh_base::menu`，共用菜单表面样式。固定出口选择器由 Popover 承载 Command，快速切换保留专用面板。系统确认框沿用平台 AlertDialog，应用内对话框使用共享卡片与操作行。
-- `ui/fields.rs` 使用无预设外框的 Input 和 Textarea，分类搜索用 Combobox，按本地域名库的搜索结果保留中英文匹配。手动导入表单用宿主输入框同步无效状态和错误描述，校验通过后同时清除。
+- 常规下拉菜单共用 `ui::dropdown_menu`，由 DropdownMenu 管理触发、键盘导航与焦点恢复。视图和列表模式共用 `ui/menu_choices.rs` 的 DropdownMenuRadioGroup 和 DropdownMenuRadioItem，保留 `menuitemradio` 和勾选状态。动态刷新的探测档位菜单使用 `nsh_base::menu`，共用菜单表面样式。固定出口选择器由 Popover 承载 Command，快速切换保留专用面板。系统确认框沿用平台 AlertDialog，应用内对话框使用共享卡片与操作行。
+- 节点与规则导入共用 `ui/pagination.rs` 的紧凑 Pagination。组件页码从 1 开始，预览切片从 0 开始。切换页码只更新可见区间，筛选或替换输入时返回首页。
+- 节点批量模式由 Checkbox 和 SelectionBar 显示勾选与可用操作。零选中时仍可全选筛选结果。批量操作栏预留独立空间，不遮挡节点、搜索和删除确认。空状态与快捷键提示复用 `ui/presentation.rs` 的 Empty 和 Kbd；装饰键帽不重复播报已有的按键说明。
+- `ui/fields.rs` 使用无预设外框的 Input 和 Textarea，分类搜索用 Combobox，按本地域名库的搜索结果保留中英文匹配。手动导入表单用 Field 和 FieldError 关联输入与错误描述；同一行的地址与端口分别关联各自的预留提示。校验通过后同时清除无效状态和错误描述。
 - 不只凭图标或颜色表达状态。
 
 ## 复用与可视化维护
@@ -165,7 +168,7 @@
 - 优先沿用现有角色。同一值只有在含义和变化原因一致时才共享。共享间距、圆角、文字和动效沿用应用尺度；图形坐标、滑块行程等局部几何留在组件内部。单一场景先局部组合，多个调用共享交互和变化原因时再提炼。
 - 共享控件变更应能独立复现默认、悬停、按下、键盘焦点及适用的选中、禁用、等待和错误状态。复用开发预览与测试场景，使用生产控件；页面另验组合、滚动、焦点和长内容。调色板变更检查三套强调色 × 亮暗外观，分别记录声明值计算与实际渲染结果。
 - 默认强调色读取 `theme.json`；遮罩使用 `overlay-scrim`，交互填色由 `ui/surface.rs` 解析。辅助按钮用 `action-fill` / `action-hover`，弱操作仅悬停显示 `accent`；品牌强调色由 `ui/accent.rs` 提供，用于主操作、选中图标和提示点。按钮不使用阴影与描边。
-- 平铺选择控件放在 `ui/choices.rs`。分段单选用 RadioGroup，独立选择用 Checkbox，偏好开关用 Switch。分区标签由 `ui/tabs.rs` 用 Tabs 承载，维持单选组角色。平铺选项、分区和导航共用 `ChoiceSurface::choice_surface`，使用 `selection-fill` / `selection-hover` / `selection-focus`，叠加字重、勾或图标。单选下拉框经 `ui/fields.rs` 的 `compact_select` 复用 `nsh-ui`，键盘焦点、选中与按压底色由共享层指定。
+- 平铺选择控件放在 `ui/choices.rs`。分段单选和设置页单选组共用受控 RadioGroup 与 RadioGroupItem；每组有一个 Tab 停靠点，方向键在组内切换。独立选择用 Checkbox，偏好开关用 Switch。分区标签由 `ui/tabs.rs` 用 Tabs 承载，维持单选组角色。平铺选项、分区和导航共用 `ChoiceSurface::choice_surface`，使用 `selection-fill` / `selection-hover` / `selection-focus`，叠加字重、勾或图标。单选下拉框经 `ui/fields.rs` 的 `compact_select` 复用 `nsh-ui`，键盘焦点、选中与按压底色由共享层指定。
 - **全项目禁止项：焦点与选中态边框高亮。** 所有组件（含新增组件、弹层和复合控件）不得因聚焦、选中、勾选或当前项改变边框颜色、粗细，或用外环、投影、发光模拟描边。输入与搜索框聚焦（含自动聚焦）仅改变底色并显示光标，保留单层常态边界。非输入控件仅在键盘焦点可见时改变自身填色，移动焦点后恢复，不在点击后保留焦点装饰。持续选中状态用底色、字重、勾选或位置表达，不被焦点覆盖；校验错误可独立标识。
 
 ## 控件、状态与反馈

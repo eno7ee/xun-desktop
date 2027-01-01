@@ -208,7 +208,13 @@ fn large_list_modes_are_local_and_keep_the_current_selection() {
     let second = "row-menu-node-1";
     assert!(top(&app, first) < top(&app, second));
     app.press("id:node-list-mode").unwrap();
-    app.press("按名称").unwrap();
+    let by_name = "role:menuitemradio[按名称]";
+    app.wait_for(by_name).unwrap();
+    assert_eq!(
+        app.screen().accessibility_state(by_name).unwrap().checked,
+        Some(nsh_core::Checked::False)
+    );
+    app.press(by_name).unwrap();
     app.wait_for_within("label:节点筛选与排序，按名称", Duration::from_secs(10))
         .unwrap();
     assert!(top(&app, second) < top(&app, first));
@@ -219,6 +225,11 @@ fn large_list_modes_are_local_and_keep_the_current_selection() {
     app.wait_for_gone("id:row-menu-probe", Duration::from_secs(2))
         .unwrap();
     press_settled(&mut app, "id:node-list-mode");
+    app.wait_for(by_name).unwrap();
+    assert_eq!(
+        app.screen().accessibility_state(by_name).unwrap().checked,
+        Some(nsh_core::Checked::True)
+    );
     app.press("仅未检测").unwrap();
     app.wait_for_within("节点 · 5/6", Duration::from_secs(5))
         .unwrap();
@@ -1559,6 +1570,150 @@ fn qr_share_requires_reveal_each_time() {
     assert_eq!(xrz_model::Store::new(&dir).load_nodes(), nodes);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn batch_controls_fit_above_the_node_list_at_compact_and_desktop_sizes() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = panel_data_dir("batch-layout", &["A", "B", "C", "D", "E", "F"]);
+    let mut app = start_manual_panel();
+    press_settled(&mut app, "id:batch-mode");
+    for width in [960., 450.] {
+        if width == 450. {
+            app.set_viewport(size(px(width), px(480.)))?;
+            app.wait_for("管理节点")?;
+            press_settled(&mut app, "管理节点");
+        }
+        app.wait_for("id:batch-select-all")?;
+        let search_top = app.screen().layout(SEARCH)?.unwrap().bounds.top();
+        let clear = "role:button[清除全部勾选]";
+        assert!(app.screen().layout(clear)?.unwrap().bounds.bottom() <= search_top);
+        app.run_for(Duration::from_millis(350))?;
+        let screen = app.screen();
+        let list = screen.layout("id:node-list")?.unwrap().bounds;
+        assert!(list.size.height.0 > 0.);
+        let search = screen.layout(SEARCH)?.unwrap().bounds;
+        let mut right = px(0.);
+        for id in [
+            clear,
+            "id:batch-select-all",
+            "id:batch-export",
+            "id:batch-delete",
+        ] {
+            let item = screen.layout(id)?.unwrap();
+            let bounds = item.bounds;
+            assert!(!item.hidden && !item.clipped, "{width} {id}: {item:?}");
+            assert!(bounds.size.width.0 > 0. && bounds.size.height.0 > 0.);
+            assert!(
+                bounds.left() >= right && bounds.right() <= px(width),
+                "{id}: {bounds:?}"
+            );
+            assert!(
+                bounds.bottom() <= search.top() && bounds.bottom() <= list.top(),
+                "{id}: {bounds:?}"
+            );
+            right = bounds.right();
+        }
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+fn batch_clear_has_keyboard_focus_and_escape_only_cancels_pending_deletion() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = panel_data_dir("batch-keyboard", &["甲", "乙"]);
+    let store = xrz_model::Store::new(&dir);
+    let nodes = store.load_nodes();
+    let mut config = common::desktop_config(Root::of::<xrz_app::App>());
+    config.clock = nsh_engine::Clock::manual(std::time::SystemTime::now());
+    config.environment.reduce_motion = true;
+    let mut app = open_panel(Headless::start(config).unwrap());
+    press_settled(&mut app, "id:batch-mode");
+    press_settled(&mut app, "role:checkbox[选择 乙]");
+    app.wait_for("已选 1 个")?;
+    app.run_for(Duration::from_millis(350))?;
+    let clear = "role:button[清除全部勾选]";
+    let mut fill = None;
+    for item in [
+        clear,
+        "id:batch-select-all",
+        "id:batch-export",
+        "id:batch-delete",
+    ] {
+        let rest = app.screen().view_style(item)?.unwrap().background_color;
+        if item == clear {
+            for _ in 0..40 {
+                app.press_key("Tab")?;
+                app.run_for(Duration::from_millis(50))?;
+                if app.screen().view_style(item)?.unwrap().background_color != rest {
+                    break;
+                }
+            }
+        } else {
+            app.press_key("ArrowRight")?;
+            app.run_for(Duration::from_millis(50))?;
+        }
+        let focused = app.screen().view_style(item)?.unwrap();
+        assert_ne!(focused.background_color, rest, "{item}");
+        assert_eq!(focused.border_widths, [px(0.); 4], "{item}");
+        assert_eq!(
+            focused.background_color,
+            *fill.get_or_insert(focused.background_color),
+            "{item}"
+        );
+    }
+    app.press_key("enter")?;
+    app.wait_for("id:batch-delete-card")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:batch-delete-card", Duration::from_secs(5))?;
+    app.wait_for("已选 1 个")?;
+    assert_eq!(store.load_nodes(), nodes);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+fn batch_checkbox_and_row_share_selection_without_changing_the_current_node() -> Result<(), String>
+{
+    let _guard = EnvGuard::acquire();
+    let (dir, _) = panel_data_dir("batch-checkbox", &["北区", "南区"]);
+    let store = xrz_model::Store::new(&dir);
+    let current = store.load_settings().current_node;
+    let mut app = start_manual_panel();
+    press_settled(&mut app, "id:batch-mode");
+    let checkbox = "role:checkbox[选择 南区]";
+    app.wait_for(checkbox)?;
+    app.wait_for("已选 0 个")?;
+    assert!(!app.screen().enabled("id:batch-export")?);
+    assert!(!app.screen().enabled("id:batch-delete")?);
+    press_settled(&mut app, checkbox);
+    app.wait_for("已选 1 个")?;
+    assert_eq!(
+        app.screen().accessibility_state(checkbox)?.checked,
+        Some(nsh_core::Checked::True)
+    );
+    assert!(app.screen().enabled("id:batch-delete")?);
+    press_settled(&mut app, "text:南区");
+    app.wait_for("已选 0 个")?;
+    assert_eq!(
+        app.screen().accessibility_state(checkbox)?.checked,
+        Some(nsh_core::Checked::False)
+    );
+    press_settled(&mut app, "id:batch-select-all");
+    app.wait_for("已选 2 个")?;
+    press_settled(&mut app, "role:button[清除全部勾选]");
+    app.wait_for("已选 0 个")?;
+    assert!(!app.screen().enabled("id:batch-export")?);
+    assert!(!app.screen().enabled("id:batch-delete")?);
+    press_settled(&mut app, "id:batch-mode");
+    app.wait_for_gone(checkbox, Duration::from_secs(5))?;
+    assert_eq!(store.load_settings().current_node, current);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
 }
 
 #[test]

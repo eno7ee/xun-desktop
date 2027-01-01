@@ -69,6 +69,20 @@ fn desktop_view_switch_resizes_only_the_main_window_and_restores_the_saved_mode(
         app.press("id:console-menu").unwrap();
         app.wait_for_within("role:menuitem[设置…]", Duration::from_secs(10))
             .unwrap();
+        let advanced = app.screen().matches("id:console-panel").unwrap();
+        for view in [ConsoleView::Default, ConsoleView::Advanced] {
+            let item = format!("role:menuitemradio[{}]", view.label());
+            let expected = if (view == ConsoleView::Advanced) == advanced {
+                nsh_core::Checked::True
+            } else {
+                nsh_core::Checked::False
+            };
+            assert_eq!(
+                app.screen().accessibility_state(&item).unwrap().checked,
+                Some(expected),
+                "{item}"
+            );
+        }
         app.press(label).unwrap();
         app.wait_for_gone("role:menuitem[设置…]", Duration::from_secs(10))
             .unwrap();

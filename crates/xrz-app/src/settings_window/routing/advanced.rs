@@ -1,4 +1,4 @@
-use nsh_base::{radio_group, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use xrz_model::{
     DefaultOutbound, DomainStrategy, RoutingMode, RoutingPrefs, RuleConditions, RuleNetwork,
@@ -7,7 +7,7 @@ use xrz_model::{
 
 use crate::ui::{
     Typography, compact_button, detail_button, micro_label_zh, preference_switch_dynamic,
-    radio_chip, warning_color,
+    warning_color,
 };
 
 pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement {
@@ -38,30 +38,18 @@ pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement
                         .items_center()
                         .gap_2()
                         .child(micro_label_zh("默认出口"))
-                        .child(
-                            radio_group().flex_row().items_center().gap_1().children(
-                                [DefaultOutbound::Proxy, DefaultOutbound::Direct]
-                                    .into_iter()
-                                    .map(|option| {
-                                        radio_chip(
-                                            match option {
-                                                DefaultOutbound::Proxy => "代理 · 跟随当前节点",
-                                                DefaultOutbound::Direct => "直连",
-                                            },
-                                            "默认出口",
-                                            || true,
-                                            move || {
-                                                rules.with(|prefs| prefs.default_outbound == option)
-                                            },
-                                            move || {
-                                                rules.update(|prefs| {
-                                                    prefs.default_outbound = option
-                                                });
-                                            },
-                                        )
-                                    }),
-                            ),
-                        ),
+                        .child(crate::ui::radio_chips(
+                            "默认出口",
+                            [
+                                (DefaultOutbound::Proxy, "代理 · 跟随当前节点"),
+                                (DefaultOutbound::Direct, "直连"),
+                            ],
+                            move || rules.with(|prefs| prefs.default_outbound),
+                            || true,
+                            move |option| {
+                                rules.update(|prefs| prefs.default_outbound = option);
+                            },
+                        )),
                 )
                 .child(view().flex_1())
                 .child(when(
@@ -113,32 +101,25 @@ pub(super) fn strategy_controls(rules: Signal<RoutingPrefs>) -> impl IntoElement
                     .items_center()
                     .gap_2()
                     .child(micro_label_zh("域名策略"))
-                    .child(
-                        radio_group()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1()
-                            .children(
-                                [
-                                    DomainStrategy::AsIs,
-                                    DomainStrategy::IpIfNonMatch,
-                                    DomainStrategy::IpOnDemand,
-                                ]
-                                .into_iter()
-                                .map(|option| {
-                                    radio_chip(
-                                        option.label(),
-                                        "域名策略",
-                                        || true,
-                                        move || rules.with(|prefs| prefs.domain_strategy == option),
-                                        move || {
-                                            rules.update(|prefs| prefs.domain_strategy = option);
-                                        },
-                                    )
-                                }),
+                    .child(crate::ui::radio_chips(
+                        "域名策略",
+                        [
+                            (DomainStrategy::AsIs, DomainStrategy::AsIs.label()),
+                            (
+                                DomainStrategy::IpIfNonMatch,
+                                DomainStrategy::IpIfNonMatch.label(),
                             ),
-                    )
+                            (
+                                DomainStrategy::IpOnDemand,
+                                DomainStrategy::IpOnDemand.label(),
+                            ),
+                        ],
+                        move || rules.with(|prefs| prefs.domain_strategy),
+                        || true,
+                        move |option| {
+                            rules.update(|prefs| prefs.domain_strategy = option);
+                        },
+                    ))
             },
         ))
         .child(when(

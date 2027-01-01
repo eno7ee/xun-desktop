@@ -20,7 +20,7 @@ use super::shared::setting_group;
 use crate::ui::accent::accent_primary;
 use crate::ui::{
     IconName, Toasts, Typography, copy_with_toast, destructive_color, empty_state, footer_meta,
-    mono_family, quiet_button, radio_chip, static_button, success_color, warning_color,
+    mono_family, quiet_button, static_button, success_color, warning_color,
 };
 
 const LOG_CHOICES: [(LogLevel, &str); 4] = [
@@ -31,36 +31,32 @@ const LOG_CHOICES: [(LogLevel, &str); 4] = [
 ];
 
 fn log_level_choices(value: Signal<LogLevel>) -> impl IntoElement {
-    let mut row = super::shared::choice_group();
-    for (level, label) in LOG_CHOICES {
-        row = row.child(super::shared::choice_cell(radio_chip(
-            label,
-            "记录级别",
-            || true,
-            move || value.get() == level,
-            move || value.set(level),
-        )));
-    }
-    row
+    super::shared::choice_group(
+        "记录级别",
+        LOG_CHOICES,
+        move || value.get(),
+        move |level| value.set(level),
+    )
 }
 
 fn probe_mode_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
-    let mut row = super::shared::choice_group();
-    for mode in [ProbeMode::Full, ProbeMode::Quick, ProbeMode::TunnelExit] {
-        let for_checked = data.clone();
-        let for_select = data.clone();
-        let toasts_select = toasts.clone();
-        row = row.child(radio_chip(
-            mode.label(),
-            "探测档位",
-            || true,
-            move || for_checked.display_preferences().probe.mode == mode,
-            move || {
-                for_select.request_preference(crate::data::Preference::Probe(mode), &toasts_select)
-            },
-        ));
-    }
-    row
+    let source = data.clone();
+    crate::ui::radio_chips(
+        "探测档位",
+        [
+            (ProbeMode::Full, ProbeMode::Full.label()),
+            (ProbeMode::Quick, ProbeMode::Quick.label()),
+            (ProbeMode::TunnelExit, ProbeMode::TunnelExit.label()),
+        ],
+        move || source.display_preferences().probe.mode,
+        || true,
+        move |mode| {
+            data.request_preference(crate::data::Preference::Probe(mode), &toasts);
+        },
+    )
+    .w(px(super::shared::CHOICE_WIDTH))
+    .max_w(relative(1.0))
+    .justify_between()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -610,7 +606,7 @@ fn events_section(events: Events, failures_only: Signal<bool>) -> impl IntoEleme
                             "暂无会话事件"
                         },
                         "",
-                        view().into_element(),
+                        None,
                     )
                     .into_element();
                 }
@@ -734,25 +730,18 @@ fn logs_actions(
 }
 
 fn level_chips(level: Signal<LevelFilter>) -> impl IntoElement {
-    const FILTERS: [(LevelFilter, &str); 4] = [
-        (LevelFilter::All, "全部"),
-        (LevelFilter::Info, "信息"),
-        (LevelFilter::Warn, "警告"),
-        (LevelFilter::Error, "错误"),
-    ];
-    view()
-        .flex_row()
-        .gap_1()
-        .flex_wrap()
-        .children(FILTERS.map(|(filter, label)| {
-            radio_chip(
-                label,
-                "日志过滤",
-                || true,
-                move || level.get() == filter,
-                move || level.set(filter),
-            )
-        }))
+    crate::ui::radio_chips(
+        "日志过滤",
+        [
+            (LevelFilter::All, "全部"),
+            (LevelFilter::Info, "信息"),
+            (LevelFilter::Warn, "警告"),
+            (LevelFilter::Error, "错误"),
+        ],
+        move || level.get(),
+        || true,
+        move |filter| level.set(filter),
+    )
 }
 
 fn dropped_banner(state: LogsState) -> impl IntoElement {
@@ -790,8 +779,7 @@ fn logs_body(state: LogsState) -> impl IntoElement {
     dynamic(move || {
         if empty.get() {
             if (st.lines)().is_empty() {
-                empty_state(Some(IconName::File), "暂无日志", "", view().into_element())
-                    .into_element()
+                empty_state(Some(IconName::File), "暂无日志", "", None).into_element()
             } else {
                 let for_reset = st.clone();
                 let reset = move || {

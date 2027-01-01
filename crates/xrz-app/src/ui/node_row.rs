@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use nsh_base::{alert_dialog, checkbox, menu_item, theme};
+use nsh_base::{alert_dialog, menu_item, theme};
 use nsh_core::prelude::*;
 
 mod qr;
@@ -14,9 +14,9 @@ use crate::session::{KernelSession, Phase};
 use crate::switch;
 use crate::switch::SwitchFlow;
 use crate::ui::{
-    Toasts, Typography, VisualRole, accent, copy_with_toast, destructive_color, dropdown_menu,
-    focus_fill, hover_tooltip, icons::favorite_star, list_row, menu_item_surface, menu_separator,
-    menu_text, node_menu_trigger, primary_focus, save_private, success_color, warning_color,
+    Toasts, Typography, VisualRole, copy_with_toast, destructive_color, dropdown_menu,
+    hover_tooltip, icons::favorite_star, list_row, menu_item_surface, menu_separator, menu_text,
+    node_menu_trigger, save_private, success_color, warning_color,
 };
 use xrz_model::Node;
 
@@ -58,13 +58,17 @@ impl BatchSelection {
     }
 
     pub(crate) fn start(self) {
-        self.selected.set(Vec::new());
+        self.clear();
         self.active.set(true);
     }
 
     pub(crate) fn exit(self) {
-        self.selected.set(Vec::new());
+        self.clear();
         self.active.set(false);
+    }
+
+    pub(crate) fn clear(self) {
+        self.selected.set(Vec::new());
     }
 
     pub(crate) fn is_selected(self, id: &str) -> bool {
@@ -471,56 +475,44 @@ pub(crate) fn node_row(node: Memo<Option<Node>>) -> impl IntoElement {
                 let batch = batch.expect("checked above");
                 let checked =
                     computed(move || node.get().is_some_and(|n| batch.is_selected(&n.id)));
-                checkbox()
-                    .group()
-                    .test_id("node-select")
-                    .checked(move || checked.get())
-                    .on_change(move |next: &bool| {
-                        if let Some(n) = node.get() {
-                            batch.set_selected(&n.id, *next);
-                        }
-                    })
-                    .accessibility_label(move || {
-                        Some(SharedString::from(match node.get() {
-                            Some(n) => format!("选择 {}", n.name),
-                            None => "选择节点".to_owned(),
-                        }))
-                    })
+                nsh_ui::theme_scope()
+                    .tokens(
+                        nsh_ui::ScopeTokens::new()
+                            .set("ring-width", 0)
+                            .set("checkbox-size-md", 16)
+                            .set("checkbox-shadow", 0),
+                    )
                     .flex_shrink_0()
                     .ml_2()
-                    .size(px(20.0))
-                    .items_center()
-                    .justify_center()
-                    .indicator_style(move |s| {
-                        s.size(px(16.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .items_center()
-                            .justify_center()
-                            .bg(move || {
-                                if checked.get() {
-                                    accent::accent_primary()
-                                } else {
-                                    AdaptiveColor::TRANSPARENT
+                    .child(
+                        nsh_ui::checkbox()
+                            .test_id("node-select")
+                            .checked(move || checked.get())
+                            .on_change(move |next: &bool| {
+                                if let Some(n) = node.get() {
+                                    batch.set_selected(&n.id, *next);
                                 }
                             })
-                            .group_focus_visible(move |s| {
-                                s.bg(move || {
-                                    if checked.get() {
-                                        primary_focus()
-                                    } else {
-                                        focus_fill()
-                                    }
-                                })
+                            .accessibility_label(move || {
+                                Some(SharedString::from(match node.get() {
+                                    Some(n) => format!("选择 {}", n.name),
+                                    None => "选择节点".to_owned(),
+                                }))
                             })
-                    })
-                    .indicator_class("border-input")
-                    .indicator(
-                        text("\u{2713}")
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(move || theme().primary_foreground)
-                            .style_when(move || !checked.get(), |s| s.opacity(0.0)),
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .items_center()
+                            .justify_center()
+                            .gap_0()
+                            .indicator_style(|s| {
+                                s.rounded(px(4.))
+                                    .border_color(|| theme().input)
+                                    .group_focus_visible_named("nlb-checkbox", |s| {
+                                        s.border_color(|| theme().input)
+                                    })
+                            })
+                            .rounded(px(4.))
+                            .focus_visible(crate::ui::keyboard_focus),
                     )
             },
         ))

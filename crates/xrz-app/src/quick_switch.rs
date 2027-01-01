@@ -6,7 +6,7 @@ use crate::switch::{self, RUNTIME_SWITCH_COST, SwitchFlow};
 use crate::ui::{
     IconName, Toasts, Typography, app_dialog_named, clear_search, compact_button, dialog_surface,
     hover_tooltip, icon_dynamic, icons::favorite_star, keycap, micro_label_zh, motion,
-    no_matching_nodes, status_label, warning_color,
+    no_matching_nodes, shortcut_hint, status_label, warning_color,
 };
 use nsh_base::{CommandApi, CommandEntry, CommandItem, command, theme};
 use nsh_core::prelude::*;
@@ -289,14 +289,14 @@ fn switch_footer(
         .items_center()
         .gap_3()
         .child(when(can_switch, move || {
-            shortcut(
+            shortcut_hint(
                 "上下键选择节点",
                 "选择",
                 [key(IconName::ArrowUp), key(IconName::ArrowDown)],
             )
         }))
         .child(when(can_switch, move || {
-            shortcut("Enter 切换", "切换", [key(IconName::Enter)])
+            shortcut_hint("Enter 切换", "切换", [key(IconName::Enter)])
         }))
         .child(dynamic(move || {
             let (label, action) = if searching.get() {
@@ -305,7 +305,7 @@ fn switch_footer(
                 ("Esc 关闭", "关闭")
             };
             let esc = keycap(text("Esc").text_xs().text_color(|| theme().foreground));
-            shortcut(label, action, [esc])
+            shortcut_hint(label, action, [esc])
         }));
     view()
         .w_full()
@@ -340,21 +340,6 @@ fn switch_footer(
                     view().hidden().into_element()
                 })),
         )
-}
-
-fn shortcut(
-    label: &'static str,
-    action: &'static str,
-    keys: impl IntoIterator<Item = View>,
-) -> View {
-    view()
-        .accessible(true)
-        .label(label)
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .children(keys)
-        .child(micro_label_zh(action))
 }
 
 fn switch_row(
