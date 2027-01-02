@@ -356,6 +356,39 @@ test("规则导入导出和 Hosts 编辑共用分流草稿，取消后不写入"
   expect(app.count("text:/draft.example.test/")).toBe(0);
 });
 
+test("关窗收起规则导入和导出，仅在继续编辑后恢复未应用的 JSON", async () => {
+  const app = await open("./TestApp.tsx", { platform: "linux", width: 560, height: 720 });
+  await openSettings(app, "routing", "text:从预设添加");
+  await app.press("text:更多");
+  await app.press("text:导入规则…");
+  await app.waitFor("id:rule-import-input");
+  const raw = JSON.stringify([{ kind: "domain", pattern: "pending.example.test", action: "block" }]);
+  await app.type("id:rule-import-input", raw);
+  await app.waitFor("id:rule-import-preview");
+  await closeSettings(app);
+  await openSettings(app, "routing", "id:routing-pending-form");
+  expect(app.count("id:settings-form-card")).toBe(0);
+  expect(app.count("id:settings-save-reset")).toBe(0);
+  await app.press("role:button[继续编辑]");
+  await app.waitFor("id:rule-import-preview");
+  expect(app.value("id:rule-import-input")).toBe(raw);
+  await app.press("role:button[应用到草稿]");
+  await app.waitFor("text:设置未保存");
+  await app.press("text:更多");
+  await app.press("text:导出规则…");
+  await app.waitFor("id:rule-export-json");
+  expect(app.texts("id:rule-export-json").join("")).toContain("pending.example.test");
+  await closeSettings(app);
+  await openSettings(app, "routing", "text:设置未保存");
+  expect(app.count("id:settings-form-card")).toBe(0);
+  expect(app.count("id:routing-pending-form")).toBe(0);
+  await app.press("text:更多");
+  await app.press("text:导入规则…");
+  await app.waitFor("id:rule-import-input");
+  expect(app.value("id:rule-import-input")).toBe("");
+  expect(app.count("id:settings-form-card")).toBe(1);
+});
+
 const node = (name: string, port = 443) => `vless://b831381d-6324-4d53-ad4f-8cda48b30811@fresh.example.test:${port}`
   + "?type=tcp&security=reality&pbk=ADGUQsFFkQEMLnEeykWWFJ_Iwyk4zb3LSwCVrBIt1Hg"
   + `&sid=6ba85179&sni=www.example.test&fp=chrome#${name}`;

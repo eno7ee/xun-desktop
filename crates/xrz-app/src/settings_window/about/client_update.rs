@@ -8,7 +8,9 @@ use xrz_core::update::{Platform, Version};
 use crate::data::DataStore;
 use crate::session::{KernelSession, Phase};
 use crate::ui::{Toasts, default_button, default_button_dynamic, destructive_color, success_color};
-use crate::update::{APP_REPO, AppCheck, AppRelease, Client, DEFAULT_API_BASE, UpdateError};
+use crate::update::{
+    APP_REPO, AppCheck, AppRelease, Client, DEFAULT_API_BASE, UpdateError, WINDOWS_X64,
+};
 use xrz_model::settings::UpdateChannel;
 
 const RELEASE_TAG_BASE_URL: &str = "https://github.com/eno7ee/xun-desktop/releases/tag";
@@ -162,7 +164,7 @@ fn status_line(state: Signal<State>) -> AnyElement {
         .text_color(|| theme().muted_foreground)
         .into_element(),
         State::Available { latest } => {
-            let notice = if latest.legacy_windows {
+            let notice = if latest.is_unsigned_preview() {
                 "未签名预览"
             } else if latest.version.is_prerelease() {
                 "预览 · 签名未核验"
@@ -215,15 +217,7 @@ pub(super) fn current_version() -> Version {
 }
 
 fn installed_version(platform: Option<Platform>, version: &str, build: Option<u64>) -> Version {
-    use xrz_core::update::{Arch, Os};
-    let legacy = matches!(
-        platform,
-        Some(Platform {
-            os: Os::Windows,
-            arch: Arch::X86_64
-        })
-    ) && version == "0.2.0"
-        && build == Some(5);
+    let legacy = platform == Some(WINDOWS_X64) && version == "0.2.0" && build == Some(5);
     Version::parse(if legacy { "0.2.0-preview.1" } else { version }).expect("应用版本号")
 }
 
@@ -369,6 +363,7 @@ mod tests {
         AppRelease {
             version: version(text),
             legacy_windows: false,
+            platform: WINDOWS_X64,
         }
     }
 
@@ -632,7 +627,7 @@ mod tests {
     #[component]
     fn AvailableFixture() -> impl IntoElement {
         let state = signal(State::Available {
-            latest: release("0.2.0"),
+            latest: release("0.3.0-preview.3"),
         });
         let checks = signal(0_u32);
         view()
@@ -651,6 +646,7 @@ mod tests {
     fn available_panel_rechecks_without_allowing_concurrent_checks() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig::new(Root::of::<AvailableFixture>()))
             .map_err(|error| error.to_string())?;
+        app.wait_for_within("v0.3.0-preview.3 · 未签名预览", Duration::from_secs(10))?;
         app.wait_for_within("role:link[打开发布页]", Duration::from_secs(10))?;
         app.wait_for_within("role:button[重新检查]", Duration::from_secs(10))?;
         app.press("role:button[重新检查]")?;

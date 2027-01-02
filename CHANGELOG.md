@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0-preview.3
+
+- Windows x64 unsigned preview (build 11). The portable ZIP includes XUN 0.7.0 and the starter GeoSite database.
+- The main window and Settings now use the NSH TSX interface with the Rust backend. Reopening Settings keeps your drafts and closes the previous error dialog.
+- Resume unfinished routing rules, DNS entries and rule imports after closing Settings. Opening a rule from a node leaves your current edits intact.
+- Review how many selected nodes are outside the current filter before deleting them. Shared QR codes stay hidden until you reveal them each time.
+- Updated the local QR code decoder and its cache dependency.
+- Kernel installation checks the staged copy and cancels if the selected file or destination changes. Normal exit waits for pending file operations to finish.
+- Update checks ignore incomplete uploads. Windows x64 previews are now labeled as unsigned.
+- Restoring the advanced view keeps the window centered. Searching logs with mixed Unicode text no longer risks interrupting the log view.
+
 ## 0.3.0-preview.2
 
 - Windows x64 unsigned preview (build 10). The portable ZIP includes XUN 0.7.0 and the starter GeoSite database.

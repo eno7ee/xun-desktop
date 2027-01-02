@@ -18,10 +18,10 @@ REPO_ID = 1513478049
 API = f"repos/{REPO}"
 WINDOWS = "windows（release 产物 + bundle）"
 MACOS = "macos（bin 构建 + bundle，按需）"
-PUBLISH = "汇总校验并发布"
+PUBLISH_JOBS = {"汇总校验并发布", "校验并发布 Windows 未签名预览版"}
 PLATFORMS = {"windows", "macos", *("linux-" + arch for arch in release.LINUX_ARCHES)}
 JOBS = {
-    "快门（lint + test + wasm）", "windows（测试，门禁）", WINDOWS, MACOS, PUBLISH,
+    "快门（lint + test + wasm）", "windows（测试，门禁）", WINDOWS, MACOS, *PUBLISH_JOBS,
     *(f"linux {arch}（DEB + RPM + AppImage + tar.gz）" for arch in release.LINUX_ARCHES),
 }
 
@@ -62,7 +62,7 @@ def inspect_run(run_id, sha, *, capacity=False):
     check(result["total_count"] == len(result["jobs"]) == len(JOBS) and jobs.keys() == JOBS,
           "incomplete or ambiguous job list")
     for name, job in jobs.items():
-        expected = "skipped" if name == PUBLISH else "success"
+        expected = "skipped" if name in PUBLISH_JOBS else "success"
         if capacity and name == MACOS:
             expected = "cancelled"
         check(job["run_id"] == run_id and job["run_attempt"] == 1 and job["head_sha"] == sha

@@ -119,6 +119,9 @@ kernel_smoke() (
   XUN_INSPECTION_CONTRACT_KERNEL="$binary" cargo nextest run --locked "$@" -p xrz-core --lib \
     --run-ignored only -E 'test(=inspection::tests::pinned_kernel_contract)' \
     --no-tests fail --test-threads 1
+  XUN_INSPECTION_CONTRACT_KERNEL="$binary" cargo nextest run --locked "$@" -p xrz-app --lib \
+    --run-ignored only -E 'test(=updater::tests::pinned_kernel_file_install)' \
+    --no-tests fail --test-threads 1
 )
 
 workflows() {

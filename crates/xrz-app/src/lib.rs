@@ -1474,24 +1474,43 @@ fn main_window_size(mode: xrz_model::ConsoleView) -> (i32, i32) {
 fn observe_main_size(data: DataStore, owns_window: bool) {
     let mode = computed(move || data.console_view());
     let window = nsh_core::element::desktop::current_window();
-    let previous = std::cell::Cell::new(if owns_window {
-        mode.get_untracked()
-    } else {
-        xrz_model::ConsoleView::Default
-    });
+    let initial = mode.get_untracked();
+    let applied = std::cell::Cell::new(owns_window.then_some(initial));
     let anchor = std::cell::Cell::new(None::<MainWindowAnchor>);
     effect(move || {
         let next = mode.get();
-        if previous.replace(next) == next {
+        if applied.get() == Some(next) {
             return;
         }
+        let starting = applied.get().is_none() && next == initial;
+        let state = if starting {
+            window.state()
+        } else {
+            untracked(|| window.state())
+        }
+        .filter(|state| {
+            !state.minimized
+                && state.bounds.size.width.0 > 0.0
+                && state.content_bounds.size.width.0 > 0.0
+        });
+        if starting && state.is_none() {
+            return;
+        }
+        applied.set(Some(next));
         let (bounds, attributes) = desktop_window_policy(main_window_size(next));
         let mut frame = nsh_core::desktop::WindowFrame {
             width: Some(bounds.width),
             animated: Some(false),
             ..Default::default()
         };
-        if let Some(state) = untracked(|| window.state()) {
+        if let Some(state) = state {
+            if starting
+                && (next == xrz_model::ConsoleView::Default
+                    || state.content_bounds.size.width == bounds.width)
+            {
+                window.set(attributes);
+                return;
+            }
             let outer = state.bounds;
             let width =
                 bounds.width.0 + (outer.size.width.0 - state.content_bounds.size.width.0).max(0.0);
@@ -1509,6 +1528,8 @@ fn observe_main_size(data: DataStore, owns_window: bool) {
                 );
                 anchor.set(Some(next_anchor));
                 frame.x = Some(px(x));
+            } else if starting {
+                frame.x = Some(px(outer.origin.x.0 + (outer.size.width.0 - width) * 0.5));
             }
         }
         if os() == nsh_core::platform::Os::Windows {

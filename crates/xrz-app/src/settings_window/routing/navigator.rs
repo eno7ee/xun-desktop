@@ -68,6 +68,7 @@ pub(super) struct Browser {
     query: Signal<String>,
     issues: Memo<Rc<Vec<RuleQualityIssue>>>,
     pub(super) visible: Memo<Vec<usize>>,
+    forms: Stored<super::Forms>,
     details: Signal<bool>,
     preview_open: Signal<bool>,
     preset: Signal<Option<&'static str>>,
@@ -202,6 +203,7 @@ impl Browser {
                     .collect()
             })
         });
+        let forms = draft.forms.get();
         let browser = Self {
             narrow: signal(false),
             geo,
@@ -215,10 +217,15 @@ impl Browser {
             selected: signal(None),
             pending_focus: signal(None),
             search,
-            details: signal(false),
-            preview_open: signal(false),
+            forms: draft.forms,
+            details: forms.details,
+            preview_open: forms.preview,
             preset: signal(None),
         };
+        cleanup(move || {
+            browser.details.try_set(false);
+            browser.preview_open.try_set(false);
+        });
         effect(move || {
             let Some(id) = jump.request.get() else {
                 return;
@@ -363,7 +370,11 @@ impl Browser {
                         .child(compact_button(
                             "查看问题",
                             || true,
-                            move || self.details.set(true),
+                            move || {
+                                if !self.forms.get().busy() {
+                                    self.details.set(true);
+                                }
+                            },
                         ))
                 },
             ))
@@ -412,6 +423,9 @@ impl Browser {
     }
 
     pub(super) fn preview(self, preset: &'static RulePreset, toasts: &Toasts) {
+        if self.forms.get().busy() {
+            return;
+        }
         let mut draft = self.rules.get();
         let result = draft.insert_preset(preset);
         if result.added.is_empty() && result.conflicts.is_empty() {

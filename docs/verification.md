@@ -73,7 +73,7 @@ Windows 的 `windows_registry` 测试会改动当前用户的代理设置，只�
 
 Windows 常规测试保留无内核环境，汇总显式 SKIP 提示（不是 Nextest 的过滤计数）。随后安装固定内核并运行 `sh scripts/ci-local.sh kernel-smoke`。Linux 可在本地复现同组测试，但不覆盖 Windows 原生行为；Unix SIGTERM 退出断言不能当成 Windows `TerminateProcess` 验收。
 
-`kernel-smoke` 核对 `bin/xun`（Windows 为 `bin/xun.exe`）与 `KERNEL_VERSION`，验证 CLI、控制面、启动与节点切换，再单独运行 `xrz-core` 的 `inspection::tests::pinned_kernel_contract`。脚本向该用例传入已核对的绝对路径，不采用外部候选版。缺内核、版本不符、扩展用例零匹配或失败均阻断冒烟。扩展契约覆盖 `capabilities`、`config schema`、`validate --json-v1`、同文件与域名策略变更的 `config diff`、`doctor` 和回环实例 `status`；不替代下方其余候选版验收。
+`kernel-smoke` 核对 `bin/xun`（Windows 为 `bin/xun.exe`）与 `KERNEL_VERSION`，验证 CLI、控制面、启动与节点切换，再分别运行 `xrz-core` 的 `inspection::tests::pinned_kernel_contract` 和 `xrz-app` 的 `updater::tests::pinned_kernel_file_install`。脚本传入已核对的绝对路径，不采用外部候选版。缺内核、版本不符、扩展用例零匹配或失败均阻断冒烟。安装测试在独立目录核对暂存副本的版本探测、首次安装和替换。扩展契约覆盖 `capabilities`、`config schema`、`validate --json-v1`、同文件与域名策略变更的 `config diff`、`doctor` 和回环实例 `status`；不替代下方其余候选版验收。
 
 ### 网络设置验收
 

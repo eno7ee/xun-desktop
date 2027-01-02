@@ -1,6 +1,6 @@
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use nsh_core::time::Instant;
@@ -14,9 +14,23 @@ use crate::session::{KernelSession, StopOutcome};
 pub const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const PROXY_RESTORE_TIMEOUT: Duration = Duration::from_secs(10);
+const INSTALL_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default)]
-pub struct ExitGate(Arc<AtomicBool>);
+pub struct ExitGate(Arc<AtomicU8>);
+
+const EXITING: u8 = 1;
+const INSTALLING: u8 = 2;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct InstallGuard<'a>(&'a AtomicU8);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for InstallGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_and(!INSTALLING, Ordering::SeqCst);
+    }
+}
 
 impl ExitGate {
     pub fn new() -> Self {
@@ -24,15 +38,27 @@ impl ExitGate {
     }
 
     pub fn begin(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.fetch_or(EXITING, Ordering::SeqCst);
     }
 
     pub fn cancel(&self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.fetch_and(!EXITING, Ordering::SeqCst);
     }
 
     pub fn is_exiting(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.load(Ordering::SeqCst) & EXITING != 0
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn begin_install(&self) -> Result<InstallGuard<'_>, String> {
+        self.0
+            .compare_exchange(0, INSTALLING, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| InstallGuard(&self.0))
+            .map_err(|_| "应用正在退出或内核安装尚未完成，已取消本次安装".to_owned())
+    }
+
+    pub(crate) fn installing(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & INSTALLING != 0
     }
 
     pub fn allow_work(&self) -> bool {
@@ -157,6 +183,8 @@ pub struct ExitMachine {
     kernel: KernelStep,
     proxy: ProxyStep,
     started: bool,
+    install_deadline: Option<Instant>,
+    install_timed_out: bool,
 }
 
 impl Default for ExitMachine {
@@ -171,6 +199,8 @@ impl ExitMachine {
             kernel: KernelStep::Idle,
             proxy: ProxyStep::Idle,
             started: false,
+            install_deadline: None,
+            install_timed_out: false,
         }
     }
 
@@ -244,6 +274,14 @@ impl ExitMachine {
 
     pub fn on_timeout(&mut self, now: Instant) -> bool {
         let mut changed = false;
+        if !self.install_timed_out
+            && self
+                .install_deadline
+                .is_some_and(|deadline| now >= deadline)
+        {
+            self.install_timed_out = true;
+            changed = true;
+        }
         if let KernelStep::Running { request, deadline } = self.kernel
             && now >= deadline
         {
@@ -373,7 +411,28 @@ impl ExitMachine {
     }
 
     pub fn can_proceed(&self) -> bool {
-        self.started && self.kernel == KernelStep::Confirmed && self.proxy.is_settled()
+        self.started
+            && !self.installing()
+            && self.kernel == KernelStep::Confirmed
+            && self.proxy.is_settled()
+    }
+
+    pub(crate) fn installing(&self) -> bool {
+        self.install_deadline.is_some()
+    }
+
+    pub(crate) fn install_timed_out(&self) -> bool {
+        self.install_timed_out
+    }
+
+    fn observe_install(&mut self, gate: &ExitGate) {
+        if gate.installing() {
+            self.install_deadline
+                .get_or_insert_with(|| Instant::now() + INSTALL_WAIT_TIMEOUT);
+        } else {
+            self.install_deadline = None;
+            self.install_timed_out = false;
+        }
     }
 
     pub fn needs_attention(&self) -> bool {
@@ -396,7 +455,10 @@ impl ExitMachine {
     }
 
     pub fn force_available(&self) -> bool {
-        self.needs_attention() && (self.retryable() || matches!(self.proxy, ProxyStep::NoSnapshot))
+        self.needs_attention()
+            && (self.install_timed_out
+                || self.retryable()
+                || matches!(self.proxy, ProxyStep::NoSnapshot))
     }
 
     pub fn reset(&mut self) {
@@ -409,6 +471,7 @@ impl ExitMachine {
             kernel,
             proxy,
             started: true,
+            ..Self::new()
         }
     }
 }
@@ -444,6 +507,34 @@ mod machine_tests {
         assert!(machine.on_stop_result(1, &StopOutcome::Confirmed));
         assert_eq!(machine.next_actions(), vec![ExitAction::Proceed]);
         assert!(machine.can_proceed());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn exit_waits_for_the_file_worker_even_after_stop_confirmation() {
+        let gate = ExitGate::new();
+        let worker = gate.clone();
+        let guard = worker.begin_install().unwrap();
+        gate.begin();
+        let mut machine = began(false);
+        machine.observe_install(&gate);
+        machine.on_stop_sent(1, Instant::now());
+        machine.on_stop_result(1, &StopOutcome::Confirmed);
+        assert!(machine.next_actions().is_empty());
+        assert!(!machine.force_available());
+        assert!(machine.on_timeout(Instant::now() + INSTALL_WAIT_TIMEOUT));
+        assert!(machine.force_available());
+        assert!(!machine.retryable());
+        assert!(!machine.can_proceed());
+        gate.cancel();
+        assert!(gate.installing());
+        assert!(gate.begin_install().is_err());
+        gate.begin();
+        drop(guard);
+        assert!(gate.begin_install().is_err());
+        machine.observe_install(&gate);
+        assert!(!machine.force_available());
+        assert_eq!(machine.next_actions(), [ExitAction::Proceed]);
     }
 
     #[test]
@@ -891,6 +982,7 @@ impl ExitFlow {
             || sysproxy.pending
             || proxy.pending().is_some();
         let mut machine = ExitMachine::new();
+        machine.observe_install(&session.exit_gate());
         let actions = machine.begin(proxy_needed);
         self.machine.set(machine);
         self.open.set(true);
@@ -936,6 +1028,7 @@ impl ExitFlow {
         let open = self.open.get();
         if open {
             let mut machine = self.machine.get();
+            machine.observe_install(&session.exit_gate());
             if let Some(request) = machine.pending_request()
                 && let Some(outcome) = session.take_stop_result(request)
             {

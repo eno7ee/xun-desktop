@@ -216,50 +216,58 @@ fn host_menu(
 
 #[derive(Clone, Copy)]
 pub(super) struct HostDialog {
-    open: Signal<bool>,
+    pub(super) open: Signal<bool>,
     editing: Signal<Option<usize>>,
     domain: Signal<String>,
     ips: Signal<String>,
     submitted: Signal<bool>,
+    initial: Stored<(String, String)>,
 }
 
-pub(super) struct HostDialogState {
-    pub(super) dialog: HostDialog,
-    pub(super) open_host: EditHost,
+impl HostDialog {
+    pub(super) fn new() -> Self {
+        Self {
+            open: signal(false),
+            editing: signal(None),
+            domain: signal(String::new()),
+            ips: signal(String::new()),
+            submitted: signal(false),
+            initial: stored(Default::default()),
+        }
+    }
+
+    fn input(self) -> (String, String) {
+        (self.domain.get(), self.ips.get())
+    }
+
+    pub(super) fn changed(self) -> bool {
+        self.input() != self.initial.get()
+    }
 }
 
-pub(super) fn host_dialog_state() -> HostDialogState {
-    let open = signal(false);
-    let editing = signal(None::<usize>);
-    let domain = signal(String::new());
-    let ips = signal(String::new());
-    let submitted = signal(false);
-    let dialog = HostDialog {
-        open,
-        editing,
-        domain,
-        ips,
-        submitted,
-    };
-
-    let open_host = Rc::new(move |existing: Option<(usize, DnsHost)>| {
+pub(super) fn open_host_editor(forms: Stored<super::Forms>) -> EditHost {
+    Rc::new(move |existing| {
+        let forms = forms.get();
+        if forms.busy() {
+            return;
+        }
+        let dialog = forms.host;
         match existing {
             Some((index, host)) => {
-                editing.set(Some(index));
-                domain.set(host.domain);
-                ips.set(host.ips.join(", "));
+                dialog.editing.set(Some(index));
+                dialog.domain.set(host.domain);
+                dialog.ips.set(host.ips.join(", "));
             }
             None => {
-                editing.set(None);
-                domain.set(String::new());
-                ips.set(String::new());
+                dialog.editing.set(None);
+                dialog.domain.set(String::new());
+                dialog.ips.set(String::new());
             }
         }
-        submitted.set(false);
-        open.set(true);
-    }) as EditHost;
-
-    HostDialogState { dialog, open_host }
+        dialog.initial.replace(untracked(|| dialog.input()));
+        dialog.submitted.set(false);
+        dialog.open.set(true);
+    })
 }
 
 pub(super) fn host_dialog(
@@ -273,6 +281,7 @@ pub(super) fn host_dialog(
         domain,
         ips,
         submitted,
+        ..
     } = dialog;
     let title = move || {
         if editing.get().is_some() {

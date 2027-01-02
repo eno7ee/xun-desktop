@@ -13,6 +13,7 @@ import zipfile
 
 import check_nsh_package as nsh
 import geo_assets
+from check_kernel_update import VERSION as KERNEL_VERSION_PATTERN
 from linux_bundle import validate_version
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,8 +67,8 @@ def preflight(root, tag):
     if [p["version"] for p in packages if p["name"] == "xrz-app"] != [version]:
         raise ValueError("Cargo.lock must contain the matching xrz-app version exactly once")
     kernel = (root / "KERNEL_VERSION").read_text().strip()
-    if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", kernel):
-        raise ValueError("invalid KERNEL_VERSION")
+    if not KERNEL_VERSION_PATTERN.fullmatch(kernel):
+        raise ValueError("invalid KERNEL_VERSION: expected X.Y.Z without a v prefix or leading zeros")
     return version
 
 

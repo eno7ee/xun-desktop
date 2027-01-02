@@ -56,7 +56,7 @@ pub(super) fn save_actions(
     } = draft;
     let dirty = {
         let data = data.clone();
-        move || draft.changed(&data.settings())
+        move || draft.config_changed(&data.settings())
     };
     let checking = signal(false);
     let enabled = move || !checking.get();

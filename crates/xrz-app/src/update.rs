@@ -19,11 +19,16 @@ pub(crate) const APP_REPO: &str = "eno7ee/xun-desktop";
 use xrz_model::settings::UpdateChannel;
 
 const WINDOWS_PREVIEW: &str = "windows-v0.2.0-preview.1";
+pub(crate) const WINDOWS_X64: Platform = Platform {
+    os: Os::Windows,
+    arch: xrz_core::update::Arch::X86_64,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AppRelease {
     pub(crate) version: Version,
     pub(crate) legacy_windows: bool,
+    pub(crate) platform: Platform,
 }
 
 impl AppRelease {
@@ -35,6 +40,15 @@ impl AppRelease {
         }
     }
 
+    pub(crate) fn is_unsigned_preview(&self) -> bool {
+        self.platform == WINDOWS_X64
+            && self
+                .version
+                .pre
+                .as_deref()
+                .is_some_and(|pre| pre.starts_with("preview."))
+    }
+
     fn candidate(
         release: &Release,
         prerelease: bool,
@@ -44,7 +58,7 @@ impl AppRelease {
         let tag = &release.latest.tag;
         let legacy_windows = tag == WINDOWS_PREVIEW;
         let raw = if legacy_windows {
-            if platform.os != Os::Windows || platform.arch != xrz_core::update::Arch::X86_64 {
+            if platform != WINDOWS_X64 {
                 return None;
             }
             tag.strip_prefix("windows-")?
@@ -73,6 +87,7 @@ impl AppRelease {
         app_asset_present(&package, &release.latest.assets, platform).then_some(Self {
             version,
             legacy_windows,
+            platform,
         })
     }
 }
@@ -615,6 +630,10 @@ impl From<ReleaseJson> for Release {
         let urls: Vec<(String, String)> = json
             .assets
             .into_iter()
+            .filter(|asset| {
+                asset.state.as_deref() == Some("uploaded")
+                    && asset.size.is_some_and(|size| size > 0)
+            })
             .map(|asset| (asset.name, asset.browser_download_url))
             .collect();
         let latest = LatestRelease {
@@ -1032,6 +1051,8 @@ struct ReleaseJson {
 struct AssetJson {
     name: String,
     browser_download_url: String,
+    state: Option<String>,
+    size: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -1254,8 +1275,8 @@ mod tests {
     fn release_json(base: &str) -> String {
         format!(
             r#"[{{"tag_name":"v0.9.0","assets":[
-                {{"name":"{ASSET}","browser_download_url":"{base}/asset"}},
-                {{"name":"{CHECKSUM}","browser_download_url":"{base}/checksum"}}
+                {{"name":"{ASSET}","browser_download_url":"{base}/asset","state":"uploaded","size":1}},
+                {{"name":"{CHECKSUM}","browser_download_url":"{base}/checksum","state":"uploaded","size":1}}
             ]}}]"#
         )
     }
@@ -1327,8 +1348,12 @@ mod tests {
                 pre["prerelease"] = true.into();
                 let mut partial = newer("7.0.0");
                 partial["assets"].as_array_mut().unwrap().pop();
+                let mut uploading = newer("6.0.0");
+                uploading["assets"][0]["state"] = "starter".into();
+                let mut empty_checksum = newer("5.0.0");
+                empty_checksum["assets"][1]["size"] = 0.into();
                 let other = newer("0.8.0");
-                list.extend([draft, pre, partial, other]);
+                list.extend([draft, pre, partial, uploading, empty_checksum, other]);
                 serde_json::to_string(&list).unwrap()
             }),
         ]);
@@ -1344,6 +1369,23 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn incomplete_kernel_assets_have_no_download_urls() {
+        let mut rows: serde_json::Value =
+            serde_json::from_str(&release_json("https://example.invalid")).unwrap();
+        rows[0]["assets"][0]["size"] = 0.into();
+        rows[0]["assets"][1]["state"] = "starter".into();
+        let json: ReleaseJson = serde_json::from_value(rows[0].take()).unwrap();
+        let release = Release::from(json);
+        assert!(release.latest.assets.is_empty());
+        assert_eq!(release.url(ASSET), None);
+        assert_eq!(release.url(CHECKSUM), None);
+        assert!(matches!(
+            release.decide(None, LINUX),
+            Err(DecisionError::MissingAsset { .. })
+        ));
+    }
+
     fn app_release_row(version: &str, assets: &[&str]) -> serde_json::Value {
         serde_json::json!({
             "tag_name": format!("v{version}"),
@@ -1351,6 +1393,8 @@ mod tests {
                 .iter()
                 .map(|name| serde_json::json!({
                     "name": name,
+                    "state": "uploaded",
+                    "size": 1,
                     "browser_download_url": format!("https://example.invalid/{name}")
                 }))
                 .collect::<Vec<_>>()
@@ -1359,6 +1403,44 @@ mod tests {
 
     fn app_releases(rows: Vec<serde_json::Value>) -> Factory {
         json(move |_| serde_json::to_string(&rows).unwrap())
+    }
+
+    #[test]
+    fn app_check_requires_uploaded_packages_with_positive_sizes() {
+        let package = |version: &str| {
+            app_release_row(
+                version,
+                &[&format!("xun-desktop-{version}-linux-x86_64.deb")],
+            )
+        };
+        let mut uploading = package("5.0.0");
+        uploading["assets"][0]["state"] = "starter".into();
+        let mut empty = package("4.0.0");
+        empty["assets"][0]["size"] = 0.into();
+        let mut negative = package("3.0.0");
+        negative["assets"][0]["size"] = (-1).into();
+        let mut missing_state = package("2.0.0");
+        missing_state["assets"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("state");
+        let mut missing_size = package("1.0.0");
+        missing_size["assets"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("size");
+        let (base, _) = serve(vec![app_releases(vec![
+            uploading,
+            empty,
+            negative,
+            missing_state,
+            missing_size,
+            package("0.9.0"),
+        ])]);
+        assert_eq!(
+            client(&base, None).check_app(LINUX).unwrap(),
+            version("0.9.0")
+        );
     }
 
     #[test]
@@ -1458,6 +1540,7 @@ mod tests {
         let found = c.check_app_channel(windows, preview).unwrap();
         assert_eq!(found.version, version("0.2.0-preview.1"));
         assert_eq!(found.tag(), WINDOWS_PREVIEW);
+        assert!(found.is_unsigned_preview());
         assert!(matches!(
             c.check_app(windows),
             Err(UpdateError::NoRelease { .. })
@@ -1466,14 +1549,37 @@ mod tests {
             c.check_app_channel(LINUX, preview),
             Err(UpdateError::NoRelease { .. })
         ));
-        assert_eq!(
-            c.check_app_channel(windows, preview).unwrap().tag(),
-            "v0.2.0-preview.10"
-        );
-        assert_eq!(
-            c.check_app_channel(windows, preview).unwrap().tag(),
-            "v0.2.0"
-        );
+        let modern = c.check_app_channel(windows, preview).unwrap();
+        assert_eq!(modern.tag(), "v0.2.0-preview.10");
+        assert!(modern.is_unsigned_preview());
+        let stable = c.check_app_channel(windows, preview).unwrap();
+        assert_eq!(stable.tag(), "v0.2.0");
+        assert!(!stable.is_unsigned_preview());
+    }
+
+    #[test]
+    fn rc_and_other_platform_previews_have_unverified_signatures() {
+        for (platform, version, package) in [
+            (WINDOWS_X64, "0.3.0-rc.2", "windows-x86_64.zip"),
+            (LINUX, "0.3.0-preview.3", "linux-x86_64.deb"),
+            (
+                Platform::new(Os::Macos, Arch::Aarch64),
+                "0.3.0-preview.3",
+                "macos-aarch64.zip",
+            ),
+            (
+                Platform::new(Os::Windows, Arch::Aarch64),
+                "0.3.0-preview.3",
+                "windows-aarch64.zip",
+            ),
+        ] {
+            let row = app_release_row(version, &[&format!("xun-desktop-{version}-{package}")]);
+            let json: ReleaseJson = serde_json::from_value(row).unwrap();
+            let app =
+                AppRelease::candidate(&Release::from(json), true, platform, UpdateChannel::Preview)
+                    .unwrap();
+            assert!(!app.is_unsigned_preview(), "{package} {version}");
+        }
     }
 
     #[test]

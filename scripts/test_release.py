@@ -204,9 +204,10 @@ class CandidateTests(CandidateFixture, unittest.TestCase):
         for tag in ("v1.2.4", "v1.2.3-beta", "vfoo"):
             with self.assertRaises(ValueError):
                 release.preflight(self.root, tag)
-        kernel.write_text("latest")
-        with self.assertRaisesRegex(ValueError, "KERNEL_VERSION"):
-            release.preflight(self.root, "")
+        for invalid in ("latest", "v0.4.0", "0.04.0", "0.4.0-preview.1"):
+            kernel.write_text(invalid + "\n")
+            with self.subTest(kernel=invalid), self.assertRaisesRegex(ValueError, "KERNEL_VERSION"):
+                release.preflight(self.root, "")
         kernel.write_text("0.4.0")
         manifest.write_text('[package]\nversion="2.0.0"')
         with self.assertRaisesRegex(ValueError, "versions differ"):

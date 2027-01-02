@@ -331,6 +331,9 @@ case "$FAIL:$1" in check:check|hybrid:test) exit 51 ;; esac
                          "test(=console_stage::previous_running_node_can_be_selected_again_without_reordering_the_library)))")
         self.assertIn("--no-tests", args)
         self.assertEqual(args[args.index("--no-tests") + 1], "fail")
+        install = args.index("test(=updater::tests::pinned_kernel_file_install)")
+        self.assertEqual(args[install - 5:install], ["xrz-app", "--lib", "--run-ignored", "only", "-E"])
+        self.assertEqual(args[install + 1:], ["--no-tests", "fail", "--test-threads", "1"])
 
     def test_kernel_smoke_requires_separate_pinned_inspection(self):
         for system, binary, features in [

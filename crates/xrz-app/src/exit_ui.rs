@@ -161,10 +161,9 @@ fn force_risks(machine: &ExitMachine, busy: bool) -> Vec<&'static str> {
             risks.push("系统代理是否已还原尚未确认。退出会丢失进程内保存的原设置；若仍使用本机代理，可能无法联网。请先核对系统设置，不要关闭其他程序的代理。");
         }
     }
-    if busy {
-        risks.push(
-            "内核安装或更新正在进行；退出后本应用不再跟踪该作业，磁盘上的内核文件可能停在替换中途，旧内核备份仍保留。",
-        );
+    if busy || machine.installing() {
+        risks
+            .push("内核安装或更新正在进行，强制退出可能中断文件替换。请在下次启动时核对内核版本。");
     }
     if risks.is_empty() {
         risks.push("清理尚未全部完成，退出后无法在本应用内继续处理。");
@@ -175,6 +174,8 @@ fn force_risks(machine: &ExitMachine, busy: bool) -> Vec<&'static str> {
 fn results_title(machine: &ExitMachine) -> &'static str {
     if machine.can_proceed() {
         "清理完成，正在退出"
+    } else if machine.install_timed_out() {
+        "等待内核安装结束超时"
     } else if matches!(
         machine.kernel(),
         KernelStep::Failed { .. } | KernelStep::Unknown { .. }
@@ -328,6 +329,8 @@ fn summary(flow: ExitFlow) -> impl IntoElement {
                 "没有原始快照，无法还原原设置。请核对系统代理，避免关闭其他程序的代理。"
             } else if machine.proxy().marker_pending() {
                 "代理步骤仅重试保存状态标记，不会再次修改系统代理。"
+            } else if machine.installing() {
+                "正在等待内核安装完成或取消，文件处理结束后将继续退出。"
             } else {
                 "内核与系统代理各自独立清理；两项完成前不会退出。"
             };

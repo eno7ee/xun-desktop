@@ -266,7 +266,9 @@ pub(super) fn content(
     render: Option<Renderer<DiagnosticTab>>,
 ) -> impl IntoElement {
     let source = use_context::<ReportState>().expect("ReportState").source;
-    provide_context(computed(move || source.capture()));
+    provide_context(report::Overview(computed(move || {
+        (draft.tab.get() == Tab::Overview).then(|| source.capture())
+    })));
     dynamic(move || {
         let tab = draft.tab.get();
         if let Some(render) = &render {
@@ -1189,7 +1191,13 @@ fn highlight_spans(rest: &str, needle: &str) -> Vec<(String, bool)> {
         return vec![(rest.to_owned(), false)];
     }
     let lower = rest.to_lowercase();
-    if lower.len() != rest.len() {
+    if lower.len() != rest.len()
+        || (!rest.is_ascii()
+            && lower
+                .chars()
+                .map(char::len_utf8)
+                .ne(rest.chars().map(char::len_utf8)))
+    {
         return vec![(rest.to_owned(), false)];
     }
     let mut out = Vec::new();
@@ -1376,6 +1384,17 @@ mod tests {
             ]
         );
         assert_eq!(highlight_spans("abc", "İ"), vec![("abc".to_owned(), false)]);
+    }
+
+    #[test]
+    fn highlight_requires_matching_unicode_boundaries_even_when_total_lengths_agree() {
+        let line = "İ中İK";
+        assert_eq!(line.len(), line.to_lowercase().len());
+        assert_eq!(highlight_spans(line, "中"), [(line.to_owned(), false)]);
+        assert_eq!(
+            highlight_spans("错误É", "é"),
+            [("错误".to_owned(), false), ("É".to_owned(), true)]
+        );
     }
 
     #[component]

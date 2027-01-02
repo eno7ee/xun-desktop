@@ -3,6 +3,8 @@
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
+from pathlib import Path
+import re
 import shutil
 import unittest
 from unittest.mock import patch
@@ -14,6 +16,17 @@ from test_release import CandidateFixture
 
 SHA = "a" * 40
 RUN = "/actions/runs/17"
+PUBLISH_JOBS = {"汇总校验并发布", "校验并发布 Windows 未签名预览版"}
+
+
+def workflow_job_names():
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    for name in re.findall(r"^    name: (.+)$", workflow.split("\njobs:\n", 1)[1], re.MULTILINE):
+        if "${{ matrix.arch }}" in name:
+            for arch in ("x86_64", "aarch64"):
+                yield name.replace("${{ matrix.arch }}", arch)
+        else:
+            yield name
 
 
 class ReuseTests(CandidateFixture, unittest.TestCase):
@@ -25,8 +38,8 @@ class ReuseTests(CandidateFixture, unittest.TestCase):
                         status="completed", conclusion="success", run_attempt=1, event="workflow_dispatch",
                         path=".github/workflows/ci.yml", created_at=datetime.now(timezone.utc).isoformat())
         self.jobs = {name: dict(name=name, run_id=17, run_attempt=1, head_sha=SHA, status="completed",
-                                conclusion="skipped" if name == c.PUBLISH else "success", steps=[])
-                     for name in c.JOBS}
+                                conclusion="skipped" if name in PUBLISH_JOBS else "success", steps=[])
+                     for name in workflow_job_names()}
         for job, steps in [
             (c.WINDOWS, ["代码签名（配置了证书时）", "重建归档并核对最终产物"]),
             (c.MACOS, ["代码签名（配置了证书时）", "压缩、公证与装订（配置了公证凭据时）", "打包产物与状态说明"]),
@@ -35,7 +48,7 @@ class ReuseTests(CandidateFixture, unittest.TestCase):
         self.items = []
         self.responses = {
             "/git/ref/heads/main": {"object": {"sha": SHA}}, RUN: self.run,
-            RUN + "/attempts/1/jobs": dict(total_count=7, jobs=list(self.jobs.values())),
+            RUN + "/attempts/1/jobs": dict(total_count=len(self.jobs), jobs=list(self.jobs.values())),
             RUN + "/artifacts": dict(total_count=4, artifacts=self.items),
         }
         self.enterContext(patch.object(c, "api", side_effect=self.responses.__getitem__))
@@ -63,6 +76,7 @@ class ReuseTests(CandidateFixture, unittest.TestCase):
         c.fetch(17, SHA, "1.2.3", self.out)
 
     def test_complete_transfer_rechecks_main_and_assets_without_publishing(self):
+        self.assertCountEqual(workflow_job_names(), c.JOBS)
         self.archives()
         self.fetch()
         self.assertEqual(c.download.call_count, 4)
@@ -72,6 +86,18 @@ class ReuseTests(CandidateFixture, unittest.TestCase):
         self.assertEqual(len(checksums), 8)
         with self.assertRaisesRegex(ValueError, "already exists"):
             self.fetch()
+
+    def test_both_publish_jobs_must_be_present_and_skipped(self):
+        response = self.responses[RUN + "/attempts/1/jobs"]
+        for name in PUBLISH_JOBS:
+            with self.subTest(name=name, conclusion="success"), patch.dict(self.jobs[name], conclusion="success"):
+                with self.assertRaisesRegex(ValueError, "unexpected job"):
+                    self.fetch()
+            remaining = [job for job in response["jobs"] if job["name"] != name]
+            with self.subTest(name=name, missing=True), patch.dict(response, total_count=len(remaining), jobs=remaining):
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    self.fetch()
+        c.download.assert_not_called()
 
     def test_dirty_checkout_does_not_supply_a_candidate_sha(self):
         with patch.object(c.subprocess, "check_output", return_value=b" M nsh.json\n"):

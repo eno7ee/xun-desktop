@@ -327,14 +327,27 @@ pub(in crate::settings_window) fn failure() -> impl IntoElement {
     current_failure(use_context().expect("KernelSession"))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Overview(pub(super) Memo<Option<Snapshot>>);
+
+impl Overview {
+    fn with<T: Default>(self, read: impl FnOnce(&Snapshot) -> T) -> T {
+        self.0
+            .with(|snapshot| snapshot.as_ref().map(read).unwrap_or_default())
+    }
+}
+
 pub(in crate::settings_window) fn probe_group() -> impl IntoElement {
-    let snapshot = use_context::<Memo<Snapshot>>().expect("Snapshot");
+    let snapshot = use_context::<Overview>().expect("Overview");
     setting_group(
         "所选节点",
         "上次检测",
         vec![
             dynamic(move || {
-                snapshot.with(|s| {
+                snapshot.0.with(|snapshot| {
+                    let Some(s) = snapshot else {
+                        return view();
+                    };
                     let probe = &s.probe;
                     let mut panel = view().test_id("diagnostic-probe").flex_col().gap_3();
                     if let Some(stats) = &probe.stats {
@@ -383,7 +396,7 @@ pub(in crate::settings_window) fn session_group(
     draft: super::DiagnosticsDraft,
 ) -> impl IntoElement {
     let tab = draft.tab;
-    let snapshot = use_context::<Memo<Snapshot>>().expect("Snapshot");
+    let snapshot = use_context::<Overview>().expect("Overview");
     setting_group(
         "本次会话",
         "",
@@ -451,7 +464,7 @@ pub(in crate::settings_window) fn session_group(
 }
 
 pub(in crate::settings_window) fn saved_group() -> impl IntoElement {
-    let snapshot = use_context::<Memo<Snapshot>>().expect("Snapshot");
+    let snapshot = use_context::<Overview>().expect("Overview");
     setting_group(
         "已保存配置",
         "",

@@ -4,7 +4,7 @@
 
 ## 发布契约
 
-- 仓库为 `eno7ee/xun`，标签为 `v{semver}`。下载脚本的默认仓库与 `xrz_core::KERNEL_REPO` 保持一致。
+- 仓库为 `eno7ee/xun`，标签为 `v{semver}`。`KERNEL_VERSION` 只写三段数字版本，各段无前导零，不带 `v` 或预发布后缀。下载脚本的默认仓库与 `xrz_core::KERNEL_REPO` 保持一致。
 - 资产名为 `xun-{semver}-{os}-{arch}[.exe]`。目标为 Windows x86_64、macOS aarch64、Linux x86_64 和 aarch64。
 - 每个二进制附有同名 `.sha256`，内容为 `<hex>  <filename>`。先校验摘要，再执行 `--version`，输出应为 `xun {semver}`。运行 `--license` 可查看 MIT 许可全文。
 - 客户端分页读取 GitHub Releases，忽略草稿、预发布和非版本标签，优先选取当前平台二进制及校验文件齐全的最新稳定版。无需令牌；可选 GitHub 令牌用于提高请求限额。
