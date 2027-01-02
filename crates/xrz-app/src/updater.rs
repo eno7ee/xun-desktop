@@ -2118,8 +2118,14 @@ mod tests {
         app.wait_for_within("完成安置决策", std::time::Duration::from_secs(5))
     }
 
-    #[component]
-    fn DownloadCancellation() -> impl IntoElement {
+    #[test]
+    fn cancellation_wins_over_queued_network_errors_only_during_download() {
+        let runtime = nsh_core::element::reactive::Runtime::default();
+        let _entered = runtime.enter();
+        Owner::detached().run(check_download_cancellation);
+    }
+
+    fn check_download_cancellation() {
         let dir = TempDir::new("download-cancellation");
         let data = DataStore::open_in(&dir.0);
         let session = KernelSession::start();
@@ -2218,17 +2224,6 @@ mod tests {
             assert_eq!(updater.phase(), UpdatePhase::Failed { reason });
             assert_eq!(updater.retry(), Some(Retry::Online));
         }
-        text("取消与失败已结算")
-    }
-
-    #[test]
-    fn cancellation_wins_over_queued_network_errors_only_during_download() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        use nsh_testing::Headless;
-
-        let mut app = Headless::start(EngineConfig::new(Root::of::<DownloadCancellation>()))
-            .map_err(|error| error.to_string())?;
-        app.wait_for("取消与失败已结算")
     }
 
     #[component]
