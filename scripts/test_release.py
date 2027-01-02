@@ -92,6 +92,44 @@ class CandidateFixture:
 
 
 class CandidateTests(CandidateFixture, unittest.TestCase):
+    def test_prepare_upload_only_removes_the_platform_source_map(self):
+        self.fixture()
+        for platform in ("windows", "macos"):
+            with self.subTest(platform=platform):
+                folder = self.root / f"xun-desktop-{platform}"
+                original = {path.name: path.read_bytes() for path in folder.iterdir()}
+                source_map = folder / f"XUN Desktop-{platform}.map"
+                source_map.write_bytes(b"source")
+                with self.assertRaisesRegex(ValueError, "unexpected or missing"):
+                    release.verify_candidate(self.root, "1.2.3")
+                extra = folder / "unknown.map"
+                extra.write_bytes(b"extra")
+                with self.assertRaisesRegex(ValueError, "unknown.map"):
+                    release.prepare_upload(folder, platform, "1.2.3", fast=False)
+                self.assertTrue(source_map.exists())
+                extra.unlink()
+                release.prepare_upload(folder, platform, "1.2.3", fast=False)
+                release.prepare_upload(folder, platform, "1.2.3", fast=False)
+                self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, original)
+        release.verify_candidate(self.root, "1.2.3")
+
+    def test_prepare_upload_requires_the_exact_build_mode_and_complete_files(self):
+        self.fixture()
+        for platform in ("windows", "macos"):
+            with self.subTest(platform=platform):
+                folder = self.root / f"xun-desktop-{platform}"
+                marker = folder / "FAST-BUILD.txt"
+                with self.assertRaisesRegex(ValueError, "FAST-BUILD"):
+                    release.prepare_upload(folder, platform, "1.2.3", fast=True)
+                marker.write_bytes(b"fast")
+                with self.assertRaisesRegex(ValueError, "FAST-BUILD"):
+                    release.prepare_upload(folder, platform, "1.2.3", fast=False)
+                release.prepare_upload(folder, platform, "1.2.3", fast=True)
+                self.assertEqual(marker.read_bytes(), b"fast")
+                next(folder.glob("*.zip")).unlink()
+                with self.assertRaisesRegex(ValueError, "unexpected or missing"):
+                    release.prepare_upload(folder, platform, "1.2.3", fast=True)
+
     def test_preview_tag_and_version_must_agree(self):
         release.validate_version("0.2.1-preview.1", "v0.2.1-preview.1")
         for suffix in ("preview", "preview.0", "preview.01", "preview.1.2", "rc.1", "preview.1+build"):
@@ -116,6 +154,10 @@ class CandidateTests(CandidateFixture, unittest.TestCase):
         with self.assertRaises(ValueError):
             release.collect_preview(folder, version)
         extra.unlink()
+        (folder / "XUN Desktop-windows.map").write_bytes(b"source")
+        with self.assertRaisesRegex(ValueError, "XUN Desktop-windows.map"):
+            release.collect_preview(folder, version)
+        release.prepare_upload(folder, "windows", version, fast=False)
         assets = release.collect_preview(folder, version)
         self.assertEqual(len(assets), 4)
         checksums = assets["SHA256SUMS-windows.txt"].read_text().splitlines()

@@ -414,6 +414,8 @@ jobs:
       - name: 重建归档并核对最终产物
         shell: bash
         run: bash scripts/windows-archive.sh
+      - name: 核对 Windows 上传清单并移除 NSH 源码映射
+        run: python3 -B scripts/release.py --prepare-upload windows
       - name: 上传产物
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -548,6 +550,8 @@ jobs:
           SIGNED: ${{ steps.mac_sign.outputs.sign }}
           NOTARIZED: ${{ steps.mac_sign.outputs.notary }}
         run: bash scripts/macos-archive.sh
+      - name: 核对 macOS 上传清单并移除 NSH 源码映射
+        run: python3 -B scripts/release.py --prepare-upload macos
       - name: 上传产物
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -90,6 +90,13 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn("if: steps.win_sign.outputs.present == 'true'", windows)
         self.assertNotIn("refs/heads/main", windows)
 
+    def test_desktop_upload_checks_inventory_after_archiving(self):
+        for platform, job in (("windows", "windows-bundle"), ("macos", "macos")):
+            section = self.workflow.split(f"\n  {job}:\n", 1)[1].split("\n\n  ", 1)[0]
+            prepare = section.index(f"run: python3 -B scripts/release.py --prepare-upload {platform}")
+            self.assertLess(section.index(f"bash scripts/{platform}-archive.sh"), prepare)
+            self.assertLess(prepare, section.index("uses: actions/upload-artifact@"))
+
     def test_preview_requires_both_gates_and_does_not_enter_signed_release(self):
         jobs = self.workflow.split("\njobs:\n", 1)[1]
         sections = re.split(r"^  ([\w-]+):\n", jobs, flags=re.MULTILINE)

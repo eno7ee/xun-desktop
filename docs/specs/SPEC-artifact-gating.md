@@ -15,6 +15,7 @@
 - Linux 检查使用与打包相同的 NSH 版本，构建 `App.tsx` 并检查 `embedded-ui` 编译。`hybrid-tests` 加载同次构建的脚本与能力清单，使用固定内核副本串行验证正式入口；`App.test.tsx` 逐次挂载独立目录。两组测试共用内存代理后端，构建、编译或任一组测试失败时阻止打包。独立 TypeScript 类型检查见[本地验证](../desktop-ui.md)。
 - `windows` 常规测试在 nextest 实际执行阶段启用 `--no-fail-fast`，无重试，完整保留首个及其他失败，并继续以非零退出阻止后续打包。无论成功或失败都写入 Step Summary：失败时只记录失败测试名与汇总，不写入原始未脱敏日志；保留原退出码、tee 错误与现有 SKIP 提示。
 - 正式工作流与独立预览使用 Python UTF-8 模式及 UTF-8 标准流。Windows 在 MSVC 编译前向运行器临时目录实跑 Geo 脚本，以验证基础库和中文输出；打包仍独立校验并注入。传给 Bash 的 Windows 版本号不带换行。
+- Windows 与 macOS 归档后、上传前核对 `bundle/`，只保留本平台独立程序、ZIP 和说明，快速包另须保留 `FAST-BUILD.txt`。NSH 在包旁生成的 `XUN Desktop-windows.map` 或 `XUN Desktop-macos.map` 含应用源码，仅移除对应平台的映射。其他多余文件、缺件或无效文件阻断上传；发布时仍按原清单独立复核。
 - Linux 两种架构的 artifact 分别为 `xun-desktop-linux-x86_64` 和 `xun-desktop-linux-aarch64`，保留 14 天。版本标签在全部平台成功后合并校验清单并发布八个 Linux 包。
 - 不替换打包器，遵守[三平台打包契约](SPEC-nsh-package-migration.md)及[签名与公证规则](../release/signing.md)。macOS 的 `GH_TOKEN` 仅给「核对应用包结构」步骤下载固定内核，不向打包或签名提供全局令牌。
 - 正式包和 Windows 标签预览使用[获准再分发的 Geo 基线](../release/kernel-releases.md#geo-数据再分发检查)。默认校验 `domains.txt` 生成结果、声明与摘要，签名前仅复制 `geosite.dat` 和 `NOTICE.txt` 至 Windows/Linux 的 `bin/geo` 或 macOS 的 `Contents/Resources/geo`。外部双库来源必须另有 `geoip.dat` 及其摘要。归档须与来源逐字节一致且无额外项。独立 NSH 预览不注入外部资源目录。
