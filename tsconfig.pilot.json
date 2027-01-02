@@ -1,0 +1,4 @@
+{
+  "extends": "./.nsh/tsconfig.json",
+  "include": ["ConsolePilot.tsx", "ConsolePilot.test.tsx"]
+}

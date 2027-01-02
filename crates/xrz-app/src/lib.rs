@@ -52,6 +52,8 @@ use crate::updater::{Updater, observe_install_outcome, observe_update_route};
 #[native_module("xun-desktop/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
+    registry.register::<ConsolePilot>();
+    registry.register::<console::ImportNodeButton>();
     registry.tokens_from(app_tokens);
 }
 
@@ -233,6 +235,29 @@ pub(crate) fn mount_services() -> AppServices {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    app_shell(None)
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct ConsoleSlots {
+    pub first_node: Prop<Option<Slot>>,
+}
+
+#[component]
+pub fn ConsolePilot(props: ConsoleSlots) -> impl IntoElement {
+    if !std::env::var_os("XUN_DESKTOP_DATA_DIR")
+        .is_some_and(|dir| std::path::Path::new(&dir).is_absolute())
+    {
+        return text("请将 XUN_DESKTOP_DATA_DIR 设为独立测试目录的绝对路径").into_element();
+    }
+    app_shell(Some(props))
+}
+
+fn app_shell(hosted: Option<ConsoleSlots>) -> AnyElement {
+    let owns_window = hosted.is_none();
+    if let Some(slots) = hosted {
+        provide_context(slots);
+    }
     let services = mount_services();
     report_corrupt_fallbacks(&services.data, &services.toasts, &services.events);
     #[cfg(not(target_arch = "wasm32"))]
@@ -378,7 +403,7 @@ pub fn App() -> impl IntoElement {
                     .child(crate::settings_window::hub()),
             )
     };
-    if is_desktop() {
+    if owns_window && is_desktop() {
         desktop_window("main", initial_size)
             .default_position(nsh_core::desktop::WindowPosition::Center)
             .content(content)

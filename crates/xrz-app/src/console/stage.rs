@@ -484,7 +484,22 @@ fn kernel_maintenance_button(kind: crate::ConnectionMenu) -> nsh_ui::ButtonEleme
     })
 }
 
-fn empty_guidance(open_import: Rc<dyn Fn()>) -> impl IntoElement {
+fn first_node_button(open_import: impl Fn() + 'static) -> impl IntoElement {
+    primary_button("导入节点…", || true, open_import)
+}
+
+#[component]
+pub fn ImportNodeButton() -> impl IntoElement {
+    match use_context::<crate::import_dialog::EditSession>() {
+        Some(editor) => first_node_button(move || editor.begin_import()).into_element(),
+        None => view().hidden().into_element(),
+    }
+}
+
+fn empty_guidance(open_import: Rc<dyn Fn()>) -> AnyElement {
+    if let Some(slot) = use_context::<crate::ConsoleSlots>().and_then(|p| p.first_node.get()) {
+        return slot.element().w_full().into_element();
+    }
     view()
         .test_id("console-empty-guidance")
         .w_full()
@@ -498,7 +513,8 @@ fn empty_guidance(open_import: Rc<dyn Fn()>) -> impl IntoElement {
                 .ui_heading()
                 .text_color(move || theme().foreground),
         )
-        .child(primary_button("导入节点…", || true, move || open_import()))
+        .child(first_node_button(move || open_import()))
+        .into_element()
 }
 
 fn unselected_guidance(nav: Nav) -> impl IntoElement {

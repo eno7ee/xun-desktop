@@ -4,6 +4,7 @@ mod privacy;
 mod signal_strip;
 mod stage;
 mod system_proxy;
+pub(crate) use stage::ImportNodeButton;
 #[cfg(test)]
 pub(crate) use system_proxy::leftover_banner;
 pub use system_proxy::sysproxy_choice;
