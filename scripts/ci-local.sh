@@ -124,7 +124,7 @@ kernel_smoke() (
 workflows() {
   check_mapping
   actionlint
-  for script in scripts/ci-local.sh scripts/build-kernel.sh scripts/fetch-kernel.sh .githooks/pre-push; do
+  for script in scripts/ci-local.sh scripts/build-kernel.sh scripts/fetch-kernel.sh scripts/test-tsx.sh .githooks/pre-push; do
     sh -n "$script"
     shellcheck "$script"
   done
@@ -174,6 +174,7 @@ mapping_rows() {
 | linux 测试（nextest + doc tests，CI 实跑真实内核） | 步骤 `测试（真实内核，集成测试实跑）` | `CARGO_PROFILE_TEST_DEBUG=0 sh scripts/ci-local.sh tests-linux`（先装好内核，否则内核门控测试 SKIP） |
 | wasm 编译检查 | 步骤 `wasm 编译检查` | `sh scripts/ci-local.sh wasm` |
 | Linux 原生后端 | 步骤 `Linux 原生后端编译` | `sh scripts/ci-local.sh linux-native` |
+| TSX 构建与隔离交互 | 步骤 `TSX 混合界面交互` | `sh scripts/test-tsx.sh --ci`（允许 NSH 获取依赖）；离线含本机 TypeScript 检查用 `sh scripts/test-tsx.sh` |
 | 真实内核冒烟 | 步骤 `Windows 真实内核契约与节点切换` | `sh scripts/ci-local.sh kernel-smoke`（需要固定版本内核） |
 | 工作流 | 步骤 `工作流检查` | `sh scripts/ci-local.sh workflows` |
 | Windows Geo 预检与测试（含 xrz-model 文件替换） | job `windows（测试，门禁）` | `PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python3 -B scripts/geo_assets.py --source resources/geo --dest "${RUNNER_TEMP:?}/geo-preflight"`；MSVC 测试需 Windows runner |

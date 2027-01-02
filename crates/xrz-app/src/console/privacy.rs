@@ -118,100 +118,147 @@ fn copy_controls(data: DataStore, session: KernelSession, events: Events) -> imp
 }
 
 pub(super) fn workspace() -> impl IntoElement {
-    let nav = use_context::<Nav>().expect("Nav");
-    let data = use_context::<DataStore>().expect("DataStore");
-    let session = use_context::<KernelSession>().expect("KernelSession");
-    let events = use_context::<Events>().expect("Events");
-    let label = data.clone();
-    let logs = session.clone();
-    let exit = element_ref();
-    let viewport = signal(0.0_f32);
-    announce_for_accessibility("已开启隐私显示，节点详情和通知已隐藏");
-    after_answer(move || exit.focus());
-    let content = view()
+    frame(
+        content()
+            .child(header())
+            .child(connection())
+            .child(summary())
+            .child(warning()),
+    )
+}
+
+pub(super) fn register(registry: &mut Registry) {
+    registry
+        .register::<PrivateHeader>()
+        .register::<PrivateConnection>()
+        .register::<PrivateSummary>()
+        .register::<PrivateWarning>();
+}
+
+#[component]
+pub fn PrivateHeader() -> impl IntoElement {
+    header()
+}
+
+#[component]
+pub fn PrivateConnection() -> impl IntoElement {
+    connection()
+}
+
+#[component]
+pub fn PrivateSummary() -> impl IntoElement {
+    summary()
+}
+
+#[component]
+pub fn PrivateWarning() -> impl IntoElement {
+    warning()
+}
+
+pub(super) fn content() -> View {
+    view()
         .test_id("private-content")
         .w_full()
         .max_w(px(CONTENT_MAX_W))
         .px(px(WORKSPACE_INSET))
         .flex_col()
         .gap_3()
+}
+
+fn header() -> impl IntoElement {
+    let nav = use_context::<Nav>().expect("Nav");
+    let exit = element_ref();
+    announce_for_accessibility("已开启隐私显示，节点详情和通知已隐藏");
+    after_answer(move || exit.focus());
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(icon_dynamic(
+            IconName::Privacy,
+            18.0,
+            crate::ui::accent::accent_primary,
+        ))
+        .child(text("隐私显示").ui_heading().flex_1())
+        .child(
+            compact_button("退出隐私显示", || true, move || nav.set_sharing(false))
+                .element_ref(&exit)
+                .test_id("leave-share-view"),
+        )
+}
+
+fn connection() -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let label = data.clone();
+    card()
+        .w_full()
+        .flex_col()
         .child(
             view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(icon_dynamic(
-                    IconName::Privacy,
-                    18.0,
-                    crate::ui::accent::accent_primary,
-                ))
-                .child(text("隐私显示").ui_heading().flex_1())
-                .child(
-                    compact_button("退出隐私显示", || true, move || nav.set_sharing(false))
-                        .element_ref(&exit)
-                        .test_id("leave-share-view"),
-                ),
+                .p_4()
+                .rounded_t(|| px(crate::ui::radius_card() - 1.0))
+                .bg(|| crate::ui::accent::accent_primary().opacity(0.10))
+                .child(stage::private_state_block(session.clone(), data.clone())),
         )
         .child(
-            card()
-                .w_full()
-                .flex_col()
-                .child(
-                    view()
-                        .p_4()
-                        .rounded_t(|| px(crate::ui::radius_card() - 1.0))
-                        .bg(|| crate::ui::accent::accent_primary().opacity(0.10))
-                        .child(stage::private_state_block(session.clone(), data.clone())),
-                )
-                .child(
-                    view()
-                        .w_full()
-                        .p_4()
-                        .flex_col()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            text(move || identity(&label))
-                                .test_id("private-node-label")
-                                .ui_title()
-                                .text_center(),
-                        )
-                        .child(crate::ui::meta_text("节点名称、地址和连接参数已隐藏")),
-                )
-                .child(traffic_tape::panel())
-                .child(view().h_3()),
-        )
-        .child(
-            card()
+            view()
                 .w_full()
                 .p_4()
                 .flex_col()
-                .gap_3()
+                .items_center()
+                .gap_1()
                 .child(
-                    view()
-                        .w_full()
-                        .flex_col()
-                        .gap_1()
-                        .child(text("诊断摘要").ui_section())
-                        .child(
-                            text(move || diagnostics(&logs, events))
-                                .ui_hint()
-                                .tabular_nums()
-                                .text_color(|| theme().muted_foreground),
-                        ),
+                    text(move || identity(&label))
+                        .test_id("private-node-label")
+                        .ui_title()
+                        .text_center(),
                 )
-                .child(crate::ui::hairline())
-                .child(copy_controls(data, session, events)),
+                .child(crate::ui::meta_text("节点名称、地址和连接参数已隐藏")),
         )
+        .child(traffic_tape::panel())
+        .child(view().h_3())
+}
+
+fn summary() -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let events = use_context::<Events>().expect("Events");
+    let logs = session.clone();
+    card()
+        .w_full()
+        .p_4()
+        .flex_col()
+        .gap_3()
         .child(
             view()
-                .test_id("private-warning")
                 .w_full()
-                .child(crate::ui::meta_text(
-                    "日志正文、通知和设置已隐藏。复制原文会将完整内容写入剪贴板。",
-                )),
-        );
+                .flex_col()
+                .gap_1()
+                .child(text("诊断摘要").ui_section())
+                .child(
+                    text(move || diagnostics(&logs, events))
+                        .ui_hint()
+                        .tabular_nums()
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(crate::ui::hairline())
+        .child(copy_controls(data, session, events))
+}
+
+fn warning() -> impl IntoElement {
+    view()
+        .test_id("private-warning")
+        .w_full()
+        .child(crate::ui::meta_text(
+            "日志正文、通知和设置已隐藏。复制原文会将完整内容写入剪贴板。",
+        ))
+}
+
+pub(super) fn frame(content: View) -> impl IntoElement {
+    let viewport = signal(0.0_f32);
     view()
         .test_id("private-workspace")
         .flex_1()

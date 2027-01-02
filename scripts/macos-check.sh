@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-python3 -B scripts/check_nsh_package.py --target macos --out bundle \
+python3 -B scripts/check_nsh_package.py --target macos --out bundle --embedded-ui .nsh/desktop-ui \
   --cargo-manifest crates/xrz-app/Cargo.toml
 app="bundle/XUN Desktop.app"
 file "$app/Contents/MacOS/XUNDesktop" | grep 'Mach-O'

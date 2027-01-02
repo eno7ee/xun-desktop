@@ -19,6 +19,7 @@ sh scripts/ci-local.sh focus crates/xrz-app/tests/console/console_stage.rs singl
 
 - `sh scripts/ci-local.sh docs`：当前状态文档日期与仓内链接。链接检查覆盖已跟踪及未被 Git 忽略的未跟踪 Markdown，被忽略的文件不检查。`workflows`：步骤映射、actionlint、Shell 语法与 ShellCheck。Linux CI 使用固定摘要的 actionlint 和 ShellCheck；本地使用 PATH，不自动安装。
 - `sh scripts/ci-local.sh push` 用于日常代码；`all` 另做 Windows release 资源交叉验收。用 `sh scripts/ci-local.sh repro` 查各项复现命令。`linux-native` 需要 GTK 4.14+、WebKitGTK 6.0、Clang 开发依赖。`linux-bundle` 独立运行。
+- [混合界面](desktop-ui.md)或原生导出变更另跑 `sh scripts/test-tsx.sh`，覆盖 `App.tsx` 构建、内嵌入口编译、TypeScript 与隔离交互。Windows 和 macOS 的独立程序另在空目录核对，不依赖 `nsh/` 即可打开主窗口及设置。
 - 仓库提供 `.githooks/pre-push`。先用 `git config --get core.hooksPath` 和 `git rev-parse --git-path hooks/pre-push` 核对已有 Hook；确认可以切换后，执行 `git config --local core.hooksPath .githooks`。该配置对仓库内所有 Hook 生效，不合并旧 Hook。用 `git config --local --unset core.hooksPath` 撤销本地覆盖（先前有自定义路径时还原原值）。
 - Hook 只验证当前检出的提交，拒绝有已跟踪差异的推送。纯 Markdown 走 `docs`，日常代码走 `push`，版本标签、新引用、比较基线缺失、`KERNEL_VERSION`、资源、工作流和发行/打包脚本变更走 `all`。不能确定覆盖范围时手动跑 `all`。
 - 直接推送分支（包括 `main`）不触发远程 CI。若分支已有 PR，更新 PR 仍触发 `pull_request` 检查，包括纯文档改动。同一 PR 的新运行会取消进行中的旧运行。
@@ -66,7 +67,7 @@ Windows 的 `windows_registry` 测试会改动当前用户的代理设置，只�
 
 `sh scripts/ci-local.sh cross-windows` 单独编译 `xrz-core` 的 Windows 测试，检查其 Windows API 依赖是否完整，再执行应用与系统代理的交叉 Clippy。单独编译可发现联合构建时由其他包启用的依赖特性。真实内核契约由 Windows 原生门禁执行。
 
-`xrz-core` 的 `contract`、`e2e` 和 `kernel_process` 共用回环端口夹具。同一配置的端口同时预留，Nextest 在 `kernel-ports` 组内串行运行这些测试。测试进程释放端口到内核绑定之间，其他进程仍可能抢占；遇到冲突保留报错，不自动重试。
+`xrz-core` 的 `contract`、`e2e`、`kernel_process` 和 `xrz-app` 控制台中启动真实内核的用例在 Nextest 的 `kernel-ports` 组内串行运行。用 `cargo nextest show-config test-groups --locked --no-default-features -p xrz-app --test console` 核对分组。同一配置的端口同时预留，测试进程释放端口到内核绑定之间，其他进程仍可能抢占；遇到冲突保留报错，不自动重试。
 
 运行内核门控测试前，使用 `sh scripts/fetch-kernel.sh` 将固定内核安装到仓库根 `bin/`。凭据、稳定版检查和升级流程见[内核发布通道](release/kernel-releases.md)。缺少内核时应报告显式 SKIP 的范围。
 

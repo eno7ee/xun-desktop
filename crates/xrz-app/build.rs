@@ -25,6 +25,15 @@ fn main() {
     let major = env!("CARGO_PKG_VERSION_MAJOR");
     let minor = env!("CARGO_PKG_VERSION_MINOR");
     let patch = env!("CARGO_PKG_VERSION_PATCH");
+    let (binary, build) = if env::var_os("CARGO_FEATURE_EMBEDDED_UI").is_some() {
+        println!("cargo:rerun-if-changed=../../nsh.json");
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../nsh.json")).expect("应用清单");
+        let build = u16::try_from(config["build"].as_u64().expect("构建号")).expect("文件版本");
+        (APP_NAME, build)
+    } else {
+        (APP_BINARY, 0)
+    };
 
     let source = format!(
         "#define VOS_NT_WINDOWS32 0x00040004L\n\
@@ -33,7 +42,7 @@ fn main() {
          1 ICON \"{icon}\"\n\
          \n\
          1 VERSIONINFO\n\
-         FILEVERSION {major},{minor},{patch},0\n\
+         FILEVERSION {major},{minor},{patch},{build}\n\
          PRODUCTVERSION {major},{minor},{patch},0\n\
          FILEOS VOS_NT_WINDOWS32\n\
          FILETYPE VFT_APP\n\
@@ -45,8 +54,8 @@ fn main() {
          VALUE \"CompanyName\", \"{APP_NAME}\"\n\
          VALUE \"FileDescription\", \"{APP_NAME}\"\n\
          VALUE \"FileVersion\", \"{version}\"\n\
-         VALUE \"InternalName\", \"{APP_BINARY}\"\n\
-         VALUE \"OriginalFilename\", \"{APP_BINARY}.exe\"\n\
+         VALUE \"InternalName\", \"{binary}\"\n\
+         VALUE \"OriginalFilename\", \"{binary}.exe\"\n\
          VALUE \"ProductName\", \"{APP_NAME}\"\n\
          VALUE \"ProductVersion\", \"{version}\"\n\
          END\n\

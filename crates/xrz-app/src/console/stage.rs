@@ -1,6 +1,7 @@
 mod receipt;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stability_tests;
+use super::desktop::{ContentProps, StageProps};
 use receipt::fact_latency;
 use std::rc::Rc;
 
@@ -112,7 +113,16 @@ pub fn stage(
                 .w_full()
                 .flex_row()
                 .justify_center()
-                .child(choices()),
+                .child(
+                    match use_context::<StageProps>().and_then(|p| p.choices.get()) {
+                        Some(slot) => slot
+                            .element()
+                            .w_full()
+                            .max_w(px(STAGE_MAIN_W))
+                            .into_element(),
+                        None => choices().into_element(),
+                    },
+                ),
         )
 }
 
@@ -157,7 +167,12 @@ fn stage_main(
                             )
                         }
                     })
-                    .otherwise(move || profile_surface(stats_open)),
+                    .otherwise(move || {
+                        match use_context::<StageProps>().and_then(|p| p.profile.get()) {
+                            Some(slot) => slot.element().w_full().into_element(),
+                            None => profile_surface(stats_open).into_element(),
+                        }
+                    }),
                 )
                 .child({
                     #[cfg(not(target_arch = "wasm32"))]
@@ -497,7 +512,7 @@ pub fn ImportNodeButton() -> impl IntoElement {
 }
 
 fn empty_guidance(open_import: Rc<dyn Fn()>) -> AnyElement {
-    if let Some(slot) = use_context::<crate::ConsoleSlots>().and_then(|p| p.first_node.get()) {
+    if let Some(slot) = use_context::<StageProps>().and_then(|p| p.first_node.get()) {
         return slot.element().w_full().into_element();
     }
     view()
@@ -1032,8 +1047,6 @@ fn copy_address_chip(address: String, toasts: &Toasts) -> impl IntoElement {
 }
 
 fn facts_group(stats_open: Signal<Option<bool>>) -> impl IntoElement {
-    let ports = local_ports();
-    let nav = use_context::<Nav>().expect("Nav");
     view()
         .test_id("console-facts")
         .w_full()
@@ -1041,15 +1054,87 @@ fn facts_group(stats_open: Signal<Option<bool>>) -> impl IntoElement {
         .gap_1()
         .child(fact_latency())
         .child(super::traffic_tape::panel())
-        .child(collapsible_section(
-            "console-section-stats",
-            "console-section-stats-head",
-            "本地端口",
-            stats_open,
-            move || port_summary(ports),
-            move || port_edit(ports, nav),
-            move || fact_ports(ports),
-        ))
+        .child(port_section(stats_open))
+}
+
+fn port_section(stats_open: Signal<Option<bool>>) -> impl IntoElement {
+    let ports = local_ports();
+    let nav = use_context::<Nav>().expect("Nav");
+    collapsible_section(
+        "console-section-stats",
+        "console-section-stats-head",
+        "本地端口",
+        stats_open,
+        move || port_summary(ports),
+        move || port_edit(ports, nav),
+        move || fact_ports(ports),
+    )
+}
+
+pub(super) fn register(registry: &mut Registry) {
+    registry
+        .register::<CurrentNode>()
+        .register::<ProbeReceipt>()
+        .register::<TrafficTape>()
+        .register::<LocalListeners>()
+        .register::<ProxyWarning>()
+        .register::<ChoiceCard>()
+        .register::<RoutingChoice>()
+        .register::<ChoiceDivider>()
+        .register::<SystemProxyChoice>();
+}
+
+#[component]
+pub fn CurrentNode() -> impl IntoElement {
+    node_identity()
+}
+
+#[component]
+pub fn ProbeReceipt() -> impl IntoElement {
+    fact_latency()
+}
+
+#[component]
+pub fn TrafficTape() -> impl IntoElement {
+    super::traffic_tape::panel()
+}
+
+#[component]
+pub fn LocalListeners() -> impl IntoElement {
+    port_section(
+        use_context::<super::PortDisclosure>()
+            .expect("PortDisclosure")
+            .0,
+    )
+}
+
+#[component]
+pub fn ProxyWarning() -> impl IntoElement {
+    super::system_proxy::leftover_banner(use_context().expect("ProxyService"))
+}
+
+#[component]
+pub fn ChoiceCard(props: ContentProps) -> impl IntoElement {
+    card()
+        .w_full()
+        .flex_col()
+        .overflow_hidden()
+        .child(props.children)
+}
+
+#[component]
+pub fn RoutingChoice() -> impl IntoElement {
+    routing_control()
+}
+
+#[component]
+pub fn ChoiceDivider() -> impl IntoElement {
+    crate::ui::divider()
+}
+
+#[component]
+pub fn SystemProxyChoice() -> impl IntoElement {
+    super::sysproxy_choice()
 }
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -1430,13 +1515,13 @@ fn choices() -> impl IntoElement {
                 .w_full()
                 .flex_col()
                 .overflow_hidden()
-                .child(routing_choice())
+                .child(routing_control())
                 .child(crate::ui::divider())
                 .child(super::sysproxy_choice()),
         )
 }
 
-fn routing_choice() -> impl IntoElement {
+fn routing_control() -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
     let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");

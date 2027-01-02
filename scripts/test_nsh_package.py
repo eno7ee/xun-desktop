@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +12,50 @@ import nsh_package
 
 
 class NshPackageTests(unittest.TestCase):
+    def test_release_embeds_current_tsx_before_signing(self):
+        for platform in ("windows", "macos"):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                config = json.loads(Path("nsh.json").read_text())
+                if platform == "windows":
+                    dest = root / "XUN Desktop/XUN Desktop.exe"
+                    resources = dest.parent / "nsh"
+                    binary = "xrz-app.exe"
+                else:
+                    dest = root / "XUN Desktop.app/Contents/MacOS/XUNDesktop"
+                    resources = dest.parent.parent / "Resources/nsh"
+                    binary = "xrz-app"
+                dest.parent.mkdir(parents=True)
+                dest.write_bytes(b"runner")
+                resources.mkdir(parents=True)
+                (resources / "app.json").write_text(json.dumps(config))
+                (resources / "bundle.nshc").write_bytes(b"bytecode")
+                policy = json.dumps(config["capabilities"]).encode()
+                (resources / "capabilities.json").write_bytes(policy)
+                ui = root / "ui"
+                ui.mkdir()
+                (ui / "bundle.js").write_bytes(b"import 'nsh';")
+                (ui / "capabilities.json").write_bytes(policy)
+                runner = root / "runner" / binary
+                runner.parent.mkdir()
+                env = {"CARGO_TARGET_DIR": str(root)}
+                with patch.object(nsh_package, "package") as build:
+                    runner.write_bytes(b"previous build")
+                    with self.assertRaisesRegex(nsh_package.checker.CheckError, "bundle.js"):
+                        nsh_package.install_embedded_runner(platform, root, ui, env)
+                    self.assertEqual(dest.read_bytes(), b"runner")
+                    runner.write_bytes(b"import 'nsh';" + policy)
+                    nsh_package.install_embedded_runner(platform, root, ui, env)
+                    self.assertEqual(dest.read_bytes(), runner.read_bytes())
+                    self.assertIn("--release", build.call_args_list[-2].args[0])
+                    command, variables = build.call_args.args
+                    self.assertIn("--locked", command)
+                    self.assertIn("embedded-ui", command)
+                    self.assertEqual(variables["XRZ_UI_SOURCE"], str(ui / "bundle.js"))
+                    (ui / "capabilities.json").write_bytes(b"{}")
+                    with self.assertRaisesRegex(nsh_package.checker.CheckError, "capabilities"):
+                        nsh_package.install_embedded_runner(platform, root, ui, env)
+
     def test_only_manual_fast_build_overrides_runner(self):
         for event in ("workflow_dispatch", "push"):
             env = nsh_package.build_env({"GITHUB_EVENT_NAME": event, "FAST_BUILD": "false"})

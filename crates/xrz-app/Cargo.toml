@@ -14,6 +14,7 @@ repository = "https://github.com/eno7ee/xun-desktop"
 # 引用 linux-only 可选依赖，在 windows/macos 上启用即硬错误。
 default = ["app-bin"]
 app-bin = ["dep:env_logger"]
+embedded-ui = ["app-bin", "nsh-platform-linux?/js", "nsh-platform-windows/js", "nsh-platform-macos/js"]
 # Linux 宿主窗口后端（GTK 4）：仅 Linux 上显式启用（--features
 # platform-linux）；本机不作为运行载体。
 platform-linux = ["dep:nsh-platform-linux"]
@@ -27,6 +28,7 @@ required-features = ["app-bin"]
 # Windows 图标 + VERSIONINFO：build.rs 按应用版本生成 .rc 并在 Windows
 # 目标上用工具链的 rc/windres 编译（非 Windows 目标直接跳过）。
 embed-resource = "3"
+serde_json = "1"
 
 [dependencies]
 xrz-core = { path = "../xrz-core" }

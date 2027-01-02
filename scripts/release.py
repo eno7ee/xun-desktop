@@ -148,6 +148,7 @@ def verify_windows(directory, version, source_geo):
         "XUN Desktop/README.txt": assets["README-windows.txt"],
         **win_geo,
     }, ["XUN Desktop/bin/xun.exe", "XUN Desktop/nsh/app.json",
+        "XUN Desktop/nsh/bundle.nshc", "XUN Desktop/nsh/capabilities.json",
         "XUN Desktop/LICENSE.txt", "XUN Desktop/Geist-OFL.txt"],
         forbidden={"xun desktop-setup.exe"})
     return assets
@@ -207,6 +208,9 @@ def verify_candidate(root, version):
         "XUN Desktop.app/Contents/Resources/Geist-OFL.txt",
         "XUN Desktop.app/Contents/Info.plist",
         "XUN Desktop.app/Contents/Resources/AppIcon.icns",
+        "XUN Desktop.app/Contents/Resources/nsh/app.json",
+        "XUN Desktop.app/Contents/Resources/nsh/bundle.nshc",
+        "XUN Desktop.app/Contents/Resources/nsh/capabilities.json",
     ], forbidden=set(KERNEL_NAMES), allowed={MAC_HELPER})
     with zipfile.ZipFile(assets[mac + ".zip"]) as archive:
         if not (archive.getinfo(MAC_HELPER).external_attr >> 16) & 0o111:

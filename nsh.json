@@ -27,5 +27,5 @@
     "closeOnPress": false
   },
   "rust": "crates/xrz-app",
-  "root": "App"
+  "entry": "App.tsx"
 }

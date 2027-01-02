@@ -52,8 +52,15 @@ use crate::updater::{Updater, observe_install_outcome, observe_update_route};
 #[native_module("xun-desktop/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
-    registry.register::<ConsolePilot>();
-    registry.register::<console::ImportNodeButton>();
+    registry.register::<Desktop>();
+    registry.register::<SettingsWindow>();
+    registry.register::<ui::toast::ErrorRecords>();
+    registry.register::<ui::toast::CloseRecords>();
+    exit_ui::register(registry);
+    quick_switch::register(registry);
+    console::register(registry);
+    import_dialog::register(registry);
+    settings_window::register(registry);
     registry.tokens_from(app_tokens);
 }
 
@@ -149,7 +156,9 @@ pub(crate) fn mount_services() -> AppServices {
     });
     let nav = Nav::new();
     provide_context(nav);
-    let data = DataStore::open();
+    let data = use_context::<IsolatedData>()
+        .map(|dir| DataStore::open_in(&dir.0))
+        .unwrap_or_else(DataStore::open);
     provide_context(data.clone());
     crate::ui::accent::mount_theme(data.clone());
     crate::ui::fonts::mount_fonts(data.clone());
@@ -239,25 +248,53 @@ pub fn App() -> impl IntoElement {
 }
 
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct ConsoleSlots {
-    pub first_node: Prop<Option<Slot>>,
+pub struct DesktopProps {
+    #[prop(default)]
+    pub isolated: Prop<bool>,
+    pub render_shortcuts: Prop<Option<Renderer<quick_switch::Shortcuts>>>,
+    pub children: Prop<Children>,
+}
+
+#[derive(Debug, Clone, PartialEq, Event)]
+pub enum DesktopEvent {
+    #[args(sharing, advanced, populated)]
+    Presentation(bool, bool, bool),
+}
+
+#[derive(Clone)]
+struct IsolatedData(std::path::PathBuf);
+
+#[component]
+pub fn Desktop(props: DesktopProps, cx: Scope<DesktopEvent>) -> impl IntoElement {
+    if props.isolated.get_untracked() {
+        let Some(root) = std::env::var_os("XUN_DESKTOP_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+        else {
+            return text("请将 XUN_DESKTOP_DATA_DIR 设为独立测试目录的绝对路径").into_element();
+        };
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = root.join(format!("test-{}-{id}", std::process::id()));
+        if std::fs::create_dir(&dir).is_err() {
+            return text("无法创建独立测试目录").into_element();
+        }
+        provide_context(IsolatedData(dir));
+    }
+    provide_context(props.render_shortcuts);
+    app_shell(Some((props.children, cx)))
 }
 
 #[component]
-pub fn ConsolePilot(props: ConsoleSlots) -> impl IntoElement {
-    if !std::env::var_os("XUN_DESKTOP_DATA_DIR")
-        .is_some_and(|dir| std::path::Path::new(&dir).is_absolute())
-    {
-        return text("请将 XUN_DESKTOP_DATA_DIR 设为独立测试目录的绝对路径").into_element();
-    }
-    app_shell(Some(props))
+pub fn SettingsWindow(props: settings_window::SettingsSlots) -> impl IntoElement {
+    let toasts = use_context::<Toasts>().expect("Toasts").for_window();
+    provide_context(toasts);
+    provide_context(props);
+    settings_window::hub()
 }
 
-fn app_shell(hosted: Option<ConsoleSlots>) -> AnyElement {
+fn app_shell(hosted: Option<(Prop<Children>, Scope<DesktopEvent>)>) -> AnyElement {
     let owns_window = hosted.is_none();
-    if let Some(slots) = hosted {
-        provide_context(slots);
-    }
     let services = mount_services();
     report_corrupt_fallbacks(&services.data, &services.toasts, &services.events);
     #[cfg(not(target_arch = "wasm32"))]
@@ -274,6 +311,22 @@ fn app_shell(hosted: Option<ConsoleSlots>) -> AnyElement {
     let draft_data = services.data.clone();
     let editor = crate::import_dialog::EditSession::new();
     provide_context(editor);
+    if let Some((_, cx)) = hosted {
+        console::mount();
+        let nav = services.nav;
+        let data = services.data.clone();
+        let presentation = computed(move || {
+            (
+                nav.sharing(),
+                data.console_view() == xrz_model::ConsoleView::Advanced,
+                !data.nodes().is_empty(),
+            )
+        });
+        effect(move || {
+            let (sharing, advanced, populated) = presentation.get();
+            cx.emit(DesktopEvent::Presentation(sharing, advanced, populated));
+        });
+    }
     exit_flow.watch_drafts(std::rc::Rc::new(move || {
         let mut scopes = editor.unsaved();
         let settings = drafts.unsaved(&draft_data);
@@ -373,35 +426,38 @@ fn app_shell(hosted: Option<ConsoleSlots>) -> AnyElement {
     let initial_size = main_window_size(services.data.console_view());
     let content = move || {
         if is_desktop() {
-            observe_main_size(services.data.clone());
+            observe_main_size(services.data.clone(), owns_window);
         }
         let records = services.toasts.clone();
-        view()
+        let root = view()
             .ui_font()
             .flex_1()
             .flex_col()
             .bg(move || theme().background)
             .text_color(move || theme().foreground)
-            .child(capture_main_window())
-            .child(when(
-                move || !nav.sharing(),
-                move || records.record_panel().into_element(),
-            ))
-            .child(
-                view()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(crate::console::console_root())
-                    .child(crate::exit_ui::exit_dialog(
-                        &exit_flow,
-                        &services.session,
-                        &services.proxy,
-                        &services.data,
-                    ))
-                    .child(crate::settings_window::hub()),
-            )
+            .child(capture_main_window());
+        if let Some((children, _)) = hosted {
+            return root.child(children);
+        }
+        root.child(when(
+            move || !nav.sharing(),
+            move || records.record_panel().into_element(),
+        ))
+        .child(
+            view()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(crate::console::console_root())
+                .child(crate::exit_ui::exit_dialog(
+                    &exit_flow,
+                    &services.session,
+                    &services.proxy,
+                    &services.data,
+                ))
+                .child(crate::settings_window::hub()),
+        )
     };
     if owns_window && is_desktop() {
         desktop_window("main", initial_size)
@@ -1404,10 +1460,14 @@ fn main_window_size(mode: xrz_model::ConsoleView) -> (i32, i32) {
     }
 }
 
-fn observe_main_size(data: DataStore) {
+fn observe_main_size(data: DataStore, owns_window: bool) {
     let mode = computed(move || data.console_view());
     let window = nsh_core::element::desktop::current_window();
-    let previous = std::cell::Cell::new(mode.get_untracked());
+    let previous = std::cell::Cell::new(if owns_window {
+        mode.get_untracked()
+    } else {
+        xrz_model::ConsoleView::Default
+    });
     let anchor = std::cell::Cell::new(None::<MainWindowAnchor>);
     effect(move || {
         let next = mode.get();
@@ -2198,6 +2258,16 @@ mod connection_menu_tests {
 
 #[cfg(test)]
 mod nsh_config_tests {
+    #[test]
+    fn packages_the_desktop_entry_with_native_components() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../../nsh.json")).expect("nsh.json");
+        assert_eq!(config["entry"], "App.tsx");
+        assert_eq!(config["rust"], "crates/xrz-app");
+        assert!(config.get("root").is_none());
+        assert!(!include_str!("../../../App.tsx").is_empty());
+    }
+
     #[test]
     fn grants_the_main_window_beside_the_settings_dialog() {
         let config: serde_json::Value =

@@ -13,44 +13,56 @@ const PROJECT_URL: &str = "https://github.com/eno7ee/xun-desktop";
 const ISSUES_URL: &str = "https://github.com/eno7ee/xun-desktop/issues";
 
 pub fn about_section() -> impl IntoElement {
-    let details = signal(false);
-    #[cfg(not(target_arch = "wasm32"))]
-    let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
-
     super::shared::section_scroll(vec![
-        group_surface()
-            .p(px(crate::ui::CONTENT_INSET))
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .child(brand_face())
-            .child(app_version())
-            .into_element(),
+        identity().into_element(),
         #[cfg(not(target_arch = "wasm32"))]
-        client_update::section(&session).into_element(),
-        setting_group(
-            "项目与反馈",
-            "",
-            vec![setting_row("GitHub", links_row(), "").into_element()],
-        )
-        .into_element(),
-        view()
-            .items_start()
-            .gap_2()
-            .child(crate::ui::disclosure_button("软件信息与字体许可", details))
-            .child(when(details, || {
-                group_surface()
-                    .w_full()
-                    .p(px(crate::ui::CONTENT_INSET))
-                    .gap_3()
-                    .child(software_facts())
-                    .child(crate::ui::hairline())
-                    .child(super::fonts::attribution())
-            }))
-            .into_element(),
+        updates().into_element(),
+        project().into_element(),
+        licenses().into_element(),
     ])
+}
+
+pub(super) fn identity() -> impl IntoElement {
+    group_surface()
+        .p(px(crate::ui::CONTENT_INSET))
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(brand_face())
+        .child(app_version())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn updates() -> impl IntoElement {
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    client_update::section(&session).into_element()
+}
+
+pub(super) fn project() -> impl IntoElement {
+    setting_group(
+        "项目与反馈",
+        "",
+        vec![setting_row("GitHub", links_row(), "").into_element()],
+    )
+}
+
+pub(super) fn licenses() -> impl IntoElement {
+    let details = signal(false);
+    view()
+        .items_start()
+        .gap_2()
+        .child(crate::ui::disclosure_button("软件信息与字体许可", details))
+        .child(when(details, || {
+            group_surface()
+                .w_full()
+                .p(px(crate::ui::CONTENT_INSET))
+                .gap_3()
+                .child(software_facts())
+                .child(crate::ui::hairline())
+                .child(super::fonts::attribution())
+        }))
 }
 
 fn brand_face() -> impl IntoElement {

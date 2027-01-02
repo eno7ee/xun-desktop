@@ -1,8 +1,9 @@
 use crate::session::PortIssue;
 use nsh_core::prelude::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
 pub enum SettingsSection {
+    #[default]
     General,
     Network,
     Kernel,

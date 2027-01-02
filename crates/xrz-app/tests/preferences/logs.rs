@@ -240,6 +240,10 @@ fn diagnostic_multiple_rounds_keep_original_mode_and_label_last_result() {
     app.wait_for_within("id:diagnostic-probe >> text:/完整 · 末轮结果/", wait)
         .unwrap();
     app.wait_for_within("text:/下次检测：快速/", wait).unwrap();
+    app.wait_until("快速探测偏好已保存", wait, |_| {
+        store.load_settings().probe.mode == xrz_model::settings::ProbeMode::Quick
+    })
+    .unwrap();
     app.press("role:button[预览报告…]").unwrap();
     let report = preview_text(&mut app);
     for expected in [

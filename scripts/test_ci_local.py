@@ -63,7 +63,13 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertTrue({"nsh-core", "nsh-base"}.issubset(locked_ui["dependencies"]))
         for workflow in (self.workflow, self.preview):
             self.assertEqual(re.findall(r"setup-nsh@\S+.*\n +with:\n +version: v(\S+)", workflow), [version])
-        self.assertEqual(self.workflow.count("- *setup-nsh"), 2)
+        self.assertEqual(self.workflow.count("- *setup-nsh"), 3)
+
+    def test_linux_gate_runs_isolated_mixed_ui_before_packaging(self):
+        linux = self.workflow.split("\n  linux:\n", 1)[1].split("\n  windows:\n", 1)[0]
+        self.assertLess(linux.index("- &setup-nsh"), linux.index("run: sh scripts/test-tsx.sh --ci"))
+        self.assertNotIn("continue-on-error:", linux)
+        self.assertEqual(self.workflow.count("run: sh scripts/test-tsx.sh --ci"), 1)
 
     def test_push_only_runs_for_release_tags(self):
         triggers = self.workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
@@ -152,6 +158,44 @@ class WorkflowTriggerTests(unittest.TestCase):
 
 
 class ToolchainChecks(unittest.TestCase):
+    def test_tsx_gate_isolates_data_and_propagates_failures(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with (ROOT / "crates/xrz-app/Cargo.toml").open("rb") as manifest:
+                version = tomllib.load(manifest)["dependencies"]["nsh-core"].removeprefix("=")
+            nsh = Path(folder) / "nsh"
+            nsh.write_text("""#!/bin/sh
+set -eu
+test "$GSETTINGS_BACKEND" = memory
+test -z "${XC_KERNEL_BIN-}"
+test -d "$XUN_DESKTOP_DATA_DIR"
+case "$XUN_DESKTOP_DATA_DIR" in "$TMPDIR"/xun-tsx.*) ;; *) exit 7 ;; esac
+if [ "$1" = --version ]; then echo "nsh $VERSION"; exit 0; fi
+echo "$*"
+if [ "$1" = "$FAIL" ]; then exit 51; fi
+""")
+            nsh.chmod(0o755)
+            cargo = Path(folder) / "cargo"
+            cargo.write_text("""#!/bin/sh
+set -eu
+test "$XRZ_UI_SOURCE" = "$PWD/target/tsx/bundle/bundle.js"
+test "$XRZ_UI_POLICY" = "$PWD/target/tsx/bundle/capabilities.json"
+echo "$*"
+if [ "$FAIL" = check ]; then exit 51; fi
+""")
+            cargo.chmod(0o755)
+            for fail in ("build", "check", "test", "none"):
+                env = dict(os.environ, TMPDIR=folder, PATH=f"{folder}:{os.environ['PATH']}",
+                           XC_KERNEL_BIN="unused", VERSION=version, FAIL=fail)
+                result = subprocess.run(["sh", "scripts/test-tsx.sh", "--ci"], cwd=ROOT,
+                                        env=env, capture_output=True, text=True)
+                with self.subTest(fail=fail):
+                    self.assertEqual(result.returncode, 0 if fail == "none" else 51, result.stderr)
+                    self.assertIn("build --release . --out target/tsx/bundle", result.stdout)
+                    self.assertEqual("check --locked -p xrz-app --bin xrz-app --features embedded-ui,platform-linux"
+                                     in result.stdout, fail != "build")
+                    self.assertEqual("test App.test.tsx" in result.stdout, fail in ("none", "test"))
+                    self.assertEqual(list(Path(folder).glob("xun-tsx.*")), [])
+
     def run_gate(self, gate, tools, *args, files=None):
         with tempfile.TemporaryDirectory() as directory:
             if files is not None:

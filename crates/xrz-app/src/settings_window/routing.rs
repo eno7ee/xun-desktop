@@ -48,13 +48,16 @@ const TAB_DNS: &str = "DNS";
 const SNIFFING_SCOPE: &str = "仅在本机 SOCKS TCP 和 HTTP CONNECT 隧道中识别 HTTP/TLS 供分流，不解密载荷，调试日志可能含域名。";
 const SNIFFING_DETAILS: &str = "整个规则档共用此设置。UDP 和普通 HTTP 代理请求不走嗅探。内核只读取连接开始时的 HTTP 或 TLS 元数据，不记录载荷，不改写拨号目标（routeOnly: true）。";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum RoutingTab {
+    #[default]
     Rules,
     Explain,
     Dns,
     Resolve,
 }
+
+use RoutingTab as Tab;
 
 enum RuleSeed {
     New,
@@ -207,9 +210,41 @@ impl RoutingDraft {
 }
 
 pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_h_0()
+        .flex_col()
+        .gap_3()
+        .child(tabs(draft))
+        .child(workspace(draft, None))
+        .child(restore(draft))
+        .child(crate::ui::hairline())
+        .child(save_settings(draft))
+}
+
+pub(super) fn tabs(draft: RoutingDraft) -> impl IntoElement {
+    view().w_full().child(tab_row(draft.tab))
+}
+
+#[derive(Clone)]
+struct DnsEditors {
+    server: EditDns,
+    host: dns_settings::EditHost,
+}
+
+#[derive(Clone)]
+struct RuleControls {
+    browser: navigator::BrowserState,
+    jump: navigator::Jump,
+    geo: Memo<Rc<GeoAssets>>,
+    open: Rc<dyn Fn(RuleSeed)>,
+}
+
+pub(super) fn workspace(
+    draft: RoutingDraft,
+    render: Option<Renderer<RoutingTab>>,
+) -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
-    let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
-    let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
 
@@ -217,9 +252,7 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
         rules,
         dns,
         tab,
-        explain,
         transfer,
-        save_error,
         ..
     } = draft;
 
@@ -229,7 +262,10 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
     let rule_state = rule_dialog_state(rules, data.clone(), jump);
     let dns_state = dns_dialog_state();
     let host_state = dns_settings::host_dialog_state();
-    let (enabled, label, save, dirty) = save_actions(&data, &session, &flow, &toasts, draft);
+    provide_context(DnsEditors {
+        server: dns_state.open_dns.clone(),
+        host: host_state.open_host.clone(),
+    });
     {
         let open_rule = rule_state.open_rule.clone();
         let dialog_open = rule_state.dialog.open;
@@ -256,16 +292,25 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
     }
 
     let geo = crate::geo_manager::GeoManager::index(data.clone(), draft.geo_revision);
-    let tab_toasts = toasts.clone();
-    let panel_data = data.clone();
+    provide_context(RuleControls {
+        browser,
+        jump,
+        geo,
+        open: rule_state.open_rule,
+    });
 
     view()
         .flex_1()
         .min_h_0()
         .flex_col()
-        .gap_3()
-        .child(view().w_full().child(tab_row(tab)))
         .child(view().flex_1().min_h_0().flex_col().child(dynamic(move || {
+            if let Some(render) = &render {
+                return render
+                    .render("routing", tab.get())
+                    .flex_1()
+                    .min_h_0()
+                    .into_element();
+            }
             match tab.get() {
                 Tab::Rules => super::shared::group_surface()
                     .p(px(crate::ui::CONTENT_INSET))
@@ -273,21 +318,8 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                     .min_h_0()
                     .flex_col()
                     .gap_3()
-                    .child(mode_banner(panel_data.clone()))
-                    .child(rules_panel(
-                        rules,
-                        panel_data.clone(),
-                        geo,
-                        rule_state.open_rule.clone(),
-                        tab_toasts.clone(),
-                        nav,
-                        RulesPanelAux {
-                            session: session.clone(),
-                            draft,
-                            jump,
-                            browser,
-                        },
-                    ))
+                    .child(mode_banner(use_context().expect("DataStore")))
+                    .child(rule_list(draft))
                     .into_element(),
                 Tab::Explain => scroll()
                     .flex_1()
@@ -295,12 +327,7 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                     .child(
                         super::shared::group_surface()
                             .p(px(crate::ui::CONTENT_INSET))
-                            .child(explain.panel(
-                                panel_data.clone(),
-                                nav,
-                                tab_toasts.clone(),
-                                jump,
-                            )),
+                            .child(explain_panel(draft)),
                     )
                     .into_element(),
                 Tab::Dns => scroll()
@@ -309,13 +336,7 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                     .child(
                         super::shared::group_surface()
                             .p(px(crate::ui::CONTENT_INSET))
-                            .child(dns_panel(
-                                draft,
-                                dns_state.open_dns.clone(),
-                                host_state.open_host.clone(),
-                                session.clone(),
-                                tab_toasts.clone(),
-                            )),
+                            .child(dns_panel(draft)),
                     )
                     .into_element(),
                 Tab::Resolve => scroll()
@@ -325,45 +346,97 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                         super::shared::group_surface()
                             .p(px(crate::ui::CONTENT_INSET))
                             .gap_3()
-                            .child(draft.dns_diag.panel(panel_data.clone(), nav, tab)),
+                            .child(resolve_panel(draft)),
                     )
                     .into_element(),
             }
         })))
-        .child(history::restore_bar(
-            flow,
-            draft,
-            data.clone(),
-            toasts.clone(),
-        ))
-        .child(crate::ui::hairline())
-        .child(save_bar_with_summary(
-            enabled,
-            label,
-            save,
-            SaveError::AboveActions(save_error),
-            dirty,
-            ("设置", move |data: &DataStore| {
-                transfer.invalidate_import();
-                let saved = data.settings();
-                rules.set(saved.routing);
-                dns.set(saved.dns);
-            }),
-            {
-                let data = data.clone();
-                move || change_summary(&data.settings(), &rules.get(), &dns.get())
-            },
-        ))
         .child(rule_dialog(
             rule_state.dialog,
             rule_state.submit_rule,
-            data.clone(),
+            data,
             geo,
         ))
         .child(dns_dialog(dns_state.dialog, dns, geo))
         .child(dns_settings::host_dialog(host_state.dialog, dns, geo))
         .child(rule_io::import_dialog(transfer, toasts.clone()))
-        .child(rule_io::export_dialog(transfer, toasts.clone()))
+        .child(rule_io::export_dialog(transfer, toasts))
+}
+
+pub(super) fn rule_list(draft: RoutingDraft) -> impl IntoElement {
+    let controls = use_context::<RuleControls>().expect("RuleControls");
+    rules_panel(
+        draft.rules,
+        use_context().expect("DataStore"),
+        controls.geo,
+        controls.open,
+        use_context().expect("Toasts"),
+        use_context().expect("Nav"),
+        RulesPanelAux {
+            session: use_context().expect("KernelSession"),
+            draft,
+            jump: controls.jump,
+            browser: controls.browser,
+        },
+    )
+}
+
+pub(super) fn explain_panel(draft: RoutingDraft) -> impl IntoElement {
+    draft.explain.panel(
+        use_context().expect("DataStore"),
+        use_context().expect("Nav"),
+        use_context().expect("Toasts"),
+        use_context::<RuleControls>().expect("RuleControls").jump,
+    )
+}
+
+pub(super) fn resolve_panel(draft: RoutingDraft) -> impl IntoElement {
+    draft.dns_diag.panel(
+        use_context().expect("DataStore"),
+        use_context().expect("Nav"),
+        draft.tab,
+    )
+}
+
+pub(super) fn restore(draft: RoutingDraft) -> impl IntoElement {
+    history::restore_bar(
+        use_context().expect("SwitchFlow"),
+        draft,
+        use_context().expect("DataStore"),
+        use_context().expect("Toasts"),
+    )
+}
+
+pub(super) fn save_settings(draft: RoutingDraft) -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let flow = use_context::<SwitchFlow>().expect("SwitchFlow");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    let RoutingDraft {
+        rules,
+        dns,
+        transfer,
+        save_error,
+        ..
+    } = draft;
+    let (enabled, label, save, dirty) = save_actions(&data, &session, &flow, &toasts, draft);
+    save_bar_with_summary(
+        enabled,
+        label,
+        save,
+        SaveError::AboveActions(save_error),
+        dirty,
+        ("设置", move |data: &DataStore| {
+            transfer.invalidate_import();
+            let saved = data.settings();
+            rules.set(saved.routing);
+            dns.set(saved.dns);
+        }),
+        {
+            let data = data.clone();
+            move || change_summary(&data.settings(), &rules.get(), &dns.get())
+        },
+    )
 }
 
 struct DnsDialogState {
@@ -409,7 +482,7 @@ fn dns_dialog_state() -> DnsDialogState {
     DnsDialogState { dialog, open_dns }
 }
 
-fn mode_banner(data: DataStore) -> impl IntoElement {
+pub(super) fn mode_banner(data: DataStore) -> impl IntoElement {
     let banner_data = data.clone();
     when(
         move || data.settings().routing.mode != xrz_model::RoutingMode::Rules,
@@ -1124,28 +1197,48 @@ fn rule_menu(
         .child(remove)
 }
 
-fn dns_panel(
-    draft: RoutingDraft,
-    open_edit: EditDns,
-    open_host: dns_settings::EditHost,
-    session: KernelSession,
-    toasts: Toasts,
-) -> impl IntoElement {
+#[derive(Clone, Copy)]
+struct DnsView {
+    details: Signal<bool>,
+    running: Memo<Option<serde_json::Value>>,
+}
+
+pub(super) fn prepare_dns() {
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    provide_context(DnsView {
+        details: signal(false),
+        running: computed(move || evidence::running_config(&session)),
+    });
+}
+
+fn dns_panel(draft: RoutingDraft) -> impl IntoElement {
+    prepare_dns();
+    view()
+        .gap_3()
+        .child(dns_servers(draft))
+        .child(dns_presets(draft))
+        .child(crate::ui::hairline())
+        .child(dns_policy(draft))
+        .child(dns_hosts(draft))
+        .child(crate::ui::hairline())
+        .child(dns_advanced(draft))
+}
+
+pub(super) fn dns_servers(draft: RoutingDraft) -> impl IntoElement {
+    let open_edit = use_context::<DnsEditors>().expect("DnsEditors").server;
+    let DnsView { details, running } = use_context().expect("DnsView");
     let dns = draft.dns;
     let add = {
         let open_edit = open_edit.clone();
         move || open_edit(None)
     };
-    let details = signal(false);
     let empty = move || dns.with(DnsPrefs::is_empty);
-    let servers = move || dns.with(|p| !p.servers.is_empty());
     let draft_fact = move || {
         text(move || dns.with(evidence::draft_dns_fact))
             .ui_hint()
             .test_id("dns-draft-fact")
             .text_color(|| theme().muted_foreground)
     };
-    let running = computed(move || evidence::running_config(&session));
     let differs = computed(move || {
         running.with(|config| {
             config.as_ref().is_some_and(|config| {
@@ -1185,29 +1278,62 @@ fn dns_panel(
                 .text_color(warning_color)
         }))
         .child(dns_list(draft, open_edit))
-        .child(dns_settings::preset_row(dns, toasts))
-        .child(crate::ui::hairline())
-        .child(when(servers, move || {
-            let strategy = crate::ui::radio_chips(
-                "查询策略",
-                [
-                    (QueryStrategy::UseIp, QueryStrategy::UseIp.label()),
-                    (QueryStrategy::UseIpv4, QueryStrategy::UseIpv4.label()),
-                    (QueryStrategy::UseIpv6, QueryStrategy::UseIpv6.label()),
-                ],
-                move || dns.with(|prefs| prefs.query_strategy),
-                move || dns.with(|p| !p.servers.is_empty()),
-                move |strategy| {
-                    dns.update(|prefs| prefs.query_strategy = strategy);
-                },
-            )
-            .gap_2();
-            super::shared::setting_row("查询策略", strategy, "")
-        }))
-        .child(when(move || !empty(), move || dns_settings::cache_row(dns)))
-        .child(when(move || !empty(), crate::ui::hairline))
-        .child(dns_settings::hosts_section(dns, open_host))
-        .child(crate::ui::hairline())
+}
+
+pub(super) fn dns_presets(draft: RoutingDraft) -> impl IntoElement {
+    dns_settings::preset_row(draft.dns, use_context().expect("Toasts"))
+}
+
+pub(super) fn dns_policy(draft: RoutingDraft) -> impl IntoElement {
+    let dns = draft.dns;
+    let servers = move || dns.with(|p| !p.servers.is_empty());
+    let empty = move || dns.with(DnsPrefs::is_empty);
+    when(
+        move || !empty(),
+        move || {
+            view()
+                .gap_3()
+                .child(when(servers, move || {
+                    let strategy = crate::ui::radio_chips(
+                        "查询策略",
+                        [
+                            (QueryStrategy::UseIp, QueryStrategy::UseIp.label()),
+                            (QueryStrategy::UseIpv4, QueryStrategy::UseIpv4.label()),
+                            (QueryStrategy::UseIpv6, QueryStrategy::UseIpv6.label()),
+                        ],
+                        move || dns.with(|prefs| prefs.query_strategy),
+                        move || dns.with(|p| !p.servers.is_empty()),
+                        move |strategy| {
+                            dns.update(|prefs| prefs.query_strategy = strategy);
+                        },
+                    )
+                    .gap_2();
+                    super::shared::setting_row("查询策略", strategy, "")
+                }))
+                .child(dns_settings::cache_row(dns))
+                .child(crate::ui::hairline())
+        },
+    )
+}
+
+pub(super) fn dns_hosts(draft: RoutingDraft) -> impl IntoElement {
+    let open_host = use_context::<DnsEditors>().expect("DnsEditors").host;
+    dns_settings::hosts_section(draft.dns, open_host)
+}
+
+pub(super) fn dns_advanced(draft: RoutingDraft) -> impl IntoElement {
+    let DnsView { details, running } = use_context().expect("DnsView");
+    let dns = draft.dns;
+    let servers = move || dns.with(|p| !p.servers.is_empty());
+    let empty = move || dns.with(DnsPrefs::is_empty);
+    let draft_fact = move || {
+        text(move || dns.with(evidence::draft_dns_fact))
+            .ui_hint()
+            .test_id("dns-draft-fact")
+            .text_color(|| theme().muted_foreground)
+    };
+    view()
+        .gap_3()
         .child(when(
             move || {
                 draft.rules.with(|rules| {

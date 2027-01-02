@@ -7,3 +7,12 @@ members = [
     "crates/xrz-sysproxy",
     "crates/xrz-app",
 ]
+
+[profile.runner]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.runner.build-override]
+strip = "none"

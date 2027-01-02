@@ -193,12 +193,41 @@ fn results_title(machine: &ExitMachine) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Props)]
+pub struct ExitDialogProps {
+    pub results: Prop<Option<Slot>>,
+    pub confirmation: Prop<Option<Slot>>,
+}
+
+pub(crate) fn register(registry: &mut Registry) {
+    registry
+        .register::<ExitOverlay>()
+        .register::<ExitSummary>()
+        .register::<ExitChecks>()
+        .register::<ExitActions>()
+        .register::<ExitRisks>()
+        .register::<ExitConfirmationActions>();
+}
+
+#[component]
+pub fn ExitOverlay(props: ExitDialogProps) -> impl IntoElement {
+    provide_context(props);
+    exit_dialog(
+        &use_context().expect("ExitFlow"),
+        &use_context().expect("KernelSession"),
+        &use_context().expect("ProxyService"),
+        &use_context().expect("DataStore"),
+    )
+    .into_element()
+}
+
 pub fn exit_dialog(
     flow: &ExitFlow,
     session: &KernelSession,
     proxy: &ProxyService,
     data: &DataStore,
 ) -> impl IntoElement {
+    let slots = use_context::<ExitDialogProps>();
     let open = flow.open_signal();
     let cancel_flow = flow.clone();
     let cancel_session = session.clone();
@@ -231,9 +260,19 @@ pub fn exit_dialog(
                         .child(
                             when(
                                 move || cond_flow.confirming_force(),
-                                move || confirm_body(then_flow.clone()).into_element(),
+                                move || {
+                                    if let Some(slot) =
+                                        slots.as_ref().and_then(|s| s.confirmation.get())
+                                    {
+                                        return slot.element().min_h_0().into_element();
+                                    }
+                                    confirm_body(then_flow.clone()).into_element()
+                                },
                             )
                             .otherwise(move || {
+                                if let Some(slot) = slots.as_ref().and_then(|s| s.results.get()) {
+                                    return slot.element().min_h_0().into_element();
+                                }
                                 results_body(
                                     else_flow.clone(),
                                     session.clone(),
@@ -255,14 +294,22 @@ fn results_body(
     proxy: ProxyService,
     data: DataStore,
 ) -> impl IntoElement {
-    let (title_flow, footer_flow) = (flow.clone(), flow.clone());
+    view()
+        .min_h_0()
+        .flex_col()
+        .gap_3()
+        .child(summary(flow.clone()))
+        .child(checks(flow.clone()))
+        .child(actions(flow, session, proxy, data))
+}
 
-    let (retry_cond, retry_then) = (flow.clone(), flow.clone());
-    let (cancel_cond, cancel_then) = (flow.clone(), flow.clone());
-    let (force_cond, force_then) = (flow.clone(), flow.clone());
-    let (kernel_flow, proxy_flow) = (flow.clone(), flow);
-    let (retry_session, retry_proxy, retry_data) = (session.clone(), proxy.clone(), data.clone());
-    let cancel_session = session;
+#[component]
+pub fn ExitSummary() -> impl IntoElement {
+    summary(use_context().expect("ExitFlow"))
+}
+
+fn summary(flow: ExitFlow) -> impl IntoElement {
+    let (title_flow, footer_flow) = (flow.clone(), flow);
 
     view()
         .min_h_0()
@@ -287,64 +334,89 @@ fn results_body(
             meta_text(footer).into_element()
         }))
         .child(hairline())
-        .child(
-            scroll().min_h_0().child(
+}
+
+#[component]
+pub fn ExitChecks() -> impl IntoElement {
+    checks(use_context().expect("ExitFlow"))
+}
+
+fn checks(flow: ExitFlow) -> impl IntoElement {
+    let (kernel_flow, proxy_flow) = (flow.clone(), flow);
+    scroll().min_h_0().child(
+        view()
+            .flex_col()
+            .gap_3()
+            .child(verdict_block("内核", move || {
+                kernel_verdict(kernel_flow.machine().kernel())
+            }))
+            .child(hairline())
+            .child(verdict_block("系统代理", move || {
+                proxy_verdict(proxy_flow.machine().proxy())
+            })),
+    )
+}
+
+#[component]
+pub fn ExitActions() -> impl IntoElement {
+    actions(
+        use_context().expect("ExitFlow"),
+        use_context().expect("KernelSession"),
+        use_context().expect("ProxyService"),
+        use_context().expect("DataStore"),
+    )
+}
+
+fn actions(
+    flow: ExitFlow,
+    session: KernelSession,
+    proxy: ProxyService,
+    data: DataStore,
+) -> impl IntoElement {
+    let (retry_cond, retry_then) = (flow.clone(), flow.clone());
+    let (cancel_cond, cancel_then) = (flow.clone(), flow.clone());
+    let (force_cond, force_then) = (flow.clone(), flow);
+    let (retry_session, retry_proxy, retry_data) = (session.clone(), proxy, data);
+    let cancel_session = session;
+    crate::ui::dialog_actions()
+        .child(when(
+            move || force_cond.machine().force_available(),
+            move || {
                 view()
-                    .flex_col()
-                    .gap_3()
-                    .child(verdict_block("内核", move || {
-                        kernel_verdict(kernel_flow.machine().kernel())
+                    .mr(auto())
+                    .child(destructive_button("仍然退出", || true, {
+                        let flow = force_then.clone();
+                        move || flow.ask_force()
                     }))
-                    .child(hairline())
-                    .child(verdict_block("系统代理", move || {
-                        proxy_verdict(proxy_flow.machine().proxy())
-                    })),
-            ),
-        )
-        .child(
-            crate::ui::dialog_actions()
-                .child(when(
-                    move || force_cond.machine().force_available(),
-                    move || {
-                        view()
-                            .mr(auto())
-                            .child(destructive_button("仍然退出", || true, {
-                                let flow = force_then.clone();
-                                move || flow.ask_force()
-                            }))
-                    },
-                ))
-                .child(when(move || !cancel_cond.machine().can_proceed(), {
-                    let flow = cancel_then;
-                    move || {
-                        default_button("返回应用", || true, {
-                            let flow = flow.clone();
-                            let session = cancel_session.clone();
-                            move || flow.cancel(&session)
-                        })
-                    }
-                }))
-                .child(when(
-                    move || retry_cond.machine().retryable(),
-                    move || {
-                        primary_button("重试", || true, {
-                            let flow = retry_then.clone();
-                            let (session, proxy, data) = (
-                                retry_session.clone(),
-                                retry_proxy.clone(),
-                                retry_data.clone(),
-                            );
-                            move || flow.retry(&session, &proxy, &data)
-                        })
-                    },
-                )),
-        )
+            },
+        ))
+        .child(when(move || !cancel_cond.machine().can_proceed(), {
+            let flow = cancel_then;
+            move || {
+                default_button("返回应用", || true, {
+                    let flow = flow.clone();
+                    let session = cancel_session.clone();
+                    move || flow.cancel(&session)
+                })
+            }
+        }))
+        .child(when(
+            move || retry_cond.machine().retryable(),
+            move || {
+                primary_button("重试", || true, {
+                    let flow = retry_then.clone();
+                    let (session, proxy, data) = (
+                        retry_session.clone(),
+                        retry_proxy.clone(),
+                        retry_data.clone(),
+                    );
+                    move || flow.retry(&session, &proxy, &data)
+                })
+            },
+        ))
 }
 
 fn confirm_body(flow: ExitFlow) -> impl IntoElement {
-    let cancel_flow = flow.clone();
-    let force_flow = flow.clone();
-    let risks_flow = flow;
     view()
         .min_h_0()
         .flex_col()
@@ -355,31 +427,48 @@ fn confirm_body(flow: ExitFlow) -> impl IntoElement {
                 .text_color(move || theme().foreground),
         )
         .child(meta_text("以下状态会保留；退出应用后无法再自动处理："))
-        .child(scroll().min_h_0().flex_shrink(1.0).child(dynamic(move || {
-            let risks = force_risks(&risks_flow.machine(), risks_flow.busy());
-            view()
-                .flex_col()
-                .gap_2()
-                .children(
-                    risks
-                        .into_iter()
-                        .map(|risk| text(risk).text_sm().text_color(move || theme().foreground)),
-                )
-                .into_element()
-        })))
-        .child(
-            crate::ui::dialog_actions()
-                .child(default_button(
-                    "取消",
-                    || true,
-                    move || cancel_flow.cancel_force(),
-                ))
-                .child(destructive_button(
-                    "仍然退出",
-                    || true,
-                    move || force_flow.force_exit(),
-                )),
-        )
+        .child(risks(flow.clone()))
+        .child(confirmation_actions(flow))
+}
+
+#[component]
+pub fn ExitRisks() -> impl IntoElement {
+    risks(use_context().expect("ExitFlow"))
+}
+
+fn risks(risks_flow: ExitFlow) -> impl IntoElement {
+    scroll().min_h_0().flex_shrink(1.0).child(dynamic(move || {
+        let risks = force_risks(&risks_flow.machine(), risks_flow.busy());
+        view()
+            .flex_col()
+            .gap_2()
+            .children(
+                risks
+                    .into_iter()
+                    .map(|risk| text(risk).text_sm().text_color(move || theme().foreground)),
+            )
+            .into_element()
+    }))
+}
+
+#[component]
+pub fn ExitConfirmationActions() -> impl IntoElement {
+    confirmation_actions(use_context().expect("ExitFlow"))
+}
+
+fn confirmation_actions(force_flow: ExitFlow) -> impl IntoElement {
+    let cancel_flow = force_flow.clone();
+    crate::ui::dialog_actions()
+        .child(default_button(
+            "取消",
+            || true,
+            move || cancel_flow.cancel_force(),
+        ))
+        .child(destructive_button(
+            "仍然退出",
+            || true,
+            move || force_flow.force_exit(),
+        ))
 }
 
 fn verdict_block(label: &'static str, verdict: impl Fn() -> Verdict + 'static) -> impl IntoElement {

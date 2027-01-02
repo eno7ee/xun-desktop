@@ -108,6 +108,61 @@ def write_macos_package(root):
 
 
 class CheckerTests(unittest.TestCase):
+    def test_packaged_and_embedded_single_instance_policy_agree(self):
+        config = dict(CONFIG, singleInstance=True)
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            path = folder / 'app.json'
+            path.write_text(json.dumps(config))
+            checker.check_app_json(folder, config)
+            for info in (CONFIG, dict(config, singleInstance=False), dict(config, singleInstance=1)):
+                path.write_text(json.dumps(info))
+                with self.assertRaisesRegex(checker.CheckError, 'singleInstance'):
+                    checker.check_app_json(folder, config)
+            write_app_json(folder)
+            checker.check_app_json(folder, config, macos=True)
+
+    def test_mixed_entry_requires_bytecode_and_declared_capabilities(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            write_app_json(folder)
+            config = dict(CONFIG, entry='App.tsx', capabilities={'clipboard': True})
+            for body in (None, b''):
+                if body is not None:
+                    (folder / 'bundle.nshc').write_bytes(body)
+                with self.assertRaisesRegex(checker.CheckError, 'bundle.nshc'):
+                    checker.check_app_json(folder, config)
+            (folder / 'bundle.nshc').write_bytes(b'bytecode')
+            with self.assertRaisesRegex(checker.CheckError, 'capabilities.json'):
+                checker.check_app_json(folder, config)
+            policy = folder / 'capabilities.json'
+            policy.write_text('{"clipboard":false}')
+            with self.assertRaisesRegex(checker.CheckError, 'clipboard'):
+                checker.check_app_json(folder, config)
+            policy.write_text('{"clipboard":true}')
+            checker.check_app_json(folder, config)
+            policy.write_text('{"clipboard":true,"fs":{"read":[],"write":[]}}')
+            checker.check_app_json(folder, config)
+            for policy_text in ('[]', '{"clipboard":1}', '{"clipboard":true,"picker":true}',
+                                '{"clipboard":true,"fs":{"read":["*"],"write":[]}}',
+                                '{"clipboard":true,"unexpected":true}'):
+                policy.write_text(policy_text)
+                with self.subTest(policy=policy_text), self.assertRaises(checker.CheckError):
+                    checker.check_app_json(folder, config)
+
+    def test_embedded_ui_requires_both_exact_build_inputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ui = Path(temporary)
+            exe = ui / "app"
+            (ui / "bundle.js").write_bytes(b"import 'nsh';")
+            (ui / "capabilities.json").write_bytes(b'{"clipboard":true}')
+            for data, missing in ((b"runner", "bundle.js"), (b"import 'nsh';", "capabilities.json")):
+                exe.write_bytes(data)
+                with self.assertRaisesRegex(checker.CheckError, missing):
+                    checker.check_embedded_ui(exe, ui)
+            exe.write_bytes(b"runner\0import 'nsh';\0{\"clipboard\":true}\0signature")
+            checker.check_embedded_ui(exe, ui)
+
     def test_accepts_linux_package(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -59,13 +59,17 @@ fn probe_mode_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
     .justify_between()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum DiagnosticTab {
+    #[default]
     Overview,
     Events,
     Logs,
     Preferences,
 }
+
+use DiagnosticTab as Tab;
+pub(super) use report::{failure, probe_group, saved_group, session_group};
 
 #[derive(Clone, Copy)]
 pub(super) struct DiagnosticsDraft {
@@ -104,19 +108,26 @@ fn log_level_draft_changed(current: LogLevel, saved: LogLevel) -> bool {
 }
 
 pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_h_0()
+        .flex_col()
+        .gap_3()
+        .child(workspace(draft))
+        .child(save_preferences(draft))
+}
+
+pub(super) fn save_preferences(draft: DiagnosticsDraft) -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
     let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
-    let events = use_context::<Events>().expect("Events context 由 App 提供");
 
     let DiagnosticsDraft {
         tab,
-        failures_only,
-        query,
-        level,
         log_level,
         level_error,
+        ..
     } = draft;
 
     let save = {
@@ -154,22 +165,27 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
         }
     };
 
-    let logs = LogsState::from_session(session.clone(), query, level);
-    let filtered = logs.filtered;
-    let source = snapshot::Sources::new(computed(move || filtered.with(|lines| lines.retained)));
-    let preview = report::Preview::new();
-    let tabs = crate::ui::section_tabs(
-        "诊断视图",
-        tab,
-        [
-            (Tab::Overview, "概览"),
-            (Tab::Events, "事件"),
-            (Tab::Logs, "日志"),
-            (Tab::Preferences, "偏好"),
-        ],
-        4.0,
-    );
     let dirty = computed(level_dirty);
+    when(
+        move || tab.get() == Tab::Preferences || dirty.get() || level_error.get().is_some(),
+        move || {
+            super::shared::save_bar(
+                || true,
+                label.clone(),
+                save.clone(),
+                super::shared::SaveError::AboveActions(level_error),
+                move || dirty.get(),
+                ("记录级别", move |data: &DataStore| {
+                    log_level.set(data.settings().log_level)
+                }),
+            )
+        },
+    )
+}
+
+pub(super) fn workspace(draft: DiagnosticsDraft) -> impl IntoElement {
+    prepare(draft);
+    let toasts = use_context::<Toasts>().expect("Toasts");
     view()
         .flex_1()
         .min_h_0()
@@ -182,7 +198,7 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
                 .flex_wrap()
                 .justify_between()
                 .gap_2()
-                .child(tabs)
+                .child(tabs(draft))
                 .child(
                     view()
                         .flex_row()
@@ -190,38 +206,112 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
                         .items_center()
                         .gap_2()
                         .child(toasts.record_entry())
-                        .child(report::actions(source.clone(), toasts.clone(), preview)),
+                        .child(actions()),
                 ),
         )
-        .child(preview.dialog(toasts.clone()))
-        .child(dynamic(move || match tab.get() {
-            Tab::Overview => report::overview(source.clone(), tab).into_element(),
-            Tab::Events => events_section(events, failures_only).into_element(),
-            Tab::Logs => log_view(
-                session.clone(),
-                toasts.clone(),
-                logs.clone(),
-                source.clone(),
-                preview,
-            )
+        .child(preview_dialog())
+        .child(content(draft, None))
+}
+
+#[derive(Clone)]
+struct ReportState {
+    source: snapshot::Sources,
+    logs: LogsState,
+    preview: report::Preview,
+}
+
+pub(super) fn prepare(draft: DiagnosticsDraft) {
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let logs = LogsState::from_session(session, draft.query, draft.level);
+    let filtered = logs.filtered;
+    let source = snapshot::Sources::new(computed(move || filtered.with(|lines| lines.retained)));
+    let preview = report::Preview::new();
+    provide_context(ReportState {
+        source,
+        logs,
+        preview,
+    });
+}
+
+pub(super) fn tabs(draft: DiagnosticsDraft) -> impl IntoElement {
+    crate::ui::section_tabs(
+        "诊断视图",
+        draft.tab,
+        [
+            (Tab::Overview, "概览"),
+            (Tab::Events, "事件"),
+            (Tab::Logs, "日志"),
+            (Tab::Preferences, "偏好"),
+        ],
+        4.0,
+    )
+}
+
+pub(super) fn actions() -> impl IntoElement {
+    let state = use_context::<ReportState>().expect("ReportState");
+    report::actions(state.source, use_context().expect("Toasts"), state.preview)
+}
+
+pub(super) fn preview_dialog() -> impl IntoElement {
+    let state = use_context::<ReportState>().expect("ReportState");
+    state.preview.dialog(use_context().expect("Toasts"))
+}
+
+pub(super) fn content(
+    draft: DiagnosticsDraft,
+    render: Option<Renderer<DiagnosticTab>>,
+) -> impl IntoElement {
+    let source = use_context::<ReportState>().expect("ReportState").source;
+    provide_context(computed(move || source.capture()));
+    dynamic(move || {
+        let tab = draft.tab.get();
+        if let Some(render) = &render {
+            return render
+                .render("diagnostics", tab)
+                .flex_1()
+                .min_h_0()
+                .into_element();
+        }
+        match tab {
+            Tab::Overview => super::shared::section_scroll(vec![
+                failure().into_element(),
+                probe_group().into_element(),
+                session_group(draft).into_element(),
+                saved_group().into_element(),
+            ])
             .into_element(),
-            Tab::Preferences => preferences(data.clone(), toasts.clone(), log_level).into_element(),
-        }))
-        .child(when(
-            move || tab.get() == Tab::Preferences || dirty.get() || level_error.get().is_some(),
-            move || {
-                super::shared::save_bar(
-                    || true,
-                    label.clone(),
-                    save.clone(),
-                    super::shared::SaveError::AboveActions(level_error),
-                    move || dirty.get(),
-                    ("记录级别", move |data: &DataStore| {
-                        log_level.set(data.settings().log_level)
-                    }),
-                )
-            },
-        ))
+            Tab::Events => events_view(draft).into_element(),
+            Tab::Logs => logs_view().into_element(),
+            Tab::Preferences => preferences_view(draft).into_element(),
+        }
+    })
+}
+
+pub(super) fn events_view(draft: DiagnosticsDraft) -> impl IntoElement {
+    events_section(use_context().expect("Events"), draft.failures_only)
+}
+
+pub(super) fn preferences_view(draft: DiagnosticsDraft) -> impl IntoElement {
+    preferences(
+        use_context().expect("DataStore"),
+        use_context().expect("Toasts"),
+        draft.log_level,
+    )
+}
+
+pub(super) fn logs_view() -> impl IntoElement {
+    let ReportState {
+        source,
+        logs,
+        preview,
+    } = use_context().expect("ReportState");
+    log_view(
+        use_context().expect("KernelSession"),
+        use_context().expect("Toasts"),
+        logs,
+        source,
+        preview,
+    )
 }
 
 fn log_view(

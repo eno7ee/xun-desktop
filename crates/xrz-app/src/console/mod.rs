@@ -1,10 +1,11 @@
+mod desktop;
 mod menu;
 mod panel;
 mod privacy;
 mod signal_strip;
 mod stage;
 mod system_proxy;
-pub(crate) use stage::ImportNodeButton;
+pub(crate) use desktop::register;
 #[cfg(test)]
 pub(crate) use system_proxy::leftover_banner;
 pub use system_proxy::sysproxy_choice;
@@ -26,11 +27,36 @@ const PANEL_GROW: f32 = 5.0;
 const WORKSPACE_MAX_W: f32 = 1200.0;
 const DEFAULT_WIDTH: f32 = crate::DEFAULT_WINDOW_SIZE.0 as f32;
 
+#[derive(Clone, Copy)]
+struct PortDisclosure(Signal<Option<bool>>);
+
 pub fn console_root() -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
     let edit_session = use_context::<EditSession>().unwrap_or_else(EditSession::new);
     provide_context(edit_session);
+    mount();
+    let edit_hint = edit_hint(edit_session);
+    let stats_open = use_context::<PortDisclosure>().expect("PortDisclosure").0;
+    let open_import: Rc<dyn Fn()> = Rc::new(move || edit_session.begin_import());
+
+    when(move || nav.sharing(), privacy::workspace).otherwise(move || {
+        normal_workspace(
+            data.clone(),
+            nav,
+            edit_session,
+            edit_hint,
+            open_import.clone(),
+            stats_open,
+        )
+    })
+}
+
+pub(crate) fn mount() {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let nav = use_context::<Nav>().expect("Nav");
+    let edit_session = use_context::<EditSession>().expect("EditSession");
+    provide_context(PortDisclosure(signal(None)));
     let memory = crate::ui::node_row::ListMemory::new();
     provide_context(memory);
     let panel_state = panel::PanelState::new();
@@ -57,29 +83,16 @@ pub fn console_root() -> impl IntoElement {
             edit_session.begin_with_links(links, &import_toasts);
         }
     });
-    let edit_hint = {
-        let data = data.clone();
-        let session = use_context::<crate::session::KernelSession>()
-            .expect("KernelSession context 由 App 提供");
-        computed(move || {
-            let id = edit_session.editing_id()?;
-            let current = data.current_node().is_some_and(|node| node.id == id);
-            (current && session.phase() == crate::session::Phase::Running)
-                .then(|| "保存后重新连接才会生效".to_owned())
-        })
-    };
-    let stats_open = signal(None::<bool>);
-    let open_import: Rc<dyn Fn()> = Rc::new(move || edit_session.begin_import());
+}
 
-    when(move || nav.sharing(), privacy::workspace).otherwise(move || {
-        normal_workspace(
-            data.clone(),
-            nav,
-            edit_session,
-            edit_hint,
-            open_import.clone(),
-            stats_open,
-        )
+fn edit_hint(edit_session: EditSession) -> Memo<Option<String>> {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let session = use_context::<crate::session::KernelSession>().expect("KernelSession");
+    computed(move || {
+        let id = edit_session.editing_id()?;
+        let current = data.current_node().is_some_and(|node| node.id == id);
+        (current && session.phase() == crate::session::Phase::Running)
+            .then(|| "保存后重新连接才会生效".to_owned())
     })
 }
 

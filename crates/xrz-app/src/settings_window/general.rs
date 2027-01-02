@@ -9,98 +9,115 @@ use crate::ui::{Toasts, Typography, preference_switch};
 use super::shared::{setting_group, setting_row, setting_row_dynamic_hint};
 
 pub fn general_section() -> impl IntoElement {
+    super::shared::section_scroll(vec![
+        startup().into_element(),
+        appearance().into_element(),
+        notifications().into_element(),
+        fonts().into_element(),
+    ])
+}
+
+pub(super) fn startup() -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
     let login_item =
         use_context::<LoginItemService>().expect("LoginItemService context 由 App 提供");
     effect(move || login_item.refresh());
 
-    super::shared::section_scroll(vec![
-        setting_group(
-            "启动与窗口",
-            "",
-            vec![
-                setting_row_dynamic_hint(
-                    "打开应用时启动内核",
-                    auto_connect_switch(data.clone(), toasts.clone()),
-                    {
-                        let data = data.clone();
-                        when(
-                            move || data.display_preferences().auto_connect,
-                            || {
-                                text("使用上次节点 · 系统代理单独开启")
-                                    .ui_hint()
-                                    .text_color(|| theme().muted_foreground)
-                            },
-                        )
-                        .into_element()
-                    },
-                )
-                .min_h(|| px((20.0 + 18.0) * font_scale() + 4.0))
-                .content_center()
-                .into_element(),
-                crate::ui::hairline().into_element(),
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
-                setting_row(
-                    "启动方式",
-                    start_minimized_switch(data.clone(), toasts.clone()),
-                    "",
-                )
-                .into_element(),
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
-                crate::ui::hairline().into_element(),
-                setting_row_dynamic_hint(
-                    "关闭主窗口",
-                    close_to_tray_switch(data.clone(), toasts.clone()),
-                    close_to_tray_hint(data.clone()),
-                )
-                .into_element(),
-                crate::ui::hairline().into_element(),
-                setting_row_dynamic_hint(
-                    "登录时启动",
-                    login_at_startup_switch(login_item, toasts.clone()),
-                    login_at_startup_hint(login_item),
-                )
-                .into_element(),
-            ],
-        )
-        .into_element(),
-        setting_group(
-            "外观",
-            "",
-            vec![
-                setting_row(
-                    "外观模式",
-                    appearance_choices(data.clone(), toasts.clone()),
-                    "",
-                )
-                .into_element(),
-                crate::ui::hairline().into_element(),
-                setting_row("主题色", accent_choices(data.clone(), toasts.clone()), "")
-                    .into_element(),
-            ],
-        )
-        .into_element(),
-        setting_group(
-            "通知",
-            "",
-            vec![
-                setting_row(
-                    "后台异常通知",
-                    background_alert_switch(data.clone(), toasts.clone()),
-                    "",
-                )
-                .into_element(),
-            ],
-        )
-        .into_element(),
-        setting_group(
-            "字体与排版",
-            "",
-            vec![super::fonts::choices(data, toasts).into_element()],
-        )
-        .into_element(),
-    ])
+    setting_group(
+        "启动与窗口",
+        "",
+        vec![
+            setting_row_dynamic_hint(
+                "打开应用时启动内核",
+                auto_connect_switch(data.clone(), toasts.clone()),
+                {
+                    let data = data.clone();
+                    when(
+                        move || data.display_preferences().auto_connect,
+                        || {
+                            text("使用上次节点 · 系统代理单独开启")
+                                .ui_hint()
+                                .text_color(|| theme().muted_foreground)
+                        },
+                    )
+                    .into_element()
+                },
+            )
+            .min_h(|| px((20.0 + 18.0) * font_scale() + 4.0))
+            .content_center()
+            .into_element(),
+            crate::ui::hairline().into_element(),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            setting_row(
+                "启动方式",
+                start_minimized_switch(data.clone(), toasts.clone()),
+                "",
+            )
+            .into_element(),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            crate::ui::hairline().into_element(),
+            setting_row_dynamic_hint(
+                "关闭主窗口",
+                close_to_tray_switch(data.clone(), toasts.clone()),
+                close_to_tray_hint(data.clone()),
+            )
+            .into_element(),
+            crate::ui::hairline().into_element(),
+            setting_row_dynamic_hint(
+                "登录时启动",
+                login_at_startup_switch(login_item, toasts.clone()),
+                login_at_startup_hint(login_item),
+            )
+            .into_element(),
+        ],
+    )
+}
+
+pub(super) fn appearance() -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    setting_group(
+        "外观",
+        "",
+        vec![
+            setting_row(
+                "外观模式",
+                appearance_choices(data.clone(), toasts.clone()),
+                "",
+            )
+            .into_element(),
+            crate::ui::hairline().into_element(),
+            setting_row("主题色", accent_choices(data.clone(), toasts.clone()), "").into_element(),
+        ],
+    )
+}
+
+pub(super) fn notifications() -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    setting_group(
+        "通知",
+        "",
+        vec![
+            setting_row(
+                "后台异常通知",
+                background_alert_switch(data.clone(), toasts.clone()),
+                "",
+            )
+            .into_element(),
+        ],
+    )
+}
+
+pub(super) fn fonts() -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    setting_group(
+        "字体与排版",
+        "",
+        vec![super::fonts::choices(data, toasts).into_element()],
+    )
 }
 
 fn bool_pref_switch(

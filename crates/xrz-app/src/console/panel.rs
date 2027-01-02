@@ -4,10 +4,11 @@ use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::data::DataStore;
+use crate::import_dialog::EditSession;
 use crate::probes::{self, ProbeService};
 use crate::session::KernelSession;
 use crate::switch::SwitchFlow;
-use crate::ui::node_row::{BatchSelection, ListMode, QrShare, share_qr_dialog};
+use crate::ui::node_row::{BatchSelection, ListMemory, ListMode, QrShare, RowFocus};
 use crate::ui::{
     LIST_INSET, Toasts, Typography, card, clear_search, compact_button, empty_state,
     primary_button, save_private, text_field,
@@ -42,15 +43,38 @@ pub(crate) fn add_node_button(open: Rc<dyn Fn()>) -> impl IntoElement {
         .test_id("console-add-node")
 }
 
-pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
-    let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
+pub(super) fn register(registry: &mut Registry) {
+    registry
+        .register::<NodePanelCount>()
+        .register::<NodePanelActions>()
+        .register::<NodePanelFilter>()
+        .register::<NodeBatchBar>()
+        .register::<NodeListBody>()
+        .register::<NodeShareDialog>();
+}
+
+#[derive(Clone, Copy)]
+struct PanelBody {
+    memory: ListMemory,
+    total: Memo<usize>,
+    large: Memo<bool>,
+    batch: BatchSelection,
+    expanded: Signal<bool>,
+    filtered: Memo<Rc<Vec<Node>>>,
+    show_tools: Memo<bool>,
+    search_visible: Memo<bool>,
+    focus: RowFocus,
+}
+
+pub(super) fn mount() {
+    let data = use_context::<DataStore>().expect("DataStore");
     let probe_service = use_context::<ProbeService>().expect("ProbeService context 由 App 提供");
-    let memory = use_context::<crate::ui::node_row::ListMemory>().expect("ListMemory");
+    let memory = use_context::<ListMemory>().expect("ListMemory");
     let state = use_context::<PanelState>().expect("PanelState");
+    let editor = use_context::<EditSession>().expect("EditSession");
     let query = memory.query;
     let mode = memory.mode;
     let size_data = data.clone();
-    let probe_data = data.clone();
     let total = computed(move || size_data.nodes().len());
     let large = computed(move || total.get() >= SEARCH_THRESHOLD);
     let batch = state.batch;
@@ -58,7 +82,7 @@ pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
     let expanded = state.expanded;
     let qr = QrShare::new();
     provide_context(qr);
-    let for_filter = data.clone();
+    let for_filter = data;
     let filtered = computed(move || {
         let preferences = for_filter.node_prefs();
         let nodes = for_filter.nodes();
@@ -83,18 +107,35 @@ pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
         ordered.sort_by_key(|node| !preferences.pinned.contains(&node.id));
         Rc::new(ordered)
     });
-    let empty_open = open_import.clone();
-    let editor = use_context::<crate::import_dialog::EditSession>().expect("EditSession");
     let show_tools = computed(move || total.get() > 0);
     let search_visible = computed(move || large.get() || expanded.get() || !query.get().is_empty());
-    let focus = crate::ui::node_row::RowFocus::new(filtered, editor, show_tools, search_visible);
+    let focus = RowFocus::new(filtered, editor, show_tools, search_visible);
     provide_context(focus);
+    provide_context(PanelBody {
+        memory,
+        total,
+        large,
+        batch,
+        expanded,
+        filtered,
+        show_tools,
+        search_visible,
+        focus,
+    });
+}
+
+pub(super) fn surface() -> View {
     card()
         .test_id("console-panel")
         .flex_1()
         .min_h_0()
         .flex_col()
         .p(move || px(LIST_INSET))
+}
+
+pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
+    mount();
+    surface()
         .child(
             view()
                 .flex_row()
@@ -103,126 +144,188 @@ pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
                 .gap_2()
                 .py_2()
                 .flex_shrink_0()
-                .child(dynamic(move || {
-                    let total = total.get();
-                    let count = filtered.with(|f| f.len());
-                    let label = if count == total {
-                        format!("节点 · {count}")
-                    } else {
-                        format!("节点 · {count}/{total}")
-                    };
-                    text(label)
-                        .pl_3()
-                        .ui_section()
-                        .tabular_nums()
-                        .text_color(|| nsh_base::theme().foreground)
-                }))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w_0()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .child(when(
-                            move || show_tools.get(),
-                            move || {
-                                let open = open_import.clone();
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(when(
-                                        move || !large.get(),
-                                        move || {
-                                            crate::ui::search_button(
-                                                move || search_visible.get(),
-                                                move || {
-                                                    if search_visible.get_untracked() {
-                                                        query.set(String::new());
-                                                        expanded.set(false);
-                                                    } else {
-                                                        expanded.set(true);
-                                                        after_answer(move || focus.search.focus());
-                                                    }
-                                                },
-                                            )
-                                            .element_ref(&focus.search_toggle)
-                                            .test_id("toggle-search")
-                                        },
-                                    ))
-                                    .child(add_node_button(open))
-                                    .child(
-                                        compact_button(
-                                            move || {
-                                                if batch.is_active() {
-                                                    "完成".to_owned()
-                                                } else {
-                                                    "批量".to_owned()
-                                                }
-                                            },
-                                            || true,
-                                            move || {
-                                                if batch.is_active() {
-                                                    batch.exit();
-                                                } else {
-                                                    batch.start();
-                                                }
-                                            },
-                                        )
-                                        .test_id("batch-mode"),
-                                    )
-                            },
-                        ))
-                        .child(when(
-                            move || total.get() > 1 || probe_service.batch_progress().is_some(),
-                            move || batch_button(probe_service, probe_data.clone(), total),
-                        )),
-                ),
+                .child(count())
+                .child(actions(open_import.clone())),
         )
+        .child(selection())
+        .child(filter())
+        .child(rows(open_import))
+        .child(share())
+}
+
+#[component]
+pub fn NodePanelCount() -> impl IntoElement {
+    count()
+}
+#[component]
+pub fn NodePanelActions() -> impl IntoElement {
+    actions(super::desktop::open_import())
+}
+#[component]
+pub fn NodePanelFilter() -> impl IntoElement {
+    filter()
+}
+#[component]
+pub fn NodeBatchBar() -> impl IntoElement {
+    selection()
+}
+#[component]
+pub fn NodeListBody() -> impl IntoElement {
+    rows(super::desktop::open_import())
+}
+#[component]
+pub fn NodeShareDialog() -> impl IntoElement {
+    share()
+}
+
+fn count() -> impl IntoElement {
+    let body = use_context::<PanelBody>().expect("PanelBody");
+    dynamic(move || {
+        let total = body.total.get();
+        let count = body.filtered.with(|f| f.len());
+        let label = if count == total {
+            format!("节点 · {count}")
+        } else {
+            format!("节点 · {count}/{total}")
+        };
+        text(label)
+            .pl_3()
+            .ui_section()
+            .tabular_nums()
+            .text_color(|| nsh_base::theme().foreground)
+    })
+}
+
+fn actions(open_import: Rc<dyn Fn()>) -> impl IntoElement {
+    let body = use_context::<PanelBody>().expect("PanelBody");
+    let probe_service = use_context::<ProbeService>().expect("ProbeService");
+    let data = use_context::<DataStore>().expect("DataStore");
+    view()
+        .flex_1()
+        .min_w_0()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap_2()
         .child(when(
-            move || show_tools.get() && batch.is_active(),
-            move || batch_bar(data.clone(), filtered, batch),
-        ))
-        .child(when(
-            move || show_tools.get() && (search_visible.get() || mode.get() != ListMode::All),
+            move || body.show_tools.get(),
             move || {
+                let open = open_import.clone();
                 view()
                     .flex_row()
                     .items_center()
-                    .pb_2()
-                    .gap_2()
-                    .child(view().flex_1().min_w_0().child(when(
-                        move || search_visible.get(),
-                        move || panel_search(query, focus.search),
-                    )))
-                    .child(list_menu(mode))
+                    .gap_1()
+                    .child(when(
+                        move || !body.large.get(),
+                        move || {
+                            crate::ui::search_button(
+                                move || body.search_visible.get(),
+                                move || {
+                                    if body.search_visible.get_untracked() {
+                                        body.memory.query.set(String::new());
+                                        body.expanded.set(false);
+                                    } else {
+                                        body.expanded.set(true);
+                                        after_answer(move || body.focus.search.focus());
+                                    }
+                                },
+                            )
+                            .element_ref(&body.focus.search_toggle)
+                            .test_id("toggle-search")
+                        },
+                    ))
+                    .child(add_node_button(open))
+                    .child(
+                        compact_button(
+                            move || {
+                                if body.batch.is_active() {
+                                    "完成".to_owned()
+                                } else {
+                                    "批量".to_owned()
+                                }
+                            },
+                            || true,
+                            move || {
+                                if body.batch.is_active() {
+                                    body.batch.exit();
+                                } else {
+                                    body.batch.start();
+                                }
+                            },
+                        )
+                        .test_id("batch-mode"),
+                    )
             },
         ))
-        .child(dynamic(move || {
-            let empty_open = empty_open.clone();
-            if !show_tools.get() {
-                empty_state(
-                    None,
-                    "添加第一个节点",
-                    "",
-                    view()
-                        .test_id("console-panel-import")
-                        .child(
-                            primary_button("导入节点…", || true, move || empty_open())
-                                .element_ref(&focus.import),
-                        )
-                        .into_element(),
-                )
-                .into_element()
-            } else {
-                crate::ui::node_row::node_list(filtered, memory, query.get().trim().to_owned())
-                    .into_element()
-            }
-        }))
-        .child(share_qr_dialog(qr))
+        .child(when(
+            move || body.total.get() > 1 || probe_service.batch_progress().is_some(),
+            move || batch_button(probe_service, data.clone(), body.total),
+        ))
+}
+
+fn selection() -> impl IntoElement {
+    let body = use_context::<PanelBody>().expect("PanelBody");
+    let data = use_context::<DataStore>().expect("DataStore");
+    when(
+        move || body.show_tools.get() && body.batch.is_active(),
+        move || batch_bar(data.clone(), body.filtered, body.batch),
+    )
+}
+
+fn filter() -> impl IntoElement {
+    let body = use_context::<PanelBody>().expect("PanelBody");
+    when(
+        move || {
+            body.show_tools.get()
+                && (body.search_visible.get() || body.memory.mode.get() != ListMode::All)
+        },
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .pb_2()
+                .gap_2()
+                .child(view().flex_1().min_w_0().child(when(
+                    move || body.search_visible.get(),
+                    move || panel_search(body.memory.query, body.focus.search),
+                )))
+                .child(list_menu(body.memory.mode))
+        },
+    )
+}
+
+fn rows(empty_open: Rc<dyn Fn()>) -> impl IntoElement {
+    let body = use_context::<PanelBody>().expect("PanelBody");
+    dynamic(move || {
+        let empty_open = empty_open.clone();
+        if !body.show_tools.get() {
+            empty_state(
+                None,
+                "添加第一个节点",
+                "",
+                view()
+                    .test_id("console-panel-import")
+                    .child(
+                        primary_button("导入节点…", || true, move || empty_open())
+                            .element_ref(&body.focus.import),
+                    )
+                    .into_element(),
+            )
+            .into_element()
+        } else {
+            crate::ui::node_row::node_list(
+                body.filtered,
+                body.memory,
+                body.memory.query.get().trim().to_owned(),
+            )
+            .into_element()
+        }
+    })
+}
+
+fn share() -> impl IntoElement {
+    crate::ui::node_row::share_qr_dialog(use_context().expect("QrShare"))
 }
 
 fn export_batch(toasts: &Toasts, data: &DataStore, ids: &[String]) {

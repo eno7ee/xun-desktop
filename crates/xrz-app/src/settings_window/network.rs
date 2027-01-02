@@ -45,6 +45,13 @@ impl NetworkDraft {
 }
 
 pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
+    super::shared::section_scroll(vec![
+        ports(draft).into_element(),
+        proxy_settings(draft).into_element(),
+    ])
+}
+
+pub(super) fn ports(draft: NetworkDraft) -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
     let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");
@@ -56,8 +63,8 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
     let NetworkDraft {
         socks_text,
         http_text,
-        bypass_text,
         port_error,
+        ..
     } = draft;
 
     let label = super::shared::save_label(
@@ -95,33 +102,6 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
     let ports_dirty = {
         let data = data.clone();
         move || draft.ports_changed(&data.settings())
-    };
-    let set_protocols = {
-        let (data, session, proxy, toasts) =
-            (data.clone(), session.clone(), proxy.clone(), toasts.clone());
-        move |next: SysProxyProtocols| {
-            let mut prefs = data.settings().sysproxy;
-            prefs.protocols = next;
-            proxy.update_prefs(&session, &data, &toasts, prefs);
-        }
-    };
-    let apply_bypass = {
-        let (data, session, proxy, toasts) =
-            (data.clone(), session.clone(), proxy.clone(), toasts.clone());
-        move || {
-            let bypass = parse_bypass(&bypass_text.get());
-            bypass_text.set(bypass.join(";"));
-            let mut prefs = data.settings().sysproxy;
-            prefs.bypass = bypass;
-            proxy.update_prefs(&session, &data, &toasts, prefs);
-        }
-    };
-    let reset_bypass = move || {
-        bypass_text.set(default_bypass().join(";"));
-    };
-    let bypass_dirty = {
-        let data = data.clone();
-        move || draft.bypass_changed(&data.settings())
     };
     let proxy_blocks_ports: std::rc::Rc<dyn Fn() -> bool> = {
         let (proxy, data, socks_text, http_text) =
@@ -186,146 +166,177 @@ pub(super) fn network_section(draft: NetworkDraft) -> impl IntoElement {
         }),
     );
 
-    super::shared::section_scroll(vec![
-        setting_group(
-            "本地入站端口",
-            "",
-            vec![
-                when(
-                    move || issue.get() == Some(PortIssue::Unknown),
-                    || meta_text("上次启动时入站端口绑定失败"),
-                )
-                .into_element(),
-                network_row(
-                    "SOCKS5 端口",
-                    port_input(socks_text, port_error, "socks-port", "SOCKS5 端口")
-                        .element_ref(&socks_field),
-                    "",
-                    move || match issue.get() {
-                        Some(PortIssue::Socks(port)) => Some(port),
-                        _ => None,
-                    },
-                )
-                .into_element(),
-                crate::ui::hairline().into_element(),
-                network_row(
-                    "HTTP 端口",
-                    port_input(http_text, port_error, "http-port", "HTTP 端口")
-                        .element_ref(&http_field),
-                    "HTTP / HTTPS 共用",
-                    move || match issue.get() {
-                        Some(PortIssue::Http(port)) => Some(port),
-                        _ => None,
-                    },
-                )
-                .into_element(),
-                when(
-                    {
-                        let proxy_blocks_ports = proxy_blocks_ports.clone();
-                        move || proxy_blocks_ports()
-                    },
-                    move || {
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(meta_text("代理状态待处理 · 端口草稿已保留"))
-                            .child(default_button(
-                                "回控制台检查系统代理",
-                                || true,
-                                move || nav.close_settings(),
-                            ))
-                            .into_element()
-                    },
-                )
-                .into_element(),
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_2()
-                    .child(when(
-                        move || repairing.get(),
-                        move || {
-                            default_button(
-                                "返回控制台",
-                                move || !dirty.get(),
-                                move || nav.close_settings(),
-                            )
-                        },
-                    ))
-                    .child(ports_save.flex_1().min_w(px(260.0)))
-                    .into_element(),
-            ],
-        )
-        .into_element(),
-        setting_group(
-            "系统代理",
-            "",
-            vec![
-                proxy_status_panel(&proxy, &session, &toasts).into_element(),
-                when(
-                    {
-                        let ready = proxy_editable();
-                        move || !ready()
-                    },
-                    || meta_text("代理设置暂不可用 · 等待切换或回控制台核对"),
-                )
-                .into_element(),
-                network_columns(
+    setting_group(
+        "本地入站端口",
+        "",
+        vec![
+            when(
+                move || issue.get() == Some(PortIssue::Unknown),
+                || meta_text("上次启动时入站端口绑定失败"),
+            )
+            .into_element(),
+            network_row(
+                "SOCKS5 端口",
+                port_input(socks_text, port_error, "socks-port", "SOCKS5 端口")
+                    .element_ref(&socks_field),
+                "",
+                move || match issue.get() {
+                    Some(PortIssue::Socks(port)) => Some(port),
+                    _ => None,
+                },
+            )
+            .into_element(),
+            crate::ui::hairline().into_element(),
+            network_row(
+                "HTTP 端口",
+                port_input(http_text, port_error, "http-port", "HTTP 端口")
+                    .element_ref(&http_field),
+                "HTTP / HTTPS 共用",
+                move || match issue.get() {
+                    Some(PortIssue::Http(port)) => Some(port),
+                    _ => None,
+                },
+            )
+            .into_element(),
+            when(
+                {
+                    let proxy_blocks_ports = proxy_blocks_ports.clone();
+                    move || proxy_blocks_ports()
+                },
+                move || {
                     view()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            text("接管协议")
-                                .ui_label()
-                                .text_color(|| theme().foreground),
-                        )
-                        .child(
-                            text({
-                                let proxy = proxy.clone();
-                                let session = session.clone();
-                                let data = data.clone();
-                                let editable = proxy_editable();
-                                move || {
-                                    if !editable() {
-                                        return String::new();
-                                    }
-                                    let timing = if proxy.port_hint().is_some() {
-                                        "仅保存偏好"
-                                    } else if proxy.active()
-                                        && session.socks_port().is_some()
-                                        && session.http_port().is_some()
-                                    {
-                                        "更改后立即应用"
-                                    } else {
-                                        "下次接管生效"
-                                    };
-                                    if data.settings().sysproxy.protocols.is_last_on(true) {
-                                        format!("{timing} · 至少保留一项")
-                                    } else {
-                                        timing.to_owned()
-                                    }
-                                }
-                            })
-                            .ui_hint()
-                            .text_color(|| theme().muted_foreground),
-                        ),
-                    protocol_choices(data.clone(), set_protocols),
-                )
-                .into_element(),
-                crate::ui::hairline().into_element(),
-                network_columns(
-                    bypass_label(bypass_text),
-                    bypass_control(bypass_text, bypass_dirty, apply_bypass, reset_bypass),
-                )
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(meta_text("代理状态待处理 · 端口草稿已保留"))
+                        .child(default_button(
+                            "回控制台检查系统代理",
+                            || true,
+                            move || nav.close_settings(),
+                        ))
+                        .into_element()
+                },
+            )
+            .into_element(),
+            view()
+                .flex_row()
+                .flex_wrap()
                 .items_start()
+                .gap_2()
+                .child(when(
+                    move || repairing.get(),
+                    move || {
+                        default_button(
+                            "返回控制台",
+                            move || !dirty.get(),
+                            move || nav.close_settings(),
+                        )
+                    },
+                ))
+                .child(ports_save.flex_1().min_w(px(260.0)))
                 .into_element(),
-            ],
-        )
-        .into_element(),
-    ])
+        ],
+    )
+}
+
+pub(super) fn proxy_settings(draft: NetworkDraft) -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let proxy = use_context::<ProxyService>().expect("ProxyService");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    let bypass_text = draft.bypass_text;
+    let set_protocols = {
+        let (data, session, proxy, toasts) =
+            (data.clone(), session.clone(), proxy.clone(), toasts.clone());
+        move |next: SysProxyProtocols| {
+            let mut prefs = data.settings().sysproxy;
+            prefs.protocols = next;
+            proxy.update_prefs(&session, &data, &toasts, prefs);
+        }
+    };
+    let apply_bypass = {
+        let (data, session, proxy, toasts) =
+            (data.clone(), session.clone(), proxy.clone(), toasts.clone());
+        move || {
+            let bypass = parse_bypass(&bypass_text.get());
+            bypass_text.set(bypass.join(";"));
+            let mut prefs = data.settings().sysproxy;
+            prefs.bypass = bypass;
+            proxy.update_prefs(&session, &data, &toasts, prefs);
+        }
+    };
+    let reset_bypass = move || {
+        bypass_text.set(default_bypass().join(";"));
+    };
+    let bypass_dirty = {
+        let data = data.clone();
+        move || draft.bypass_changed(&data.settings())
+    };
+    setting_group(
+        "系统代理",
+        "",
+        vec![
+            proxy_status_panel(&proxy, &session, &toasts).into_element(),
+            when(
+                {
+                    let ready = proxy_editable();
+                    move || !ready()
+                },
+                || meta_text("代理设置暂不可用 · 等待切换或回控制台核对"),
+            )
+            .into_element(),
+            network_columns(
+                view()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        text("接管协议")
+                            .ui_label()
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(
+                        text({
+                            let proxy = proxy.clone();
+                            let session = session.clone();
+                            let data = data.clone();
+                            let editable = proxy_editable();
+                            move || {
+                                if !editable() {
+                                    return String::new();
+                                }
+                                let timing = if proxy.port_hint().is_some() {
+                                    "仅保存偏好"
+                                } else if proxy.active()
+                                    && session.socks_port().is_some()
+                                    && session.http_port().is_some()
+                                {
+                                    "更改后立即应用"
+                                } else {
+                                    "下次接管生效"
+                                };
+                                if data.settings().sysproxy.protocols.is_last_on(true) {
+                                    format!("{timing} · 至少保留一项")
+                                } else {
+                                    timing.to_owned()
+                                }
+                            }
+                        })
+                        .ui_hint()
+                        .text_color(|| theme().muted_foreground),
+                    ),
+                protocol_choices(data.clone(), set_protocols),
+            )
+            .into_element(),
+            crate::ui::hairline().into_element(),
+            network_columns(
+                bypass_label(bypass_text),
+                bypass_control(bypass_text, bypass_dirty, apply_bypass, reset_bypass),
+            )
+            .items_start()
+            .into_element(),
+        ],
+    )
 }
 
 fn proxy_status_panel(

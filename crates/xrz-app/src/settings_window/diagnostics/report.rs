@@ -1,7 +1,7 @@
 use super::Tab;
 use super::snapshot::{Check, Snapshot, Sources, Status};
 use crate::session::{KernelSession, Phase};
-use crate::settings_window::shared::{fact_line, form_dialog, section_scroll, setting_group};
+use crate::settings_window::shared::{fact_line, form_dialog, setting_group};
 use crate::ui::{self, IconName, Toasts, Typography, VisualRole, copy_with_toast, save_private};
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -320,150 +320,156 @@ fn probe_action() -> impl IntoElement {
         )
 }
 
-pub(super) fn overview(source: Sources, tab: Signal<Tab>) -> impl IntoElement {
-    let snapshot = computed(move || source.capture());
-    let session = use_context::<KernelSession>().expect("KernelSession");
-    section_scroll(vec![
-        current_failure(session).into_element(),
-        setting_group(
-            "所选节点",
-            "上次检测",
-            vec![
-                dynamic(move || {
-                    snapshot.with(|s| {
-                        let probe = &s.probe;
-                        let mut panel = view().test_id("diagnostic-probe").flex_col().gap_3();
-                        if let Some(stats) = &probe.stats {
-                            panel = panel.child(
-                                view()
-                                    .flex_col()
-                                    .gap_1()
-                                    .test_id("diagnostic-stats")
-                                    .children(
-                                        stats.lines().into_iter().map(|line| text(line).ui_hint()),
-                                    ),
-                            );
-                        }
-                        panel = panel.child(fact_line(
-                            IconName::Nodes,
-                            probe.summary,
-                            probe.description(),
-                        ));
-                        if s.session.selected_is_running_node == Some(false) {
-                            panel = panel.child(
-                                text("所选节点与运行节点不同")
-                                    .ui_hint()
-                                    .text_color(ui::warning_color),
-                            );
-                        }
-                        if !probe.checks.is_empty() {
-                            panel = panel.child(
-                                view().flex_row().flex_wrap().gap_2().children(
-                                    probe
-                                        .checks
-                                        .iter()
-                                        .map(|c| reading(c, probe.age == Some("近期"))),
+pub(in crate::settings_window) fn failure() -> impl IntoElement {
+    current_failure(use_context().expect("KernelSession"))
+}
+
+pub(in crate::settings_window) fn probe_group() -> impl IntoElement {
+    let snapshot = use_context::<Memo<Snapshot>>().expect("Snapshot");
+    setting_group(
+        "所选节点",
+        "上次检测",
+        vec![
+            dynamic(move || {
+                snapshot.with(|s| {
+                    let probe = &s.probe;
+                    let mut panel = view().test_id("diagnostic-probe").flex_col().gap_3();
+                    if let Some(stats) = &probe.stats {
+                        panel = panel.child(
+                            view()
+                                .flex_col()
+                                .gap_1()
+                                .test_id("diagnostic-stats")
+                                .children(
+                                    stats.lines().into_iter().map(|line| text(line).ui_hint()),
                                 ),
-                            );
-                        }
-                        panel
+                        );
+                    }
+                    panel = panel.child(fact_line(
+                        IconName::Nodes,
+                        probe.summary,
+                        probe.description(),
+                    ));
+                    if s.session.selected_is_running_node == Some(false) {
+                        panel = panel.child(
+                            text("所选节点与运行节点不同")
+                                .ui_hint()
+                                .text_color(ui::warning_color),
+                        );
+                    }
+                    if !probe.checks.is_empty() {
+                        panel = panel.child(
+                            view().flex_row().flex_wrap().gap_2().children(
+                                probe
+                                    .checks
+                                    .iter()
+                                    .map(|c| reading(c, probe.age == Some("近期"))),
+                            ),
+                        );
+                    }
+                    panel
+                })
+            })
+            .into_element(),
+            probe_action().into_element(),
+        ],
+    )
+}
+
+pub(in crate::settings_window) fn session_group(
+    draft: super::DiagnosticsDraft,
+) -> impl IntoElement {
+    let tab = draft.tab;
+    let snapshot = use_context::<Memo<Snapshot>>().expect("Snapshot");
+    setting_group(
+        "本次会话",
+        "",
+        vec![
+            fact_line(IconName::Kernel, "内核", move || {
+                snapshot.with(|s| format!("{} · {}", s.environment.kernel, s.session.phase))
+            })
+            .into_element(),
+            fact_line(IconName::Plug, "系统代理", move || {
+                snapshot.with(|s| s.session.system_proxy)
+            })
+            .into_element(),
+            when(
+                move || snapshot.with(|s| s.session.error_logs > 0 || s.session.warning_logs > 0),
+                move || {
+                    fact_line(IconName::Logs, "保留日志", move || {
+                        snapshot.with(|s| {
+                            format!(
+                                "错误 {} · 警告 {}",
+                                s.session.error_logs, s.session.warning_logs
+                            )
+                        })
                     })
-                })
-                .into_element(),
-                probe_action().into_element(),
-            ],
-        )
-        .into_element(),
-        setting_group(
-            "本次会话",
-            "",
-            vec![
-                fact_line(IconName::Kernel, "内核", move || {
-                    snapshot.with(|s| format!("{} · {}", s.environment.kernel, s.session.phase))
-                })
-                .into_element(),
-                fact_line(IconName::Plug, "系统代理", move || {
-                    snapshot.with(|s| s.session.system_proxy)
-                })
-                .into_element(),
-                when(
+                },
+            )
+            .into_element(),
+            ui::hairline().into_element(),
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .child(ui::compact_button(
                     move || {
-                        snapshot.with(|s| s.session.error_logs > 0 || s.session.warning_logs > 0)
-                    },
-                    move || {
-                        fact_line(IconName::Logs, "保留日志", move || {
-                            snapshot.with(|s| {
-                                format!(
-                                    "错误 {} · 警告 {}",
-                                    s.session.error_logs, s.session.warning_logs
-                                )
-                            })
+                        snapshot.with(|s| {
+                            if s.session.failure_events == 0 {
+                                return format!("事件 {}", s.session.retained_events);
+                            }
+                            format!(
+                                "事件 {} · 失败 {}",
+                                s.session.retained_events, s.session.failure_events
+                            )
                         })
                     },
-                )
+                    || true,
+                    move || tab.set(Tab::Events),
+                ))
+                .child(ui::compact_button(
+                    move || {
+                        snapshot.with(|s| {
+                            if s.session.dropped_logs == 0 {
+                                return format!("日志 {} 行", s.session.retained_logs);
+                            }
+                            format!(
+                                "日志 {} 行 · 丢弃 {}",
+                                s.session.retained_logs, s.session.dropped_logs
+                            )
+                        })
+                    },
+                    || true,
+                    move || tab.set(Tab::Logs),
+                ))
                 .into_element(),
-                ui::hairline().into_element(),
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(ui::compact_button(
-                        move || {
-                            snapshot.with(|s| {
-                                if s.session.failure_events == 0 {
-                                    return format!("事件 {}", s.session.retained_events);
-                                }
-                                format!(
-                                    "事件 {} · 失败 {}",
-                                    s.session.retained_events, s.session.failure_events
-                                )
-                            })
-                        },
-                        || true,
-                        move || tab.set(Tab::Events),
-                    ))
-                    .child(ui::compact_button(
-                        move || {
-                            snapshot.with(|s| {
-                                if s.session.dropped_logs == 0 {
-                                    return format!("日志 {} 行", s.session.retained_logs);
-                                }
-                                format!(
-                                    "日志 {} 行 · 丢弃 {}",
-                                    s.session.retained_logs, s.session.dropped_logs
-                                )
-                            })
-                        },
-                        || true,
-                        move || tab.set(Tab::Logs),
-                    ))
-                    .into_element(),
-            ],
-        )
-        .into_element(),
-        setting_group(
-            "已保存配置",
-            "",
-            vec![
-                fact_line(IconName::Routing, "分流", move || {
-                    snapshot.with(|s| {
-                        format!(
-                            "{} · 启用 {}/{}",
-                            s.saved.mode.label(),
-                            s.saved.enabled_rules,
-                            s.saved.total_rules
-                        )
-                    })
+        ],
+    )
+}
+
+pub(in crate::settings_window) fn saved_group() -> impl IntoElement {
+    let snapshot = use_context::<Memo<Snapshot>>().expect("Snapshot");
+    setting_group(
+        "已保存配置",
+        "",
+        vec![
+            fact_line(IconName::Routing, "分流", move || {
+                snapshot.with(|s| {
+                    format!(
+                        "{} · 启用 {}/{}",
+                        s.saved.mode.label(),
+                        s.saved.enabled_rules,
+                        s.saved.total_rules
+                    )
                 })
-                .into_element(),
-                fact_line(IconName::Panels, "DNS", move || {
-                    snapshot.with(|s| s.saved.dns_description())
-                })
-                .into_element(),
-            ],
-        )
-        .into_element(),
-    ])
+            })
+            .into_element(),
+            fact_line(IconName::Panels, "DNS", move || {
+                snapshot.with(|s| s.saved.dns_description())
+            })
+            .into_element(),
+        ],
+    )
 }
 
 #[cfg(test)]

@@ -9,6 +9,26 @@ use nsh_base::{
 use nsh_core::prelude::*;
 use nsh_core::time::{Instant, now};
 
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct ErrorRecordsProps {
+    pub header: Prop<Option<Slot>>,
+}
+
+#[component]
+pub fn ErrorRecords(props: ErrorRecordsProps) -> impl IntoElement {
+    provide_context(props);
+    use_context::<Toasts>()
+        .expect("Toasts")
+        .record_panel()
+        .into_element()
+}
+
+#[component]
+pub fn CloseRecords() -> impl IntoElement {
+    let open = use_context::<Toasts>().expect("Toasts").open;
+    super::icon_button("关闭", IconName::Clear, move || open.set(false))
+}
+
 #[derive(Clone)]
 struct ToastPayload {
     title: String,
@@ -615,24 +635,37 @@ impl Toasts {
                     .w_full()
                     .max_w(px(560.0))
                     .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                text("错误记录")
-                                    .ui_heading()
-                                    .flex_1()
-                                    .text_color(|| theme().foreground),
-                            )
-                            .child(super::icon_button("关闭", IconName::Clear, move || {
-                                open.set(false)
-                            })),
-                    )
-                    .child(
-                        text("记录仅在本次运行期间保留，详情可能包含敏感信息。")
-                            .ui_hint()
-                            .text_color(|| theme().muted_foreground),
+                        if let Some(slot) =
+                            use_context::<ErrorRecordsProps>().and_then(|props| props.header.get())
+                        {
+                            slot.element().w_full().into_element()
+                        } else {
+                            view()
+                                .gap_3()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            text("错误记录")
+                                                .ui_heading()
+                                                .flex_1()
+                                                .text_color(|| theme().foreground),
+                                        )
+                                        .child(super::icon_button(
+                                            "关闭",
+                                            IconName::Clear,
+                                            move || open.set(false),
+                                        )),
+                                )
+                                .child(
+                                    text("记录仅在本次运行期间保留，详情可能包含敏感信息。")
+                                        .ui_hint()
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                                .into_element()
+                        },
                     )
                     .child(when(self.overflow, || {
                         text("部分新错误详情未保存，无法查看完整详情。")
