@@ -58,9 +58,12 @@ fn start_kernel_settings() -> Headless {
     desktop_viewport(Headless::start(EngineConfig::new(root)).unwrap())
 }
 
-fn start_source_form() -> Headless {
-    let root = super::section_root(super::SettingsSection::Kernel);
-    desktop_viewport(common::manual_ui(root))
+fn assert_custom_geo_saved(data_dir: &std::path::Path) {
+    let geo = data_dir.join("geo");
+    assert_eq!(std::fs::read(geo.join("geosite.dat")).unwrap(), VALID_SITE);
+    assert_eq!(std::fs::read(geo.join("geoip.dat")).unwrap(), VALID_IP);
+    let meta = xrz_app::geo_manager::read_meta(&geo).expect("两份规则库应记录相同的更新来源和时间");
+    assert_eq!(meta.source, "自定义");
 }
 
 fn desktop_viewport(mut app: Headless) -> Headless {
@@ -125,7 +128,7 @@ fn custom_geo_source_rejects_http_and_invalid_without_saving() {
     xrz_app::geo_manager::set_downloader(downloader);
     let _downloader = DownloaderGuard;
 
-    let mut app = start_source_form();
+    let mut app = start_kernel_settings();
     app.wait_for_within("text:更新来源", Duration::from_secs(10))
         .unwrap();
 
@@ -227,6 +230,7 @@ fn custom_geo_source_rejects_http_and_invalid_without_saving() {
     app.press("全部更新").unwrap();
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
+    assert_custom_geo_saved(&data_dir);
     let urls = seen.lock().expect("capture").clone();
     assert_eq!(
         urls,
@@ -253,7 +257,7 @@ fn invalid_or_unsaved_custom_draft_blocks_download_instead_of_using_saved_old_so
     xrz_app::geo_manager::set_downloader(downloader);
     let _downloader = DownloaderGuard;
 
-    let mut app = start_source_form();
+    let mut app = start_kernel_settings();
     app.wait_for_within("id:geo-source-url", Duration::from_secs(10))
         .unwrap();
     assert_eq!(
@@ -332,11 +336,8 @@ fn invalid_or_unsaved_custom_draft_blocks_download_instead_of_using_saved_old_so
     app.press("全部更新").unwrap();
     app.wait_for_within("text:/已更新 · /", Duration::from_secs(10))
         .unwrap();
+    assert_custom_geo_saved(&data_dir);
     let urls = seen.lock().expect("capture").clone();
-    assert_eq!(
-        std::fs::read(data_dir.join("geo/geosite.dat")).unwrap(),
-        VALID_SITE
-    );
     assert_eq!(
         urls,
         vec![

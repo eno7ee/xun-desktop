@@ -82,6 +82,25 @@ def inventory(directory, names):
     return paths
 
 
+def prepare_upload(directory, platform, version, *, fast):
+    if platform == "windows":
+        stem = f"xun-desktop-{version}-windows-x86_64"
+        expected = {stem + ".exe", stem + ".zip", "README-windows.txt"}
+    elif platform == "macos":
+        stem = f"xun-desktop-{version}-macos-aarch64"
+        expected = {stem, stem + ".zip", "README.txt"}
+    else:
+        raise ValueError(f"unsupported upload platform: {platform}")
+    if fast:
+        expected.add("FAST-BUILD.txt")
+    # NSH writes this optional map beside the package. It contains application sources.
+    source_map = directory / f"XUN Desktop-{platform}.map"
+    if source_map.exists():
+        inventory(directory, expected | {source_map.name})
+        source_map.unlink()
+    inventory(directory, expected)
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -289,12 +308,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare-upload", choices=("windows", "macos"))
     mode.add_argument("--verify", type=Path, metavar="ARTIFACTS")
     mode.add_argument("--publish", type=Path, metavar="ARTIFACTS")
     mode.add_argument("--publish-preview", type=Path, metavar="WINDOWS")
     args = parser.parse_args()
     version = preflight(ROOT, args.tag)
     print(f"XUN Desktop {version}")
+    if args.prepare_upload:
+        prepare_upload(ROOT / "bundle", args.prepare_upload, version, fast=os.getenv("FAST_BUILD") == "true")
     if args.verify:
         assets, checksums = verify_candidate(args.verify, version)
         print(f"Verified {len(checksums)} Linux packages and both desktop archives")

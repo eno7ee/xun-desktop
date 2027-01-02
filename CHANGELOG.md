@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-preview.4
+
+- Windows x64 unsigned preview (build 12). The portable ZIP includes XUN 0.7.0 and the starter GeoSite database.
+- The new TSX interface and Rust backend retain your Settings drafts when you close and reopen the window. This build includes the changes listed under preview.3, which was not published.
+- Desktop packaging now keeps source maps out of release uploads.
+
 ## 0.3.0-preview.3
 
 - Windows x64 unsigned preview (build 11). The portable ZIP includes XUN 0.7.0 and the starter GeoSite database.
