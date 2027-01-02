@@ -1,8 +1,11 @@
 import { Scroll, Text, View } from "nsh";
 import type { JSX } from "nsh/types";
+import { General } from "./General";
+import { RoutingWorkspace } from "./Routing";
 import {
-  DiagnosticContent, DiagnosticPanel, DnsPanel, RecordEntry, RoutingGroup, RoutingPanel,
-  SettingsBlock as Block, type DiagnosticTab, type RoutingTab,
+  DiagnosticContent, DiagnosticPanel, DiagnosticRow, KernelVersion, LogSurface, RecordEntry, SettingsGroup,
+  Hairline, SettingsBlock as Block, type DiagnosticTab,
+  InboundPorts, SocksPort, HttpPort, PortActions, CopySummary, PreviewReport,
   SettingsBrand, SettingsNavItem, SettingsWindow, type SettingsSection,
 } from "xun-desktop/native";
 
@@ -34,36 +37,6 @@ function ScrollingPage(props: { children: JSX.Element; footer?: JSX.Element }) {
   );
 }
 
-function routingTab(tab: RoutingTab) {
-  if (tab === "rules") {
-    return (
-      <RoutingGroup class="flex-1 min-h-0">
-        <Block kind="modeBanner" />
-        <Block kind="rules" />
-      </RoutingGroup>
-    );
-  }
-  return (
-    <Scroll class="flex-1 min-h-0">
-      <RoutingGroup>
-        {tab === "dns" ? (
-          <DnsPanel>
-            <View testID="settings-dns" class="gap-3">
-              <Block kind="dnsServers" />
-              <Block kind="dnsPresets" />
-              <Block kind="divider" />
-              <Block kind="dnsPolicy" />
-              <Block kind="dnsHosts" />
-              <Block kind="divider" />
-              <Block kind="dnsAdvanced" />
-            </View>
-          </DnsPanel>
-        ) : tab === "explain" ? <Block kind="explain" /> : <Block kind="resolve" />}
-      </RoutingGroup>
-    </Scroll>
-  );
-}
-
 function diagnosticTab(tab: DiagnosticTab) {
   switch (tab) {
     case "overview":
@@ -75,9 +48,41 @@ function diagnosticTab(tab: DiagnosticTab) {
           <Block kind="savedSummary" />
         </ScrollingPage>
       );
-    case "events": return <Block kind="events" />;
-    case "logs": return <Block kind="logs" />;
-    case "preferences": return <Block kind="preferences" />;
+    case "events":
+      return (
+        <View class="flex-1 min-h-0 flex-col gap-2">
+          <View class="flex-row items-center justify-between">
+            <Text class="text-xs text-muted-foreground">本次会话</Text>
+            <DiagnosticRow field="eventFilter" />
+          </View>
+          <ScrollingPage><DiagnosticRow field="eventList" /></ScrollingPage>
+        </View>
+      );
+    case "logs":
+      return (
+        <LogSurface>
+          <View testID="diagnostics-log-toolbar" class="flex-row flex-wrap items-center gap-2 px-4 py-3 shrink-0">
+            <DiagnosticRow field="search" />
+            <DiagnosticRow field="level" />
+            <DiagnosticRow field="actions" />
+          </View>
+          <DiagnosticRow field="dropped" />
+          <View testID="diagnostics-log-body" class="flex-1 min-h-0">
+            <DiagnosticRow field="lines" />
+          </View>
+          <DiagnosticRow field="footer" />
+        </LogSurface>
+      );
+    case "preferences":
+      return (
+        <ScrollingPage>
+          <SettingsGroup title="日志与探测" note="记录级别 · 重启内核生效">
+            <DiagnosticRow field="logPreference" />
+            <Hairline />
+            <DiagnosticRow field="probePreference" />
+          </SettingsGroup>
+        </ScrollingPage>
+      );
   }
 }
 
@@ -86,23 +91,36 @@ function page(section: SettingsSection) {
     case "general":
       return (
         <ScrollingPage>
-          <Block kind="startup" />
-          <Block kind="appearance" />
-          <Block kind="notifications" />
-          <Block kind="fonts" />
+          <General />
         </ScrollingPage>
       );
     case "network":
       return (
         <ScrollingPage>
-          <Block kind="ports" />
-          <Block kind="proxy" />
+          <InboundPorts>
+            <SocksPort />
+            <Hairline />
+            <HttpPort />
+            <PortActions />
+          </InboundPorts>
+          <SettingsGroup title="系统代理">
+            <Block kind="proxyStatus" />
+            <Block kind="proxyNotice" />
+            <Block kind="protocols" />
+            <Hairline />
+            <Block kind="bypass" />
+          </SettingsGroup>
         </ScrollingPage>
       );
     case "kernel":
       return (
         <ScrollingPage footer={<Block kind="saveAssets" />}>
-          <Block kind="version" />
+          <KernelVersion>
+            <View testID="about-update-card" class="flex-row flex-wrap items-center justify-between gap-3">
+              <Block kind="versionInfo" />
+              <Block kind="updateActions" />
+            </View>
+          </KernelVersion>
           <Block kind="inspection" />
           <Block kind="assets" />
         </ScrollingPage>
@@ -111,9 +129,9 @@ function page(section: SettingsSection) {
       return (
         <View class="flex-1 min-h-0 flex-col gap-3">
           <Block kind="routingTabs" />
-          <RoutingPanel renderTab={routingTab} />
+          <RoutingWorkspace />
           <Block kind="restore" />
-          <Block kind="divider" />
+          <Hairline />
           <Block kind="saveRouting" />
         </View>
       );
@@ -125,7 +143,10 @@ function page(section: SettingsSection) {
               <Block kind="diagnosticTabs" />
               <View class="flex-row flex-wrap items-center gap-2">
                 <RecordEntry />
-                <Block kind="reportActions" />
+                <View class="flex-row items-center gap-1">
+                  <CopySummary />
+                  <PreviewReport />
+                </View>
               </View>
             </View>
             <Block kind="reportPreview" />

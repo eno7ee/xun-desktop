@@ -2,7 +2,8 @@ use crate::common;
 
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Root};
+use super::{SettingsSection::Diagnostics, section_root};
+use nsh_engine::EngineConfig;
 use nsh_testing::{DialogAnswer, Headless};
 
 use crate::common::EnvGuard;
@@ -30,10 +31,7 @@ fn diagnostics_section_renders_filters_copies_and_clears() {
         store.save_settings(&settings).expect("保存设置");
     }
 
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SectionDiagnosticsHost,
-    >()))
-    .unwrap();
+    let mut app = Headless::start(EngineConfig::new(section_root(Diagnostics))).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         if std::net::TcpStream::connect(("127.0.0.1", socks_port)).is_ok() {
@@ -366,10 +364,7 @@ fn assert_diagnostic_layers(summary: &str, expected: [(&str, &str, &str, Option<
 fn report_actions_wrap_inside_the_dialog_without_losing_the_submit_button() {
     let _guard = EnvGuard::acquire();
     let (dir, _) = common::preset_data_dir("report-actions", &[]);
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SectionDiagnosticsHost,
-    >()))
-    .unwrap();
+    let mut app = Headless::start(EngineConfig::new(section_root(Diagnostics))).unwrap();
     app.wait_for("id:diagnostic-probe-action").unwrap();
     assert!(!app.screen().enabled("id:diagnostic-probe-action").unwrap());
     app.wait_for("role:button[预览报告…]").unwrap();
@@ -440,8 +435,7 @@ fn diagnostic_export_equals_preview_and_excludes_private_fields() {
     store.save_settings(&settings).unwrap();
     let clipboard = std::sync::Arc::new(nsh_core::clipboard::MemoryClipboard::new(None));
     let backend: std::sync::Arc<dyn nsh_core::clipboard::ClipboardBackend> = clipboard.clone();
-    let mut config =
-        EngineConfig::new(Root::of::<xrz_app::settings_window::SectionDiagnosticsHost>());
+    let mut config = EngineConfig::new(section_root(Diagnostics));
     config.clipboard = Some(backend);
     let mut app = Headless::start(config).unwrap();
     use nsh_core::clipboard::ClipboardBackend as _;

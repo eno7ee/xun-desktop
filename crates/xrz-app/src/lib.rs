@@ -51,8 +51,8 @@ use crate::updater::{Updater, observe_install_outcome, observe_update_route};
 
 #[native_module("xun-desktop/native")]
 fn native(registry: &mut Registry) {
-    registry.register::<App>();
     registry.register::<Desktop>();
+    registry.register::<Hairline>();
     registry.register::<SettingsWindow>();
     registry.register::<ui::toast::ErrorRecords>();
     registry.register::<ui::toast::CloseRecords>();
@@ -62,6 +62,11 @@ fn native(registry: &mut Registry) {
     import_dialog::register(registry);
     settings_window::register(registry);
     registry.tokens_from(app_tokens);
+}
+
+#[component]
+pub fn Hairline() -> impl IntoElement {
+    ui::hairline()
 }
 
 fn app_tokens(json: Option<&str>) -> Result<(Tokens, Vec<String>), String> {
@@ -156,7 +161,9 @@ pub(crate) fn mount_services() -> AppServices {
     });
     let nav = Nav::new();
     provide_context(nav);
-    let data = use_context::<IsolatedData>()
+    let isolated = use_context::<IsolatedData>();
+    let data = isolated
+        .as_ref()
         .map(|dir| DataStore::open_in(&dir.0))
         .unwrap_or_else(DataStore::open);
     provide_context(data.clone());
@@ -194,7 +201,9 @@ pub(crate) fn mount_services() -> AppServices {
     observe_sysproxy_auto_restore(&data, &session, &flow, &proxy, &toasts);
     #[cfg(not(target_arch = "wasm32"))]
     let updater = {
-        if let Some(notice) = install::recover(&data.dir()) {
+        if isolated.is_none()
+            && let Some(notice) = install::recover(&data.dir())
+        {
             match notice.result {
                 Err(()) => {
                     events.record(EventKind::Failure, notice.message.clone());
@@ -207,7 +216,7 @@ pub(crate) fn mount_services() -> AppServices {
                 Ok(_) => events.record(EventKind::Info, notice.message),
             }
         }
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         provide_context(updater.clone());
         observe_install_outcome(&session, &updater, &data, &toasts, &events);
         observe_update_route(&session, &updater);
@@ -252,7 +261,7 @@ pub struct DesktopProps {
     #[prop(default)]
     pub isolated: Prop<bool>,
     pub render_shortcuts: Prop<Option<Renderer<quick_switch::Shortcuts>>>,
-    pub children: Prop<Children>,
+    pub render_body: Prop<Option<Renderer<console::WorkspaceLayout>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Event)]
@@ -282,7 +291,7 @@ pub fn Desktop(props: DesktopProps, cx: Scope<DesktopEvent>) -> impl IntoElement
         provide_context(IsolatedData(dir));
     }
     provide_context(props.render_shortcuts);
-    app_shell(Some((props.children, cx)))
+    app_shell(Some((props, cx)))
 }
 
 #[component]
@@ -293,7 +302,7 @@ pub fn SettingsWindow(props: settings_window::SettingsSlots) -> impl IntoElement
     settings_window::hub()
 }
 
-fn app_shell(hosted: Option<(Prop<Children>, Scope<DesktopEvent>)>) -> AnyElement {
+fn app_shell(hosted: Option<(DesktopProps, Scope<DesktopEvent>)>) -> AnyElement {
     let owns_window = hosted.is_none();
     let services = mount_services();
     report_corrupt_fallbacks(&services.data, &services.toasts, &services.events);
@@ -311,8 +320,8 @@ fn app_shell(hosted: Option<(Prop<Children>, Scope<DesktopEvent>)>) -> AnyElemen
     let draft_data = services.data.clone();
     let editor = crate::import_dialog::EditSession::new();
     provide_context(editor);
+    console::mount();
     if let Some((_, cx)) = hosted {
-        console::mount();
         let nav = services.nav;
         let data = services.data.clone();
         let presentation = computed(move || {
@@ -436,8 +445,10 @@ fn app_shell(hosted: Option<(Prop<Children>, Scope<DesktopEvent>)>) -> AnyElemen
             .bg(move || theme().background)
             .text_color(move || theme().foreground)
             .child(capture_main_window());
-        if let Some((children, _)) = hosted {
-            return root.child(children);
+        if let Some((props, _)) = &hosted
+            && let Some(body) = props.render_body.get()
+        {
+            return root.child(body.render("desktop", console::LAYOUT).flex_1().min_h_0());
         }
         root.child(when(
             move || !nav.sharing(),

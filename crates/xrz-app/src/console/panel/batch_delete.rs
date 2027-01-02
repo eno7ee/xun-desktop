@@ -97,12 +97,19 @@ impl BatchDelete {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct DeleteSummary {
+    pub counts: String,
+    pub consequence: String,
+}
+
 pub(super) fn dialog(
     open: Signal<bool>,
     data: DataStore,
     filtered: Memo<Rc<Vec<Node>>>,
     batch: BatchSelection,
     toasts: Toasts,
+    render: Option<Renderer<DeleteSummary>>,
 ) -> impl IntoElement {
     let request = Rc::new(BatchDelete {
         data,
@@ -154,18 +161,33 @@ pub(super) fn dialog(
             let card = dialog_card()
                 .test_id("batch-delete-card")
                 .w(|| px((window().width.0 - 32.0).clamp(0.0, 520.0)))
-                .h(move || px(dialog_max_height().min(216.0 + total as f32 * 72.0)))
-                .child(
-                    text("批量删除节点")
-                        .ui_title()
-                        .text_color(|| theme().foreground),
-                )
-                .child(text(summary).ui_label().text_color(|| theme().foreground))
-                .child(
-                    text(effect)
-                        .ui_hint()
-                        .text_color(|| theme().muted_foreground),
-                )
+                .h(move || px(dialog_max_height().min(216.0 + total as f32 * 72.0)));
+            let card = match &render {
+                Some(render) => card.child(
+                    render
+                        .render(
+                            "summary",
+                            DeleteSummary {
+                                counts: summary,
+                                consequence: effect.into(),
+                            },
+                        )
+                        .flex_shrink_0(),
+                ),
+                None => card
+                    .child(
+                        text("批量删除节点")
+                            .ui_title()
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(text(summary).ui_label().text_color(|| theme().foreground))
+                    .child(
+                        text(effect)
+                            .ui_hint()
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            };
+            let card = card
                 .child(
                     scroll()
                         .test_id("batch-delete-list")

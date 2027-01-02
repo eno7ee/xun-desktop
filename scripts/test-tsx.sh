@@ -9,11 +9,13 @@ trap 'exit 1' HUP INT TERM
 XUN_DESKTOP_DATA_DIR=$(cd "$data" && pwd -P)
 export XUN_DESKTOP_DATA_DIR
 sh scripts/ci-local.sh check-nsh
-check_embedded_ui() {
-  XRZ_UI_SOURCE="$PWD/target/tsx/bundle/bundle.js" \
-    XRZ_UI_POLICY="$PWD/target/tsx/bundle/capabilities.json" \
-    cargo check --locked -p xrz-app --bin xrz-app --features embedded-ui,platform-linux
-}
+check_embedded_ui() (
+  export XRZ_UI_SOURCE="$PWD/target/tsx/bundle/bundle.js"
+  export XRZ_UI_POLICY="$PWD/target/tsx/bundle/capabilities.json"
+  cargo check --locked -p xrz-app --bin xrz-app --features embedded-ui,platform-linux
+  TMPDIR="$XUN_DESKTOP_DATA_DIR" cargo test --locked -p xrz-app --no-default-features \
+    --features hybrid-tests --test hybrid -- --test-threads=1
+)
 case "$*" in
   --ci)
     nsh build --release . --out target/tsx/bundle

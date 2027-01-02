@@ -5,6 +5,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use super::{
+    SettingsSection::{Diagnostics, Network, Routing},
+    section_root,
+};
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 #[cfg(unix)]
@@ -12,10 +16,7 @@ use xrz_model::{DnsPrefs, QueryStrategy};
 use xrz_model::{RuleAction, RuleKind, Settings, Store};
 
 fn start_app() -> Headless {
-    Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SectionRoutingHost,
-    >()))
-    .unwrap()
+    Headless::start(EngineConfig::new(section_root(Routing))).unwrap()
 }
 
 fn pump(app: &mut Headless) {
@@ -785,8 +786,7 @@ fn rule_groups_align_and_keep_the_preview_visible_at_desktop_scales() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("routing-group-spacing", Settings::default());
     for scale in [1., 1.25, 1.5] {
-        let mut config =
-            EngineConfig::new(Root::of::<xrz_app::settings_window::SectionRoutingHost>());
+        let mut config = EngineConfig::new(section_root(Routing));
         config.viewport = nsh_core::Size::new(nsh_core::Points(960.), nsh_core::Points(720.));
         config.environment.font_scale = scale;
         config.environment.pixel_ratio = 1.5;
@@ -4138,7 +4138,7 @@ fn assert_primary_action_anchor_stable(
 fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_preview() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("routing-form-stability", Settings::default());
-    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionRoutingHost>());
+    let mut app = common::manual_ui(section_root(Routing));
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(900.0),
         nsh_core::Points(760.0),
@@ -4270,7 +4270,7 @@ fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_previ
 fn save_bar_keeps_primary_action_anchor_and_discard_behavior() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("network-save-stability", Settings::default());
-    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionNetworkHost>());
+    let mut app = common::manual_ui(section_root(Network));
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(900.0),
         nsh_core::Points(760.0),
@@ -4341,7 +4341,7 @@ fn save_bar_keeps_primary_action_anchor_and_discard_behavior() {
 #[test]
 fn diagnostics_save_bar_keeps_primary_action_stable_across_draft_states() {
     let _data = common::DataDirGuard::acquire("settings-diagnostics-layout");
-    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionDiagnosticsHost>());
+    let mut app = common::manual_ui(section_root(Diagnostics));
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(900.0),
         nsh_core::Points(760.0),

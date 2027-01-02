@@ -4,7 +4,7 @@ use nsh_base::{alert_dialog, menu_item, theme};
 use nsh_core::prelude::*;
 
 mod qr;
-pub(crate) use qr::{QrShare, share_qr_dialog};
+pub(crate) use qr::{QrShare, register_qr, share_qr_dialog};
 
 use crate::data::DataStore;
 use crate::import_dialog::EditSession;
@@ -121,8 +121,11 @@ impl BatchSelection {
             return;
         }
         let existing: std::collections::HashSet<_> = existing.iter().map(|node| &node.id).collect();
+        let previous = ids.len();
         ids.retain(|id| existing.contains(id));
-        self.selected.set(ids);
+        if ids.len() != previous {
+            self.selected.set(ids);
+        }
     }
 }
 

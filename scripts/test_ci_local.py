@@ -179,11 +179,17 @@ if [ "$1" = "$FAIL" ]; then exit 51; fi
 set -eu
 test "$XRZ_UI_SOURCE" = "$PWD/target/tsx/bundle/bundle.js"
 test "$XRZ_UI_POLICY" = "$PWD/target/tsx/bundle/capabilities.json"
+test "$GSETTINGS_BACKEND" = memory
+test -z "${XC_KERNEL_BIN-}"
+if [ "$1" = test ]; then
+    test "$TMPDIR" = "$XUN_DESKTOP_DATA_DIR"
+    test -d "$TMPDIR"
+fi
 echo "$*"
-if [ "$FAIL" = check ]; then exit 51; fi
+case "$FAIL:$1" in check:check|hybrid:test) exit 51 ;; esac
 """)
             cargo.chmod(0o755)
-            for fail in ("build", "check", "test", "none"):
+            for fail in ("build", "check", "hybrid", "test", "none"):
                 env = dict(os.environ, TMPDIR=folder, PATH=f"{folder}:{os.environ['PATH']}",
                            XC_KERNEL_BIN="unused", VERSION=version, FAIL=fail)
                 result = subprocess.run(["sh", "scripts/test-tsx.sh", "--ci"], cwd=ROOT,
@@ -193,6 +199,8 @@ if [ "$FAIL" = check ]; then exit 51; fi
                     self.assertIn("build --release . --out target/tsx/bundle", result.stdout)
                     self.assertEqual("check --locked -p xrz-app --bin xrz-app --features embedded-ui,platform-linux"
                                      in result.stdout, fail != "build")
+                    self.assertEqual("--features hybrid-tests --test hybrid -- --test-threads=1"
+                                     in result.stdout, fail in ("hybrid", "none", "test"))
                     self.assertEqual("test App.test.tsx" in result.stdout, fail in ("none", "test"))
                     self.assertEqual(list(Path(folder).glob("xun-tsx.*")), [])
 

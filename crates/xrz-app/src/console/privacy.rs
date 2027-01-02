@@ -121,8 +121,23 @@ pub(super) fn workspace() -> impl IntoElement {
     frame(
         content()
             .child(header())
-            .child(connection())
-            .child(summary())
+            .child(
+                connection_card()
+                    .child(connection_status())
+                    .child(hidden_identity())
+                    .child(traffic_tape::panel())
+                    .child(view().h_3()),
+            )
+            .child(
+                summary_card()
+                    .child(summary_text())
+                    .child(crate::ui::hairline())
+                    .child(copy_controls(
+                        use_context().expect("DataStore"),
+                        use_context().expect("KernelSession"),
+                        use_context().expect("Events"),
+                    )),
+            )
             .child(warning()),
     )
 }
@@ -131,7 +146,11 @@ pub(super) fn register(registry: &mut Registry) {
     registry
         .register::<PrivateHeader>()
         .register::<PrivateConnection>()
+        .register::<PrivateStatus>()
+        .register::<PrivateIdentity>()
         .register::<PrivateSummary>()
+        .register::<PrivateDetails>()
+        .register::<PrivateCopy>()
         .register::<PrivateWarning>();
 }
 
@@ -141,13 +160,37 @@ pub fn PrivateHeader() -> impl IntoElement {
 }
 
 #[component]
-pub fn PrivateConnection() -> impl IntoElement {
-    connection()
+pub fn PrivateConnection(props: super::desktop::ContentProps) -> impl IntoElement {
+    connection_card().child(props.children)
 }
 
 #[component]
-pub fn PrivateSummary() -> impl IntoElement {
-    summary()
+pub fn PrivateStatus() -> impl IntoElement {
+    connection_status()
+}
+
+#[component]
+pub fn PrivateIdentity() -> impl IntoElement {
+    hidden_identity()
+}
+
+#[component]
+pub fn PrivateSummary(props: super::desktop::ContentProps) -> impl IntoElement {
+    summary_card().child(props.children)
+}
+
+#[component]
+pub fn PrivateDetails() -> impl IntoElement {
+    summary_text()
+}
+
+#[component]
+pub fn PrivateCopy() -> impl IntoElement {
+    copy_controls(
+        use_context().expect("DataStore"),
+        use_context().expect("KernelSession"),
+        use_context().expect("Events"),
+    )
 }
 
 #[component]
@@ -188,64 +231,55 @@ fn header() -> impl IntoElement {
         )
 }
 
-fn connection() -> impl IntoElement {
-    let data = use_context::<DataStore>().expect("DataStore");
-    let session = use_context::<KernelSession>().expect("KernelSession");
-    let label = data.clone();
-    card()
-        .w_full()
-        .flex_col()
-        .child(
-            view()
-                .p_4()
-                .rounded_t(|| px(crate::ui::radius_card() - 1.0))
-                .bg(|| crate::ui::accent::accent_primary().opacity(0.10))
-                .child(stage::private_state_block(session.clone(), data.clone())),
-        )
-        .child(
-            view()
-                .w_full()
-                .p_4()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .child(
-                    text(move || identity(&label))
-                        .test_id("private-node-label")
-                        .ui_title()
-                        .text_center(),
-                )
-                .child(crate::ui::meta_text("节点名称、地址和连接参数已隐藏")),
-        )
-        .child(traffic_tape::panel())
-        .child(view().h_3())
+fn connection_card() -> View {
+    card().w_full().flex_col()
 }
 
-fn summary() -> impl IntoElement {
+fn connection_status() -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore");
     let session = use_context::<KernelSession>().expect("KernelSession");
-    let events = use_context::<Events>().expect("Events");
-    let logs = session.clone();
-    card()
+    view()
+        .p_4()
+        .rounded_t(|| px(crate::ui::radius_card() - 1.0))
+        .bg(|| crate::ui::accent::accent_primary().opacity(0.10))
+        .child(stage::private_state_block(session, data))
+}
+
+fn hidden_identity() -> impl IntoElement {
+    let label = use_context::<DataStore>().expect("DataStore");
+    view()
         .w_full()
         .p_4()
         .flex_col()
-        .gap_3()
+        .items_center()
+        .gap_1()
         .child(
-            view()
-                .w_full()
-                .flex_col()
-                .gap_1()
-                .child(text("诊断摘要").ui_section())
-                .child(
-                    text(move || diagnostics(&logs, events))
-                        .ui_hint()
-                        .tabular_nums()
-                        .text_color(|| theme().muted_foreground),
-                ),
+            text(move || identity(&label))
+                .test_id("private-node-label")
+                .ui_title()
+                .text_center(),
         )
-        .child(crate::ui::hairline())
-        .child(copy_controls(data, session, events))
+        .child(crate::ui::meta_text("节点名称、地址和连接参数已隐藏"))
+}
+
+fn summary_card() -> View {
+    card().w_full().p_4().flex_col().gap_3()
+}
+
+fn summary_text() -> impl IntoElement {
+    let logs = use_context::<KernelSession>().expect("KernelSession");
+    let events = use_context::<Events>().expect("Events");
+    view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .child(text("诊断摘要").ui_section())
+        .child(
+            text(move || diagnostics(&logs, events))
+                .ui_hint()
+                .tabular_nums()
+                .text_color(|| theme().muted_foreground),
+        )
 }
 
 fn warning() -> impl IntoElement {

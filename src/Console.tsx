@@ -1,7 +1,9 @@
-import { View } from "nsh";
+import { Text, View } from "nsh";
 import {
-  ChoiceCard, ChoiceDivider, ConnectionStage, CurrentNode, LocalListeners, PrivateConnection,
+  ChoiceCard, ChoiceDivider, ChooseNode, ConnectionStage, CurrentNode, InstallKernel,
+  KernelStatus, KernelToggle, LocalListeners, PrivateConnection,
   PrivateHeader, PrivateSummary, PrivateWarning, PrivacyScreen, ProbeReceipt, ProxyWarning,
+  PrivateStatus, PrivateIdentity, PrivateDetails, PrivateCopy, Hairline,
   RoutingChoice, SystemProxyChoice, TrafficTape,
 } from "xun-desktop/native";
 import type { JSX } from "nsh/types";
@@ -32,9 +34,28 @@ function Choices() {
   );
 }
 
-export function Console(props: { split: boolean; firstNode: JSX.Element }) {
+export function Console(props: { compact: boolean; split: boolean; firstNode: JSX.Element }) {
   return (
     <ConnectionStage split={props.split} firstNode={props.firstNode}
+      controls={
+        <View class="flex-row flex-wrap items-center justify-center"
+          style={{ gap: props.compact ? 12 : 8 }}>
+          <KernelToggle />
+          <KernelStatus />
+        </View>
+      }
+      missing={
+        <View testID="console-kernel-missing" class="flex-row flex-wrap items-center justify-center gap-2">
+          <Text class="text-sm text-muted-foreground">未安装内核</Text>
+          <InstallKernel />
+        </View>
+      }
+      unselected={
+        <View testID="console-unselected-guidance" class="mt-3 flex-col items-center gap-2">
+          <Text testID="console-unselected-line" class="text-sm text-muted-foreground">启动前请选择节点</Text>
+          <ChooseNode />
+        </View>
+      }
       profile={<Profile />} choices={<Choices />} />
   );
 }
@@ -43,8 +64,17 @@ export function Privacy() {
   return (
     <PrivacyScreen>
       <PrivateHeader />
-      <PrivateConnection />
-      <PrivateSummary />
+      <PrivateConnection>
+        <PrivateStatus />
+        <PrivateIdentity />
+        <TrafficTape />
+        <View class="h-3" />
+      </PrivateConnection>
+      <PrivateSummary>
+        <PrivateDetails />
+        <Hairline />
+        <PrivateCopy />
+      </PrivateSummary>
       <PrivateWarning />
     </PrivacyScreen>
   );

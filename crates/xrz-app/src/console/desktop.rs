@@ -81,6 +81,9 @@ pub fn PanelToggle(props: PanelToggleProps, cx: Scope<PanelToggleEvent>) -> impl
 pub struct StageProps {
     pub split: Prop<bool>,
     pub first_node: Prop<Option<Slot>>,
+    pub unselected: Prop<Option<Slot>>,
+    pub missing: Prop<Option<Slot>>,
+    pub controls: Prop<Option<Slot>>,
     pub profile: Prop<Option<Slot>>,
     pub choices: Prop<Option<Slot>>,
 }
@@ -92,7 +95,7 @@ pub fn ConnectionStage(props: StageProps) -> impl IntoElement {
     let stats_open = use_context::<super::PortDisclosure>()
         .expect("PortDisclosure")
         .0;
-    stage::stage(open_import(), stats_open, computed(move || split.get()))
+    stage::stage(stats_open, computed(move || split.get()))
 }
 
 #[derive(Debug, Clone, PartialEq, Props)]

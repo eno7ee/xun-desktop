@@ -144,7 +144,7 @@ impl KernelDraft {
 
 pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
     super::shared::section_scroll(vec![
-        version().into_element(),
+        version(None).into_element(),
         #[cfg(not(target_arch = "wasm32"))]
         inspect().into_element(),
         assets(draft).into_element(),
@@ -199,9 +199,23 @@ pub(super) fn geo_save(draft: KernelDraft) -> impl IntoElement {
     )
 }
 
-pub(super) fn version() -> impl IntoElement {
-    let data = use_context::<DataStore>().expect("DataStore");
+pub(super) fn version_info() -> AnyElement {
     let session = use_context::<KernelSession>().expect("KernelSession");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        maintenance::version_info(&session).into_element()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        installed_version_line(session).into_element()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use maintenance::update_actions;
+
+pub(super) fn version(children: Option<Children>) -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
     let toasts = use_context::<Toasts>().expect("Toasts");
     let token_open = signal(false);
     let credentials = signal(false);
@@ -210,10 +224,19 @@ pub(super) fn version() -> impl IntoElement {
         "内核版本",
         Some(crate::ui::disclosure_button("内核更新凭据", credentials).into_element()),
         vec![
-            #[cfg(not(target_arch = "wasm32"))]
-            maintenance::update_card(&session, data.clone(), toasts.clone()).into_element(),
-            #[cfg(target_arch = "wasm32")]
-            installed_version_line(session.clone()).into_element(),
+            children.map(IntoElement::into_element).unwrap_or_else(|| {
+                let card = view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .test_id("about-update-card")
+                    .child(version_info());
+                #[cfg(not(target_arch = "wasm32"))]
+                let card = card.child(update_actions());
+                card.into_element()
+            }),
             when(credentials, {
                 let data = data.clone();
                 move || {

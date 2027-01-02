@@ -23,7 +23,10 @@ def build_env(source):
     return env
 
 
-def report(lines, cache_hit):
+NSH_CRATE = re.compile(r"nsh-app-xrz-app-[0-9a-f]{8}-(?:describe|(?:linux|windows|macos)-app)")
+
+
+def report(lines, cache_hit, *, standalone=False):
     fresh = rebuilt = 0
     final_start = None
     for line in lines:
@@ -33,7 +36,8 @@ def report(lines, cache_hit):
             continue
         if text.startswith("Compiling "):
             rebuilt += 1
-            if text.startswith(("Compiling nsh-app-xrz-app-describe ", "Compiling nsh-app-xrz-app-rust-")):
+            crate = text.split()[1]
+            if (crate == "xrz-app" if standalone else NSH_CRATE.fullmatch(crate)):
                 final_start = time.monotonic()
             continue
         if text.startswith(("Running `", "Dirty ")):
@@ -82,7 +86,7 @@ def install_embedded_runner(platform, out, ui, env):
 def package(command, env):
     with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, encoding="utf-8", errors="replace") as process:
-        for message in report(process.stdout, env.get("CACHE_HIT") or "false"):
+        for message in report(process.stdout, env.get("CACHE_HIT") or "false", standalone=command[0] == "cargo"):
             print(message, flush=True)
             if summary := env.get("GITHUB_STEP_SUMMARY"):
                 with open(summary, "a", encoding="utf-8") as output:

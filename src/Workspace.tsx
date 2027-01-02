@@ -1,7 +1,7 @@
 import { signal, Text, View, windowSize } from "nsh";
 import {
   AddNode, CloseRecords, ErrorRecords, ImportNodeButton, MainTitle, MoreMenu,
-  Notifications, PanelToggle, QuickSwitch, RecordEntry,
+  Notifications, PanelToggle, QuickSwitch, RecordEntry, type WorkspaceLayout,
 } from "xun-desktop/native";
 import { Console } from "./Console";
 import { Editor, Nodes } from "./Nodes";
@@ -25,15 +25,16 @@ function FirstNode() {
       <Text testID="console-empty-line" class="text-base font-semibold text-foreground">
         添加第一个节点
       </Text>
-      <ImportNodeButton testID="tsx-import-node" />
+      <ImportNodeButton testID="console-import-first" />
     </View>
   );
 }
 
-export function Workspace(props: { advanced: boolean; populated: boolean }) {
-  const compact = () => windowSize().height < 660;
-  const split = () => props.advanced && windowSize().width >= 860;
-  const narrow = () => props.advanced && !split() && Math.abs(windowSize().width - 560) > 1;
+export function Workspace(props: { layout: WorkspaceLayout; advanced: boolean; populated: boolean }) {
+  const layout = props.layout;
+  const compact = () => windowSize().height < layout.compactHeight;
+  const split = () => props.advanced && windowSize().width >= layout.splitWidth;
+  const narrow = () => props.advanced && !split() && Math.abs(windowSize().width - layout.defaultWidth) > 1;
   const nodesOpen = signal(false);
   const panelOnly = () => narrow() && nodesOpen();
   const showPanel = () => split() || panelOnly();
@@ -58,15 +59,16 @@ export function Workspace(props: { advanced: boolean; populated: boolean }) {
         <MoreMenu />
       </View>
       <View class="flex-1 min-h-0 min-w-0 flex-row w-full self-center px-6 gap-6"
-        style={{ maxWidth: 1200 }}>
+        style={{ maxWidth: layout.workspaceMax }}>
         <If when={!panelOnly()}>
           <View class="min-w-0 min-h-0"
-            style={{ flexBasis: 0, flexGrow: 6, maxWidth: split() ? 568 : narrow() ? undefined : 512 }}>
-            <Console split={split()} firstNode={<FirstNode />} />
+            style={{ flexBasis: 0, flexGrow: layout.stageGrow,
+              maxWidth: split() ? layout.stageMax : narrow() ? undefined : layout.singleMax }}>
+            <Console compact={compact()} split={split()} firstNode={<FirstNode />} />
           </View>
         </If>
         <If when={showPanel()}>
-          <View class="min-w-0 min-h-0" style={{ flexBasis: 0, flexGrow: 5, paddingVertical: compact() ? 8 : 16 }}>
+          <View class="min-w-0 min-h-0" style={{ flexBasis: 0, flexGrow: layout.panelGrow, paddingVertical: compact() ? 8 : 16 }}>
             <Nodes />
           </View>
         </If>

@@ -47,10 +47,14 @@ pub(super) fn register(registry: &mut Registry) {
     registry
         .register::<NodePanelCount>()
         .register::<NodePanelActions>()
+        .register::<NodeSearchToggle>()
+        .register::<NodeBatchToggle>()
+        .register::<NodeProbeAll>()
         .register::<NodePanelFilter>()
         .register::<NodeBatchBar>()
         .register::<NodeListBody>()
         .register::<NodeShareDialog>();
+    crate::ui::node_row::register_qr(registry);
 }
 
 #[derive(Clone, Copy)]
@@ -133,7 +137,7 @@ pub(super) fn surface() -> View {
         .p(move || px(LIST_INSET))
 }
 
-pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
+pub fn panel() -> impl IntoElement {
     mount();
     surface()
         .child(
@@ -145,12 +149,23 @@ pub fn panel(open_import: Rc<dyn Fn()>) -> impl IntoElement {
                 .py_2()
                 .flex_shrink_0()
                 .child(count())
-                .child(actions(open_import.clone())),
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(actions(None))
+                        .child(probe_all()),
+                ),
         )
-        .child(selection())
+        .child(selection(None))
         .child(filter())
-        .child(rows(open_import))
-        .child(share())
+        .child(rows(super::desktop::open_import()))
+        .child(share(None))
 }
 
 #[component]
@@ -158,24 +173,40 @@ pub fn NodePanelCount() -> impl IntoElement {
     count()
 }
 #[component]
-pub fn NodePanelActions() -> impl IntoElement {
-    actions(super::desktop::open_import())
+pub fn NodePanelActions(props: super::desktop::ContentProps) -> impl IntoElement {
+    actions(Some(props.children.get()))
+}
+#[component]
+pub fn NodeSearchToggle() -> impl IntoElement {
+    search_toggle()
+}
+#[component]
+pub fn NodeBatchToggle() -> impl IntoElement {
+    batch_toggle()
+}
+#[component]
+pub fn NodeProbeAll() -> impl IntoElement {
+    probe_all()
 }
 #[component]
 pub fn NodePanelFilter() -> impl IntoElement {
     filter()
 }
+#[derive(Clone, Debug, PartialEq, Props)]
+pub struct BatchProps {
+    pub render_summary: Prop<Option<Renderer<batch_delete::DeleteSummary>>>,
+}
 #[component]
-pub fn NodeBatchBar() -> impl IntoElement {
-    selection()
+pub fn NodeBatchBar(props: BatchProps) -> impl IntoElement {
+    selection(props.render_summary.get())
 }
 #[component]
 pub fn NodeListBody() -> impl IntoElement {
     rows(super::desktop::open_import())
 }
 #[component]
-pub fn NodeShareDialog() -> impl IntoElement {
-    share()
+pub fn NodeShareDialog(props: super::desktop::ContentProps) -> impl IntoElement {
+    share(Some(props.children.get()))
 }
 
 fn count() -> impl IntoElement {
@@ -196,80 +227,84 @@ fn count() -> impl IntoElement {
     })
 }
 
-fn actions(open_import: Rc<dyn Fn()>) -> impl IntoElement {
+fn actions(children: Option<Children>) -> impl IntoElement {
+    let body = use_context::<PanelBody>().expect("PanelBody");
+    when(
+        move || body.show_tools.get(),
+        move || {
+            let group = view().flex_row().items_center().gap_1();
+            match children {
+                Some(content) => group.child(content),
+                None => group
+                    .child(search_toggle())
+                    .child(super::desktop::add_node())
+                    .child(batch_toggle()),
+            }
+        },
+    )
+}
+
+fn search_toggle() -> impl IntoElement {
+    let body = use_context::<PanelBody>().expect("PanelBody");
+    when(
+        move || !body.large.get(),
+        move || {
+            crate::ui::search_button(
+                move || body.search_visible.get(),
+                move || {
+                    if body.search_visible.get_untracked() {
+                        body.memory.query.set(String::new());
+                        body.expanded.set(false);
+                    } else {
+                        body.expanded.set(true);
+                        after_answer(move || body.focus.search.focus());
+                    }
+                },
+            )
+            .element_ref(&body.focus.search_toggle)
+            .test_id("toggle-search")
+        },
+    )
+}
+
+fn batch_toggle() -> impl IntoElement {
+    let body = use_context::<PanelBody>().expect("PanelBody");
+    compact_button(
+        move || {
+            if body.batch.is_active() {
+                "完成".to_owned()
+            } else {
+                "批量".to_owned()
+            }
+        },
+        || true,
+        move || {
+            if body.batch.is_active() {
+                body.batch.exit();
+            } else {
+                body.batch.start();
+            }
+        },
+    )
+    .test_id("batch-mode")
+}
+
+fn probe_all() -> impl IntoElement {
     let body = use_context::<PanelBody>().expect("PanelBody");
     let probe_service = use_context::<ProbeService>().expect("ProbeService");
     let data = use_context::<DataStore>().expect("DataStore");
-    view()
-        .flex_1()
-        .min_w_0()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_end()
-        .gap_2()
-        .child(when(
-            move || body.show_tools.get(),
-            move || {
-                let open = open_import.clone();
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(when(
-                        move || !body.large.get(),
-                        move || {
-                            crate::ui::search_button(
-                                move || body.search_visible.get(),
-                                move || {
-                                    if body.search_visible.get_untracked() {
-                                        body.memory.query.set(String::new());
-                                        body.expanded.set(false);
-                                    } else {
-                                        body.expanded.set(true);
-                                        after_answer(move || body.focus.search.focus());
-                                    }
-                                },
-                            )
-                            .element_ref(&body.focus.search_toggle)
-                            .test_id("toggle-search")
-                        },
-                    ))
-                    .child(add_node_button(open))
-                    .child(
-                        compact_button(
-                            move || {
-                                if body.batch.is_active() {
-                                    "完成".to_owned()
-                                } else {
-                                    "批量".to_owned()
-                                }
-                            },
-                            || true,
-                            move || {
-                                if body.batch.is_active() {
-                                    body.batch.exit();
-                                } else {
-                                    body.batch.start();
-                                }
-                            },
-                        )
-                        .test_id("batch-mode"),
-                    )
-            },
-        ))
-        .child(when(
-            move || body.total.get() > 1 || probe_service.batch_progress().is_some(),
-            move || batch_button(probe_service, data.clone(), body.total),
-        ))
+    when(
+        move || body.total.get() > 1 || probe_service.batch_progress().is_some(),
+        move || batch_button(probe_service, data.clone(), body.total),
+    )
 }
 
-fn selection() -> impl IntoElement {
+fn selection(render: Option<Renderer<batch_delete::DeleteSummary>>) -> impl IntoElement {
     let body = use_context::<PanelBody>().expect("PanelBody");
     let data = use_context::<DataStore>().expect("DataStore");
     when(
         move || body.show_tools.get() && body.batch.is_active(),
-        move || batch_bar(data.clone(), body.filtered, body.batch),
+        move || batch_bar(data.clone(), body.filtered, body.batch, render.clone()),
     )
 }
 
@@ -324,8 +359,8 @@ fn rows(empty_open: Rc<dyn Fn()>) -> impl IntoElement {
     })
 }
 
-fn share() -> impl IntoElement {
-    crate::ui::node_row::share_qr_dialog(use_context().expect("QrShare"))
+fn share(children: Option<Children>) -> impl IntoElement {
+    crate::ui::node_row::share_qr_dialog(use_context().expect("QrShare"), children)
 }
 
 fn export_batch(toasts: &Toasts, data: &DataStore, ids: &[String]) {

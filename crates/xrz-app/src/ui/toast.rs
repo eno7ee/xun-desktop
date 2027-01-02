@@ -474,6 +474,11 @@ impl Toasts {
         self.open.set(true);
     }
 
+    pub(crate) fn close_records(&self) {
+        self.open.try_set(false);
+        self.pinned.try_set(None);
+    }
+
     pub fn has_records(&self) -> bool {
         self.summaries.with(|entries| !entries.is_empty())
             || self.overflow.get()

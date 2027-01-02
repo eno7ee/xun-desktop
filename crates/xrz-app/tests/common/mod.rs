@@ -133,6 +133,10 @@ pub fn kernel_bin() -> Option<PathBuf> {
         }
         eprintln!("XC_KERNEL_BIN={path:?} 不是文件，忽略并回退 bin/ 探测");
     }
+    pinned_kernel_bin()
+}
+
+pub fn pinned_kernel_bin() -> Option<PathBuf> {
     let name = if cfg!(windows) { "xun.exe" } else { "xun" };
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../bin")
@@ -219,6 +223,14 @@ impl DataDirGuard {
         env.set_data_dir(&dir);
         Self { _env: env, dir }
     }
+
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn set_kernel(&self, path: &Path) {
+        self._env.set_kernel(path);
+    }
 }
 
 impl Drop for DataDirGuard {
@@ -276,6 +288,12 @@ impl Drop for EnvGuard {
 pub fn preset_data_dir(tag: &str, node_names: &[&str]) -> (PathBuf, u16) {
     let dir = temp_data_dir(tag);
     let store = Store::new(&dir);
+    let socks_port = preset_nodes(&store, node_names);
+    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
+    (dir, socks_port)
+}
+
+pub fn preset_nodes(store: &Store, node_names: &[&str]) -> u16 {
     let ports = free_ports(3);
     let socks_port = ports[0];
     let http_port = ports[1];
@@ -296,6 +314,5 @@ pub fn preset_data_dir(tag: &str, node_names: &[&str]) -> (PathBuf, u16) {
     };
     store.save_settings(&settings).expect("save settings");
 
-    unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
-    (dir, socks_port)
+    socks_port
 }

@@ -74,24 +74,27 @@ impl Snapshot {
     }
 }
 
-pub(super) fn actions(source: Sources, toasts: Toasts, preview: Preview) -> impl IntoElement {
-    let preview_source = source.clone();
-    let preview_toasts = toasts.clone();
-    view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .child(
-            ui::compact_button(
-                "复制给 AI",
-                || true,
-                move || copy_with_toast(&toasts, source.capture().markdown(), "已复制脱敏摘要"),
-            )
-            .test_id("copy-agent-summary"),
-        )
-        .child(ui::quiet_button("预览报告…", move || {
-            preview.show(&preview_source, &preview_toasts);
-        }))
+#[component]
+pub fn CopySummary() -> impl IntoElement {
+    let source = use_context::<super::ReportState>()
+        .expect("ReportState")
+        .source;
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    ui::compact_button(
+        "复制给 AI",
+        || true,
+        move || copy_with_toast(&toasts, source.capture().markdown(), "已复制脱敏摘要"),
+    )
+    .test_id("copy-agent-summary")
+}
+
+#[component]
+pub fn PreviewReport() -> impl IntoElement {
+    let state = use_context::<super::ReportState>().expect("ReportState");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    ui::quiet_button("预览报告…", move || {
+        state.preview.show(&state.source, &toasts)
+    })
 }
 
 #[derive(Clone, Copy)]

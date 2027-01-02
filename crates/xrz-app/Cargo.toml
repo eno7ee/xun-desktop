@@ -15,6 +15,7 @@ repository = "https://github.com/eno7ee/xun-desktop"
 default = ["app-bin"]
 app-bin = ["dep:env_logger"]
 embedded-ui = ["app-bin", "nsh-platform-linux?/js", "nsh-platform-windows/js", "nsh-platform-macos/js"]
+hybrid-tests = ["nsh-engine/js-core"]
 # Linux 宿主窗口后端（GTK 4）：仅 Linux 上显式启用（--features
 # platform-linux）；本机不作为运行载体。
 platform-linux = ["dep:nsh-platform-linux"]
@@ -23,6 +24,10 @@ platform-linux = ["dep:nsh-platform-linux"]
 name = "xrz-app"
 path = "src/main.rs"
 required-features = ["app-bin"]
+
+[[test]]
+name = "hybrid"
+required-features = ["hybrid-tests"]
 
 [build-dependencies]
 # Windows 图标 + VERSIONINFO：build.rs 按应用版本生成 .rc 并在 Windows

@@ -10,12 +10,23 @@ pub struct SettingsSlots {
 }
 
 pub(crate) fn register(registry: &mut Registry) {
+    routing::register(registry);
     registry
         .register::<SettingsNavItem>()
         .register::<SettingsBrand>()
+        .register::<SettingsGroup>()
+        .register::<GeneralRow>()
+        .register::<InboundPorts>()
+        .register::<network::SocksPort>()
+        .register::<network::HttpPort>()
+        .register::<network::PortActions>()
+        .register::<KernelVersion>()
         .register::<DiagnosticPanel>()
         .register::<DiagnosticContent>()
-        .register::<RoutingPanel>()
+        .register::<diagnostics::DiagnosticRow>()
+        .register::<diagnostics::CopySummary>()
+        .register::<diagnostics::PreviewReport>()
+        .register::<LogSurface>()
         .register::<RoutingGroup>()
         .register::<DnsPanel>()
         .register::<SettingsBlock>();
@@ -43,6 +54,54 @@ pub struct PanelProps {
     pub children: Prop<Children>,
 }
 
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct GroupProps {
+    pub title: Prop<SharedString>,
+    pub note: Prop<Option<SharedString>>,
+    pub children: Prop<Children>,
+}
+
+#[component]
+pub fn SettingsGroup(props: GroupProps) -> impl IntoElement {
+    super::shared::setting_group_with_header(
+        props.title.get_untracked(),
+        props
+            .note
+            .get_untracked()
+            .map(|note| crate::ui::meta_text(note.to_string()).into_element()),
+        vec![props.children.get().into_element()],
+    )
+}
+
+#[component]
+pub fn LogSurface(props: PanelProps) -> impl IntoElement {
+    super::shared::group_surface()
+        .flex_1()
+        .min_h_0()
+        .child(props.children)
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct GeneralProps {
+    pub field: Prop<general::GeneralField>,
+}
+
+#[component]
+pub fn GeneralRow(props: GeneralProps) -> impl IntoElement {
+    general::field(props.field.get_untracked())
+}
+
+#[component]
+pub fn InboundPorts(props: PanelProps) -> impl IntoElement {
+    let drafts = use_context::<SettingsDrafts>().expect("SettingsDrafts");
+    network::ports(drafts.network, Some(props.children.get()))
+}
+
+#[component]
+pub fn KernelVersion(props: PanelProps) -> impl IntoElement {
+    kernel::version(Some(props.children.get()))
+}
+
 #[component]
 pub fn DiagnosticPanel(props: PanelProps) -> impl IntoElement {
     diagnostics::prepare(
@@ -64,17 +123,6 @@ pub fn DiagnosticContent(props: DiagnosticContentProps) -> impl IntoElement {
     diagnostics::content(drafts.diagnostics, props.render_tab.get())
 }
 
-#[derive(Debug, Clone, PartialEq, Props)]
-pub struct RoutingPanelProps {
-    pub render_tab: Prop<Option<Renderer<routing::RoutingTab>>>,
-}
-
-#[component]
-pub fn RoutingPanel(props: RoutingPanelProps) -> impl IntoElement {
-    let drafts = use_context::<SettingsDrafts>().expect("SettingsDrafts");
-    routing::workspace(drafts.routing, props.render_tab.get())
-}
-
 #[component]
 pub fn RoutingGroup(props: PanelProps) -> impl IntoElement {
     super::shared::group_surface()
@@ -92,13 +140,12 @@ pub fn DnsPanel(props: PanelProps) -> impl IntoElement {
 #[derive(Debug, Clone, Copy, Default, PartialEq, PropEnum)]
 pub enum Block {
     #[default]
-    Startup,
-    Appearance,
-    Notifications,
-    Fonts,
-    Ports,
-    Proxy,
-    Version,
+    ProxyStatus,
+    ProxyNotice,
+    Protocols,
+    Bypass,
+    VersionInfo,
+    UpdateActions,
     Inspection,
     Assets,
     SaveAssets,
@@ -113,18 +160,13 @@ pub enum Block {
     DnsHosts,
     DnsAdvanced,
     Restore,
-    Divider,
     SaveRouting,
     DiagnosticTabs,
-    ReportActions,
     ReportPreview,
     KernelFailure,
     ProbeSummary,
     SessionSummary,
     SavedSummary,
-    Events,
-    Logs,
-    Preferences,
     SaveDiagnostics,
     Identity,
     Updates,
@@ -141,13 +183,13 @@ pub struct BlockProps {
 pub fn SettingsBlock(props: BlockProps) -> impl IntoElement {
     let drafts = use_context::<SettingsDrafts>().expect("SettingsDrafts");
     match props.kind.get_untracked() {
-        Block::Startup => general::startup().into_element(),
-        Block::Appearance => general::appearance().into_element(),
-        Block::Notifications => general::notifications().into_element(),
-        Block::Fonts => general::fonts().into_element(),
-        Block::Ports => network::ports(drafts.network).into_element(),
-        Block::Proxy => network::proxy_settings(drafts.network).into_element(),
-        Block::Version => kernel::version().into_element(),
+        Block::ProxyStatus => network::proxy_status().into_element(),
+        Block::ProxyNotice => network::proxy_notice().into_element(),
+        Block::Protocols => network::protocols().into_element(),
+        Block::Bypass => network::bypass(drafts.network).into_element(),
+        Block::VersionInfo => kernel::version_info(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Block::UpdateActions => kernel::update_actions().into_element(),
         #[cfg(not(target_arch = "wasm32"))]
         Block::Inspection => kernel::inspect().into_element(),
         Block::Assets => kernel::assets(drafts.kernel).into_element(),
@@ -163,18 +205,13 @@ pub fn SettingsBlock(props: BlockProps) -> impl IntoElement {
         Block::DnsHosts => routing::dns_hosts(drafts.routing).into_element(),
         Block::DnsAdvanced => routing::dns_advanced(drafts.routing).into_element(),
         Block::Restore => routing::restore(drafts.routing).into_element(),
-        Block::Divider => crate::ui::hairline().into_element(),
         Block::SaveRouting => routing::save_settings(drafts.routing).into_element(),
         Block::DiagnosticTabs => diagnostics::tabs(drafts.diagnostics).into_element(),
-        Block::ReportActions => diagnostics::actions().into_element(),
         Block::ReportPreview => diagnostics::preview_dialog().into_element(),
         Block::KernelFailure => diagnostics::failure().into_element(),
         Block::ProbeSummary => diagnostics::probe_group().into_element(),
         Block::SessionSummary => diagnostics::session_group(drafts.diagnostics).into_element(),
         Block::SavedSummary => diagnostics::saved_group().into_element(),
-        Block::Events => diagnostics::events_view(drafts.diagnostics).into_element(),
-        Block::Logs => diagnostics::logs_view().into_element(),
-        Block::Preferences => diagnostics::preferences_view(drafts.diagnostics).into_element(),
         Block::SaveDiagnostics => diagnostics::save_preferences(drafts.diagnostics).into_element(),
         Block::Identity => about::identity().into_element(),
         #[cfg(not(target_arch = "wasm32"))]
@@ -182,6 +219,6 @@ pub fn SettingsBlock(props: BlockProps) -> impl IntoElement {
         Block::Project => about::project().into_element(),
         Block::Licenses => about::licenses().into_element(),
         #[cfg(target_arch = "wasm32")]
-        Block::Inspection | Block::Updates => view().hidden().into_element(),
+        Block::Inspection | Block::Updates | Block::UpdateActions => view().hidden().into_element(),
     }
 }

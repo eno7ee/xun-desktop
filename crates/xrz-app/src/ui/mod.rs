@@ -60,8 +60,10 @@ pub use typography::TYPE_MICRO;
 pub(crate) use typography::Typography;
 pub(crate) use typography::download_bytes;
 
+pub(crate) const COMPACT_HEIGHT: f32 = 660.0;
+
 pub(crate) fn compact_height() -> bool {
-    window().height.0 < 660.0
+    window().height.0 < COMPACT_HEIGHT
 }
 
 pub fn apply_scrollbar_theme() {

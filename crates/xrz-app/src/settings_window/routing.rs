@@ -240,35 +240,103 @@ struct RuleControls {
     open: Rc<dyn Fn(RuleSeed)>,
 }
 
-pub(super) fn workspace(
-    draft: RoutingDraft,
-    render: Option<Renderer<RoutingTab>>,
-) -> impl IntoElement {
+pub(super) fn register(registry: &mut Registry) {
+    registry
+        .register::<RoutingPanel>()
+        .register::<RoutingDialog>();
+}
+
+#[derive(Clone)]
+struct Dialogs {
+    rule: editor::RuleDialog,
+    submit: Rc<dyn Fn()>,
+    server: DnsDialog,
+    host: dns_settings::HostDialog,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, PropEnum)]
+pub enum RoutingEditor {
+    #[default]
+    Rule,
+    Server,
+    Host,
+    Import,
+    Export,
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct RoutingDialogProps {
+    pub kind: Prop<RoutingEditor>,
+}
+
+#[component]
+pub fn RoutingDialog(props: RoutingDialogProps) -> impl IntoElement {
+    let draft = use_context::<super::SettingsDrafts>()
+        .expect("SettingsDrafts")
+        .routing;
+    dialog(draft, props.kind.get_untracked())
+}
+
+fn dialog(draft: RoutingDraft, kind: RoutingEditor) -> AnyElement {
+    let dialogs = use_context::<Dialogs>().expect("Dialogs");
+    let geo = use_context::<RuleControls>().expect("RuleControls").geo;
+    match kind {
+        RoutingEditor::Rule => rule_dialog(
+            dialogs.rule,
+            dialogs.submit,
+            use_context().expect("DataStore"),
+            geo,
+        )
+        .into_element(),
+        RoutingEditor::Server => dns_dialog(dialogs.server, draft.dns, geo).into_element(),
+        RoutingEditor::Host => {
+            dns_settings::host_dialog(dialogs.host, draft.dns, geo).into_element()
+        }
+        RoutingEditor::Import => {
+            rule_io::import_dialog(draft.transfer, use_context().expect("Toasts")).into_element()
+        }
+        RoutingEditor::Export => {
+            rule_io::export_dialog(draft.transfer, use_context().expect("Toasts")).into_element()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct RoutingPanelProps {
+    pub render_tab: Prop<Option<Renderer<RoutingTab>>>,
+    pub children: Prop<Children>,
+}
+
+#[component]
+pub fn RoutingPanel(props: RoutingPanelProps) -> impl IntoElement {
+    let drafts = use_context::<super::SettingsDrafts>().expect("SettingsDrafts");
+    workspace(drafts.routing, Some(props))
+}
+
+fn workspace(draft: RoutingDraft, slots: Option<RoutingPanelProps>) -> impl IntoElement {
+    let render = slots.as_ref().and_then(|p| p.render_tab.get());
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
-
-    let RoutingDraft {
-        rules,
-        dns,
-        tab,
-        transfer,
-        ..
-    } = draft;
-
-    transfer.watch_import(nav, tab);
-    let browser = navigator::BrowserState::new();
+    let tab = draft.tab;
+    draft.transfer.watch_import(nav, tab);
     let jump = navigator::Jump::new(tab);
-    let rule_state = rule_dialog_state(rules, data.clone(), jump);
-    let dns_state = dns_dialog_state();
-    let host_state = dns_settings::host_dialog_state();
+    let rule = rule_dialog_state(draft.rules, data.clone(), jump);
+    let server = dns_dialog_state();
+    let host = dns_settings::host_dialog_state();
     provide_context(DnsEditors {
-        server: dns_state.open_dns.clone(),
-        host: host_state.open_host.clone(),
+        server: server.open_dns,
+        host: host.open_host,
+    });
+    provide_context(Dialogs {
+        rule: rule.dialog,
+        submit: rule.submit_rule,
+        server: server.dialog,
+        host: host.dialog,
     });
     {
-        let open_rule = rule_state.open_rule.clone();
-        let dialog_open = rule_state.dialog.open;
+        let open_rule = rule.open_rule.clone();
+        let dialog_open = rule.dialog.open;
         let prefill_data = data.clone();
         let prefill_toasts = toasts.clone();
         effect(move || {
@@ -290,77 +358,60 @@ pub(super) fn workspace(
             open_rule(RuleSeed::PrefillProxy(node_id));
         });
     }
-
     let geo = crate::geo_manager::GeoManager::index(data.clone(), draft.geo_revision);
     provide_context(RuleControls {
-        browser,
+        browser: navigator::BrowserState::new(),
         jump,
         geo,
-        open: rule_state.open_rule,
+        open: rule.open_rule,
     });
-
-    view()
-        .flex_1()
-        .min_h_0()
-        .flex_col()
-        .child(view().flex_1().min_h_0().flex_col().child(dynamic(move || {
-            if let Some(render) = &render {
-                return render
-                    .render("routing", tab.get())
-                    .flex_1()
-                    .min_h_0()
-                    .into_element();
-            }
-            match tab.get() {
-                Tab::Rules => super::shared::group_surface()
-                    .p(px(crate::ui::CONTENT_INSET))
-                    .flex_1()
-                    .min_h_0()
-                    .flex_col()
-                    .gap_3()
-                    .child(mode_banner(use_context().expect("DataStore")))
-                    .child(rule_list(draft))
-                    .into_element(),
-                Tab::Explain => scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        super::shared::group_surface()
-                            .p(px(crate::ui::CONTENT_INSET))
-                            .child(explain_panel(draft)),
-                    )
-                    .into_element(),
-                Tab::Dns => scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        super::shared::group_surface()
-                            .p(px(crate::ui::CONTENT_INSET))
-                            .child(dns_panel(draft)),
-                    )
-                    .into_element(),
-                Tab::Resolve => scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        super::shared::group_surface()
-                            .p(px(crate::ui::CONTENT_INSET))
-                            .gap_3()
-                            .child(resolve_panel(draft)),
-                    )
-                    .into_element(),
-            }
-        })))
-        .child(rule_dialog(
-            rule_state.dialog,
-            rule_state.submit_rule,
-            data,
-            geo,
-        ))
-        .child(dns_dialog(dns_state.dialog, dns, geo))
-        .child(dns_settings::host_dialog(host_state.dialog, dns, geo))
-        .child(rule_io::import_dialog(transfer, toasts.clone()))
-        .child(rule_io::export_dialog(transfer, toasts))
+    let panel =
+        view()
+            .flex_1()
+            .min_h_0()
+            .flex_col()
+            .child(view().flex_1().min_h_0().flex_col().child(dynamic(move || {
+                if let Some(render) = &render {
+                    return render
+                        .render("routing", tab.get())
+                        .flex_1()
+                        .min_h_0()
+                        .into_element();
+                }
+                match tab.get() {
+                    Tab::Rules => super::shared::group_surface()
+                        .p(px(crate::ui::CONTENT_INSET))
+                        .flex_1()
+                        .min_h_0()
+                        .flex_col()
+                        .gap_3()
+                        .child(mode_banner(use_context().expect("DataStore")))
+                        .child(rule_list(draft))
+                        .into_element(),
+                    tab => scroll()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            super::shared::group_surface()
+                                .p(px(crate::ui::CONTENT_INSET))
+                                .gap_3()
+                                .child(match tab {
+                                    Tab::Explain => explain_panel(draft).into_element(),
+                                    Tab::Dns => dns_panel(draft).into_element(),
+                                    Tab::Resolve => resolve_panel(draft).into_element(),
+                                    Tab::Rules => unreachable!(),
+                                }),
+                        )
+                        .into_element(),
+                }
+            })));
+    use RoutingEditor::*;
+    match slots {
+        Some(props) => panel.child(props.children),
+        None => {
+            panel.children([Rule, Server, Host, Import, Export].map(|kind| dialog(draft, kind)))
+        }
+    }
 }
 
 pub(super) fn rule_list(draft: RoutingDraft) -> impl IntoElement {
@@ -1556,6 +1607,7 @@ fn reorder_controls(
     )
 }
 
+#[derive(Clone, Copy)]
 struct DnsDialog {
     open: Signal<bool>,
     editing: Signal<Option<usize>>,

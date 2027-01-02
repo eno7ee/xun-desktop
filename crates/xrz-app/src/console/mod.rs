@@ -26,30 +26,37 @@ const STAGE_GROW: f32 = 6.0;
 const PANEL_GROW: f32 = 5.0;
 const WORKSPACE_MAX_W: f32 = 1200.0;
 const DEFAULT_WIDTH: f32 = crate::DEFAULT_WINDOW_SIZE.0 as f32;
+const SINGLE_MAX_W: f32 = DEFAULT_WIDTH - 2.0 * crate::ui::WORKSPACE_INSET;
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct WorkspaceLayout {
+    pub compact_height: f32,
+    pub split_width: f32,
+    pub default_width: f32,
+    pub single_max: f32,
+    pub stage_max: f32,
+    pub workspace_max: f32,
+    pub stage_grow: f32,
+    pub panel_grow: f32,
+}
+
+pub(crate) const LAYOUT: WorkspaceLayout = WorkspaceLayout {
+    compact_height: crate::ui::COMPACT_HEIGHT,
+    split_width: SPLIT_MIN_W,
+    default_width: DEFAULT_WIDTH,
+    single_max: SINGLE_MAX_W,
+    stage_max: stage::STAGE_MAIN_W,
+    workspace_max: WORKSPACE_MAX_W,
+    stage_grow: STAGE_GROW,
+    panel_grow: PANEL_GROW,
+};
 
 #[derive(Clone, Copy)]
 struct PortDisclosure(Signal<Option<bool>>);
 
-pub fn console_root() -> impl IntoElement {
-    let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
+pub(crate) fn console_root() -> impl IntoElement {
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
-    let edit_session = use_context::<EditSession>().unwrap_or_else(EditSession::new);
-    provide_context(edit_session);
-    mount();
-    let edit_hint = edit_hint(edit_session);
-    let stats_open = use_context::<PortDisclosure>().expect("PortDisclosure").0;
-    let open_import: Rc<dyn Fn()> = Rc::new(move || edit_session.begin_import());
-
-    when(move || nav.sharing(), privacy::workspace).otherwise(move || {
-        normal_workspace(
-            data.clone(),
-            nav,
-            edit_session,
-            edit_hint,
-            open_import.clone(),
-            stats_open,
-        )
-    })
+    when(move || nav.sharing(), privacy::workspace).otherwise(normal_workspace)
 }
 
 pub(crate) fn mount() {
@@ -65,10 +72,18 @@ pub(crate) fn mount() {
     effect(move || {
         let nodes = state_data.nodes();
         if nodes.is_empty() {
-            panel_state.expanded.set(false);
-            memory.query.set(String::new());
-            memory.mode.set(crate::ui::node_row::ListMode::All);
-            panel_state.batch.exit();
+            if panel_state.expanded.get_untracked() {
+                panel_state.expanded.set(false);
+            }
+            if !memory.query.get_untracked().is_empty() {
+                memory.query.set(String::new());
+            }
+            if memory.mode.get_untracked() != crate::ui::node_row::ListMode::All {
+                memory.mode.set(crate::ui::node_row::ListMode::All);
+            }
+            if untracked(|| panel_state.batch.is_active() || panel_state.batch.count() > 0) {
+                panel_state.batch.exit();
+            }
         } else {
             panel_state.batch.retain(nodes.as_slice());
         }
@@ -96,20 +111,12 @@ fn edit_hint(edit_session: EditSession) -> Memo<Option<String>> {
     })
 }
 
-fn normal_workspace(
-    data: DataStore,
-    nav: Nav,
-    edit_session: EditSession,
-    edit_hint: Memo<Option<String>>,
-    open_import: Rc<dyn Fn()>,
-    stats_open: Signal<Option<bool>>,
-) -> impl IntoElement {
-    let notifications = use_context::<Toasts>().expect("Toasts");
-    let toolbar_data = data.clone();
-    let add_node = open_import.clone();
+fn normal_workspace() -> impl IntoElement {
+    let stats_open = use_context::<PortDisclosure>().expect("PortDisclosure").0;
+    let edit_session = use_context::<EditSession>().expect("EditSession");
+    let toolbar_data = use_context::<DataStore>().expect("DataStore");
+    let view_data = toolbar_data.clone();
     let show_add = computed(move || !toolbar_data.nodes().is_empty());
-    let menu_data = data.clone();
-    let view_data = data.clone();
     let advanced = computed(move || view_data.console_view() == xrz_model::ConsoleView::Advanced);
     let laid_out_width = signal(SPLIT_MIN_W);
     let desktop = os().is_desktop();
@@ -128,20 +135,13 @@ fn normal_workspace(
     let nodes_open = signal(false);
     let panel_only = computed(move || narrow.get() && nodes_open.get());
     let panel_visible = computed(move || split.get() || panel_only.get());
-    let menu_nav = nav;
-    let switch_import = open_import.clone();
-    let stage_import = open_import.clone();
-    let panel_import = open_import;
     view()
         .test_id("console-root")
         .flex_1()
         .min_h_0()
         .flex_col()
         .on_layout(move |frame: &Bounds<Points>| laid_out_width.set(frame.size.width.0))
-        .child(crate::window_chrome::title_bar(
-            "XUN Desktop",
-            "console-header",
-        ))
+        .child(desktop::main_title())
         .child(
             view()
                 .test_id("console-menu-row")
@@ -167,9 +167,9 @@ fn normal_workspace(
                         .flex_1()
                         .min_w_0()
                         .h(px(TITLE_BAR_HEIGHT))
-                        .child(notifications.mount_in_toolbar()),
+                        .child(desktop::notifications()),
                 )
-                .child(notifications.record_entry())
+                .child(desktop::record_entry())
                 .child(when(
                     move || narrow.get(),
                     move || {
@@ -188,11 +188,9 @@ fn normal_workspace(
                 ))
                 .child(when(
                     move || !panel_visible.get() && show_add.get(),
-                    move || panel::add_node_button(add_node.clone()),
+                    desktop::add_node,
                 ))
-                .child(dynamic(move || {
-                    menu::more_menu(menu_data.clone(), menu_nav).into_element()
-                })),
+                .child(desktop::more_menu()),
         )
         .child(
             view()
@@ -208,7 +206,6 @@ fn normal_workspace(
                 .child(when(
                     move || !panel_only.get(),
                     move || {
-                        let stage_import = stage_import.clone();
                         view()
                             .basis(px(0.0))
                             .flex_grow(STAGE_GROW)
@@ -218,29 +215,30 @@ fn normal_workspace(
                                 if split.get() {
                                     style.max_w(px(stage::STAGE_MAIN_W))
                                 } else if desktop && !narrow.get() {
-                                    style
-                                        .max_w(px(DEFAULT_WIDTH - 2.0 * crate::ui::WORKSPACE_INSET))
+                                    style.max_w(px(SINGLE_MAX_W))
                                 } else {
                                     style
                                 }
                             })
-                            .child(stage::stage(stage_import, stats_open, split))
+                            .child(stage::stage(stats_open, split))
                     },
                 ))
                 .child(when(
                     move || panel_visible.get(),
                     move || {
-                        let panel_import = panel_import.clone();
                         view()
                             .basis(px(0.0))
                             .flex_grow(PANEL_GROW)
                             .min_w_0()
                             .min_h_0()
                             .py(move || px(stage::stack_gap()))
-                            .child(panel::panel(panel_import))
+                            .child(panel::panel())
                     },
                 )),
         )
-        .child(crate::quick_switch::hub(switch_import))
-        .child(crate::import_dialog::import_dialog(edit_session, edit_hint))
+        .child(desktop::quick_switch())
+        .child(crate::import_dialog::import_dialog(
+            edit_session,
+            edit_hint(edit_session),
+        ))
 }

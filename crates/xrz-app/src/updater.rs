@@ -575,7 +575,13 @@ fn classify_locate_error(error: &KernelLocateError) -> InstalledKernel {
 }
 
 fn probe_installed_state(data_dir: &std::path::Path) -> (InstalledKernel, Option<BackupSnapshot>) {
-    let target = match locate_kernel(data_dir) {
+    probe_located_kernel(locate_kernel(data_dir))
+}
+
+fn probe_located_kernel(
+    located: Result<PathBuf, KernelLocateError>,
+) -> (InstalledKernel, Option<BackupSnapshot>) {
+    let target = match located {
         Ok(path) => path,
         Err(error) => return (classify_locate_error(&error), None),
     };
@@ -625,14 +631,19 @@ fn inspect_file_install(
 }
 
 impl Updater {
-    pub fn new(exit_gate: ExitGate) -> Self {
-        let data_dir = crate::data::data_dir();
-        let installed_state = match locate_kernel(&data_dir) {
+    pub fn new(data: &DataStore, exit_gate: ExitGate) -> Self {
+        let data_dir = data.dir();
+        let located = if use_context::<crate::IsolatedData>().is_some() {
+            xrz_core::locator::locate_from(None, None, Some(&data_dir), &data_dir)
+        } else {
+            locate_kernel(&data_dir)
+        };
+        let installed_state = match &located {
             Ok(_) => InstalledKernel::Unknown,
-            Err(error) => classify_locate_error(&error),
+            Err(error) => classify_locate_error(error),
         };
         let updater = Self::with_initial(exit_gate, installed_state);
-        updater.probe_installed(data_dir, updater.installed.get_untracked());
+        updater.probe_installed(data_dir, updater.installed.get_untracked(), located);
         updater
     }
 
@@ -1200,7 +1211,9 @@ impl Updater {
                 reason: "内核文件状态尚未确认".into(),
             });
             if reprobe {
-                self.probe_installed(data.dir(), InstalledKernel::Unknown);
+                let dir = data.dir();
+                let located = locate_kernel(&dir);
+                self.probe_installed(dir, InstalledKernel::Unknown, located);
             }
         } else if !matches!(
             outcome,
@@ -1327,19 +1340,24 @@ impl Updater {
         self.installable.replace(None);
     }
 
-    fn probe_installed(&self, data_dir: PathBuf, initial: InstalledKernel) {
+    fn probe_installed(
+        &self,
+        data_dir: PathBuf,
+        initial: InstalledKernel,
+        located: Result<PathBuf, KernelLocateError>,
+    ) {
         if matches!(initial, InstalledKernel::Unusable { .. }) {
             return;
         }
         let sender = self.sender.clone();
         let fail_sender = sender.clone();
-        let fallback_dir = data_dir.clone();
+        let fallback = located.clone();
         thread::Builder::new()
             .name("kernel-version".into())
             .spawn(move || {
                 let probing = matches!(initial, InstalledKernel::Unknown);
                 let (installed, backup) = if probing {
-                    probe_installed_state(&data_dir)
+                    probe_located_kernel(located)
                 } else {
                     (initial, None)
                 };
@@ -1359,7 +1377,7 @@ impl Updater {
                 }
             })
             .inspect_err(|error| {
-                let state = match locate_kernel(&fallback_dir) {
+                let state = match fallback {
                     Err(error) => classify_locate_error(&error),
                     Ok(path) => InstalledKernel::Unusable {
                         path,
@@ -1837,7 +1855,7 @@ mod tests {
         let dir = TempDir::new("eligibility");
         let data = DataStore::open_in(&dir.0);
         let session = KernelSession::start();
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         let toasts = Toasts::new();
         let found = |v| InstalledKernel::Found {
             path: dir.0.join("xun"),
@@ -1926,7 +1944,7 @@ mod tests {
         session.apply(KernelEvent::StateChanged(Phase::Starting));
         session.apply(KernelEvent::StateChanged(Phase::Running));
         let generation = session.start_generation();
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         let toasts = Toasts::new();
         let events = Events::new();
         for changed in [false, true] {
@@ -2064,7 +2082,7 @@ mod tests {
         let dir = TempDir::new("missing-backup");
         let data = DataStore::open_in(&dir.0);
         let session = KernelSession::start();
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         let target = dir.0.join("xun");
         let path = install::backup_path(&target);
         fs::write(&path, b"backup").unwrap();
@@ -2107,7 +2125,7 @@ mod tests {
         let toasts = Toasts::new();
         for (cancel, exit) in [(true, false), (false, true), (false, false)] {
             let gate = ExitGate::new();
-            let updater = Updater::new(gate.clone());
+            let updater = Updater::new(&data, gate.clone());
             updater.phase.set(UpdatePhase::Downloading {
                 received: 1,
                 total: Some(1),
@@ -2266,7 +2284,7 @@ mod tests {
         let dir = TempDir::new("start-during-download");
         let data = DataStore::open_in(&dir.0);
         let session = KernelSession::start();
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         let toasts = Toasts::new();
         let download = download(&dir);
         let staged = download.path.clone();
@@ -2996,6 +3014,40 @@ mod tests {
     }
 
     #[test]
+    fn updater_uses_the_mounted_data_store_directory() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<MountedDataStore>())).unwrap();
+        app.wait_for("挂载目录已核对")
+    }
+
+    #[component]
+    fn MountedDataStore() -> impl IntoElement {
+        let dir = TempDir::new("mounted-data-store");
+        let isolated = dir.0.join("mounted");
+        fs::create_dir_all(isolated.join("bin")).unwrap();
+        let expected = isolated.join("bin/xun");
+        fs::write(&expected, b"placeholder").unwrap();
+        provide_context(crate::IsolatedData(isolated.clone()));
+        let services = crate::mount_services();
+        assert_eq!(services.data.dir(), isolated);
+        let updater = services.updater.clone();
+        assert_eq!(updater.installed(), InstalledKernel::Unknown);
+        set_interval(crate::session::PUMP_INTERVAL, move || services.pump(None));
+        cleanup(move || drop(dir));
+        text(move || match updater.installed() {
+            InstalledKernel::Unknown => "等待探测",
+            InstalledKernel::Unusable { path, .. } | InstalledKernel::Found { path, .. }
+                if path == expected =>
+            {
+                "挂载目录已核对"
+            }
+            _ => "探测目录不一致",
+        })
+    }
+
+    #[test]
     fn unusable_replacement_blocks_when_a_usable_backup_exists() {
         let dir = TempDir::new("unusable-backup-plan");
         let target = dir.0.join("xun");
@@ -3030,7 +3082,7 @@ mod check_receipt_tests {
 
     #[component]
     fn CheckReceiptFixture() -> impl IntoElement {
-        let updater = Updater::new(ExitGate::new());
+        let updater = Updater::with_initial(ExitGate::new(), InstalledKernel::Unknown);
         let toasts = Toasts::new();
         let (up_to_date, failed) = (updater.clone(), updater.clone());
         let (t_up_to_date, t_failed) = (toasts.clone(), toasts.clone());

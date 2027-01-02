@@ -19,7 +19,7 @@ sh scripts/ci-local.sh focus crates/xrz-app/tests/console/console_stage.rs singl
 
 - `sh scripts/ci-local.sh docs`：当前状态文档日期与仓内链接。链接检查覆盖已跟踪及未被 Git 忽略的未跟踪 Markdown，被忽略的文件不检查。`workflows`：步骤映射、actionlint、Shell 语法与 ShellCheck。Linux CI 使用固定摘要的 actionlint 和 ShellCheck；本地使用 PATH，不自动安装。
 - `sh scripts/ci-local.sh push` 用于日常代码；`all` 另做 Windows release 资源交叉验收。用 `sh scripts/ci-local.sh repro` 查各项复现命令。`linux-native` 需要 GTK 4.14+、WebKitGTK 6.0、Clang 开发依赖。`linux-bundle` 独立运行。
-- [混合界面](desktop-ui.md)或原生导出变更另跑 `sh scripts/test-tsx.sh`，覆盖 `App.tsx` 构建、内嵌入口编译、TypeScript 与隔离交互。Windows 和 macOS 的独立程序另在空目录核对，不依赖 `nsh/` 即可打开主窗口及设置。
+- [混合界面](desktop-ui.md)或原生导出变更另跑 `sh scripts/test-tsx.sh`。先准备[固定内核](#内核测试) `bin/xun`。脚本检查 `App.tsx` 构建、内嵌入口编译、TypeScript 与隔离交互。`hybrid-tests` 需要同一次构建的源代码包和能力清单，脚本设置路径并串行运行。默认工作区和 `focus` 不启用该 feature。Windows 和 macOS 的独立程序另在空目录核对，不依赖 `nsh/` 即可打开主窗口及设置。
 - 仓库提供 `.githooks/pre-push`。先用 `git config --get core.hooksPath` 和 `git rev-parse --git-path hooks/pre-push` 核对已有 Hook；确认可以切换后，执行 `git config --local core.hooksPath .githooks`。该配置对仓库内所有 Hook 生效，不合并旧 Hook。用 `git config --local --unset core.hooksPath` 撤销本地覆盖（先前有自定义路径时还原原值）。
 - Hook 只验证当前检出的提交，拒绝有已跟踪差异的推送。纯 Markdown 走 `docs`，日常代码走 `push`，版本标签、新引用、比较基线缺失、`KERNEL_VERSION`、资源、工作流和发行/打包脚本变更走 `all`。不能确定覆盖范围时手动跑 `all`。
 - 直接推送分支（包括 `main`）不触发远程 CI。若分支已有 PR，更新 PR 仍触发 `pull_request` 检查，包括纯文档改动。同一 PR 的新运行会取消进行中的旧运行。

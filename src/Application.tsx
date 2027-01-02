@@ -21,17 +21,18 @@ export function Application(props: { isolated?: boolean }) {
             </If>
             <EscapeShortcut searching={keys.searching} />
           </View>
-        )}>
-        <View class="relative flex-1 min-h-0 min-w-0">
-          <If when={state().sharing} else={
-            <Workspace advanced={state().advanced} populated={state().populated} />
-          }>
-            <Privacy />
-          </If>
-          <Exit />
-          <Settings />
-        </View>
-      </Desktop>
+        )}
+        renderBody={layout => (
+          <View class="relative flex-1 min-h-0 min-w-0">
+            <If when={state().sharing} else={
+              <Workspace layout={layout} advanced={state().advanced} populated={state().populated} />
+            }>
+              <Privacy />
+            </If>
+            <Exit />
+            <Settings />
+          </View>
+        )} />
     </Window>
   );
 }

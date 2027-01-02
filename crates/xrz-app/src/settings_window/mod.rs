@@ -98,6 +98,8 @@ fn settings_body(section: Signal<SettingsSection>) -> impl IntoElement {
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
     let slots = use_context::<SettingsSlots>();
     let toasts = if slots.is_some() {
+        let records = toasts.clone();
+        cleanup(move || records.close_records());
         toasts
     } else {
         toasts.for_window()
@@ -131,6 +133,7 @@ fn settings_body(section: Signal<SettingsSection>) -> impl IntoElement {
                 .child(rail)
                 .child(
                     view()
+                        .test_id("settings-content")
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
@@ -211,31 +214,6 @@ pub fn section_host(section: SettingsSection) -> impl IntoElement {
                 })
                 .child(toasts.mount()),
         )
-}
-
-#[component]
-pub fn SectionGeneralHost() -> impl IntoElement {
-    section_host(SettingsSection::General)
-}
-
-#[component]
-pub fn SectionNetworkHost() -> impl IntoElement {
-    section_host(SettingsSection::Network)
-}
-
-#[component]
-pub fn SectionKernelHost() -> impl IntoElement {
-    section_host(SettingsSection::Kernel)
-}
-
-#[component]
-pub fn SectionRoutingHost() -> impl IntoElement {
-    section_host(SettingsSection::Routing)
-}
-
-#[component]
-pub fn SectionDiagnosticsHost() -> impl IntoElement {
-    section_host(SettingsSection::Diagnostics)
 }
 
 #[component]
