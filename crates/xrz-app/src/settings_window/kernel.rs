@@ -143,28 +143,26 @@ impl KernelDraft {
 }
 
 pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
+    super::shared::section_scroll(vec![
+        version(None).into_element(),
+        #[cfg(not(target_arch = "wasm32"))]
+        inspect().into_element(),
+        assets(draft).into_element(),
+    ])
+    .child(geo_save(draft))
+}
+
+pub(super) fn geo_save(draft: KernelDraft) -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
     let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
-    let nav = use_context::<crate::nav::Nav>().expect("Nav context 由 App 提供");
-    draft.geo_picker.watch(nav, || {});
-
     let KernelDraft {
         conflict,
         geo_text,
         geo_error,
         ..
     } = draft;
-    let token_open = signal(false);
-    let credentials = signal(false);
-    let locations = signal(untracked(|| {
-        data.geo_asset_dir().as_ref() != Some(&data.dir().join("geo"))
-            || draft.geo_dir_changed(&data.geo_asset_dir())
-            || draft.geo_source_changed(&data.settings())
-    }));
-    let path_toasts = toasts.clone();
-    let token_draft = signal(String::new());
     let label = super::shared::save_label(
         move || parse_geo(&geo_text.get()).is_ok(),
         session.clone(),
@@ -189,82 +187,7 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
         }
     };
 
-    super::shared::section_scroll(vec![
-        super::shared::setting_group_with_header(
-            "内核版本",
-            Some(crate::ui::disclosure_button("内核更新凭据", credentials).into_element()),
-            vec![
-                #[cfg(not(target_arch = "wasm32"))]
-                maintenance::update_card(&session, data.clone(), toasts.clone()).into_element(),
-                #[cfg(target_arch = "wasm32")]
-                installed_version_line(session.clone()).into_element(),
-                when(credentials, {
-                    let data = data.clone();
-                    move || {
-                        setting_row(
-                            "GitHub token",
-                            token_entry(data.clone(), token_open, token_draft),
-                            "仅保存在本机 · GitHub 限额时使用",
-                        )
-                    }
-                })
-                .into_element(),
-                token_dialog(token_open, token_draft, data.clone(), toasts.clone()).into_element(),
-            ],
-        )
-        .into_element(),
-        #[cfg(not(target_arch = "wasm32"))]
-        inspection::section(&session, data.clone()).into_element(),
-        setting_group(
-            "规则库",
-            "",
-            vec![
-                geo_update_controls(data.clone(), toasts.clone(), draft, locations).into_element(),
-                when(locations, move || {
-                    setting_row(
-                        "资产目录",
-                        geo_controls(draft, path_toasts.clone()),
-                        "未设置时，首次下载自动配置",
-                    )
-                })
-                .into_element(),
-                when(
-                    move || conflict.get(),
-                    move || {
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                text("目录已在后台更新 · 放弃更改可载入新目录")
-                                    .ui_hint()
-                                    .flex_1()
-                                    .min_w(px(180.0))
-                                    .text_color(|| theme().muted_foreground),
-                            )
-                            .child(default_button(
-                                "使用当前输入",
-                                || true,
-                                move || {
-                                    draft.geo_picker.invalidate();
-                                    conflict.set(false)
-                                },
-                            ))
-                    },
-                )
-                .into_element(),
-                when(locations, {
-                    let data = data.clone();
-                    let toasts = toasts.clone();
-                    move || restore_site(data.clone(), toasts.clone(), draft)
-                })
-                .into_element(),
-            ],
-        )
-        .into_element(),
-    ])
-    .child(save_bar(
+    save_bar(
         move || !conflict.get(),
         label,
         save,
@@ -273,7 +196,129 @@ pub fn kernel_section(draft: KernelDraft) -> impl IntoElement {
         ("资产目录", move |data: &DataStore| {
             draft.discard_geo(data.geo_asset_dir());
         }),
-    ))
+    )
+}
+
+pub(super) fn version_info() -> AnyElement {
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        maintenance::version_info(&session).into_element()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        installed_version_line(session).into_element()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use maintenance::update_actions;
+
+pub(super) fn version(children: Option<Children>) -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    let token_open = signal(false);
+    let credentials = signal(false);
+    let token_draft = signal(String::new());
+    super::shared::setting_group_with_header(
+        "内核版本",
+        Some(crate::ui::disclosure_button("内核更新凭据", credentials).into_element()),
+        vec![
+            children.map(IntoElement::into_element).unwrap_or_else(|| {
+                let card = view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .test_id("about-update-card")
+                    .child(version_info());
+                #[cfg(not(target_arch = "wasm32"))]
+                let card = card.child(update_actions());
+                card.into_element()
+            }),
+            when(credentials, {
+                let data = data.clone();
+                move || {
+                    setting_row(
+                        "GitHub token",
+                        token_entry(data.clone(), token_open, token_draft),
+                        "仅保存在本机 · GitHub 限额时使用",
+                    )
+                }
+            })
+            .into_element(),
+            token_dialog(token_open, token_draft, data.clone(), toasts.clone()).into_element(),
+        ],
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn inspect() -> impl IntoElement {
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let data = use_context::<DataStore>().expect("DataStore");
+    inspection::section(&session, data).into_element()
+}
+
+pub(super) fn assets(draft: KernelDraft) -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    let nav = use_context::<crate::nav::Nav>().expect("Nav");
+    draft.geo_picker.watch(nav, || {});
+    let conflict = draft.conflict;
+    let locations = signal(untracked(|| {
+        data.geo_asset_dir().as_ref() != Some(&data.dir().join("geo"))
+            || draft.geo_dir_changed(&data.geo_asset_dir())
+            || draft.geo_source_changed(&data.settings())
+    }));
+    let path_toasts = toasts.clone();
+    setting_group(
+        "规则库",
+        "",
+        vec![
+            geo_update_controls(data.clone(), toasts.clone(), draft, locations).into_element(),
+            when(locations, move || {
+                setting_row(
+                    "资产目录",
+                    geo_controls(draft, path_toasts.clone()),
+                    "未设置时，首次下载自动配置",
+                )
+            })
+            .into_element(),
+            when(
+                move || conflict.get(),
+                move || {
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text("目录已在后台更新 · 放弃更改可载入新目录")
+                                .ui_hint()
+                                .flex_1()
+                                .min_w(px(180.0))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(default_button(
+                            "使用当前输入",
+                            || true,
+                            move || {
+                                draft.geo_picker.invalidate();
+                                conflict.set(false)
+                            },
+                        ))
+                },
+            )
+            .into_element(),
+            when(locations, {
+                let data = data.clone();
+                let toasts = toasts.clone();
+                move || restore_site(data.clone(), toasts.clone(), draft)
+            })
+            .into_element(),
+        ],
+    )
 }
 
 #[cfg(target_arch = "wasm32")]

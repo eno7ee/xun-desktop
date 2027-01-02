@@ -75,9 +75,8 @@ fn StageFixture() -> impl IntoElement {
         };
         view().flex_1().items_center().child(controls).child(
             view().flex_1().min_h_0().w(px(width)).child(
-                when(move || private.get(), privacy::workspace).otherwise(move || {
-                    stage(Rc::new(|| {}), signal(None), computed(move || advanced))
-                }),
+                when(move || private.get(), privacy::workspace)
+                    .otherwise(move || stage(signal(None), computed(move || advanced))),
             ),
         )
     })

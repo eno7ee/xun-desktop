@@ -4,7 +4,6 @@ use crate::common::EnvGuard;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nsh_engine::Root;
 use nsh_testing::Headless;
 use xrz_model::{
     DefaultOutbound, DnsPrefs, DomainStrategy, RoutingMode, RoutingPrefs, RuleAction,
@@ -12,7 +11,7 @@ use xrz_model::{
 };
 
 fn start_app() -> Headless {
-    common::manual_ui(Root::of::<xrz_app::settings_window::SectionRoutingHost>())
+    common::manual_ui(super::section_root(super::SettingsSection::Routing))
 }
 
 struct TempDir(PathBuf);

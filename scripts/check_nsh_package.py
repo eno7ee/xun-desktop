@@ -70,7 +70,7 @@ def require_directory(path, label):
 
 
 def require(path, label):
-    if not path.is_file() or not path.stat().st_size:
+    if path.is_symlink() or not path.is_file() or not path.stat().st_size:
         raise CheckError(f'missing or empty {label}: {path}')
     return path
 
@@ -91,21 +91,51 @@ def check_app_info(info, label, config):
     packaged = info.get('window', {})
     if not isinstance(window, dict) or not isinstance(packaged, dict):
         raise CheckError(f'{label} invalid window configuration')
-    for key in ('defaultPosition', 'restoreBounds', 'defaultSize', 'minSize', 'maxSize',
+    for key in ('titleBar', 'defaultPosition', 'restoreBounds', 'defaultSize', 'minSize', 'maxSize',
                 'resizable', 'maximizable', 'closeOnPress'):
         if key in window and (type(packaged.get(key)) is not type(window[key])
                               or packaged.get(key) != window[key]):
             raise CheckError(f'{label} window.{key} differs from nsh.json')
 
 
-def check_app_json(nsh_dir, config):
+def check_app_json(nsh_dir, config, *, macos=False):
     path = require(nsh_dir / 'app.json', 'nsh/app.json')
     try:
         info = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError) as error:
         raise CheckError(f'cannot read {path}: {error}')
     check_app_info(info, path, config)
+    if not macos and 'singleInstance' in config and info.get('singleInstance') is not config['singleInstance']:
+        raise CheckError(f'{path} singleInstance differs from nsh.json')
+    if config.get('entry'):
+        require(nsh_dir / 'bundle.nshc', 'nsh/bundle.nshc')
+        policy = require(nsh_dir / 'capabilities.json', 'nsh/capabilities.json')
+        try:
+            grants = json.loads(policy.read_text(encoding='utf-8'))
+        except (OSError, json.JSONDecodeError) as error:
+            raise CheckError(f'cannot read {policy}: {error}') from error
+        declared = config.get('capabilities', {})
+        if not isinstance(declared, dict) or not isinstance(grants, dict):
+            raise CheckError(f'{policy} expected a capabilities object')
+        defaults = {
+            'network': {'hosts': [], 'http': []},
+            'process': {'execute': [], 'exit': False, 'env': []},
+            'fs': {'read': [], 'write': []},
+            'statusBar': False, 'picker': False,
+        }
+        for key in grants.keys() | declared.keys():
+            expected = declared.get(key, defaults.get(key))
+            if (key not in grants or key not in declared and key not in defaults
+                    or json.dumps(grants[key], sort_keys=True) != json.dumps(expected, sort_keys=True)):
+                raise CheckError(f'{policy} capability {key} differs from nsh.json')
     return info
+
+
+def check_embedded_ui(exe, ui):
+    data = require(exe, 'standalone executable').read_bytes()
+    for name in ('bundle.js', 'capabilities.json'):
+        if require(ui / name, name).read_bytes() not in data:
+            raise CheckError(f'{exe} lacks embedded {name}')
 
 
 def manifest_version(path):
@@ -166,11 +196,13 @@ def tar_entries(bundle, executable):
             yield entry.name, packed
 
 
-def check_windows(out, config, require_sidecar=False):
+def check_windows(out, config, require_sidecar=False, embedded_ui=None):
     name = config['name']
     package = require_directory(out / name, 'package directory')
     exe = require(package / f'{windows_stem(name)}.exe', 'application executable')
     check_app_json(package / 'nsh', config)
+    if embedded_ui is not None:
+        check_embedded_ui(exe, embedded_ui)
     require(package / 'nsh' / 'icon.ico', 'nsh/icon.ico')
     sidecar = package / 'bin' / 'xun.exe'
     if require_sidecar:
@@ -203,7 +235,7 @@ def check_linux(out, config):
     return f'linux: {exe.name}'
 
 
-def check_macos(out, config):
+def check_macos(out, config, embedded_ui=None):
     name = config['name']
     executable = executable_name(name)
     app = require_directory(out / f'{name}.app', 'app bundle')
@@ -232,25 +264,29 @@ def check_macos(out, config):
         raise CheckError(
             f'Info.plist LSMinimumSystemVersion is {info.get("LSMinimumSystemVersion")!r}, '
             f'expected {MACOS_MINIMUM!r}')
-    check_app_json(app / 'Contents' / 'Resources' / 'nsh', config)
+    check_app_json(app / 'Contents' / 'Resources' / 'nsh', config, macos=True)
+    if embedded_ui is not None:
+        check_embedded_ui(exe, embedded_ui)
     require(app / 'Contents' / 'Resources' / 'AppIcon.icns', 'app icon')
     reject_kernel(app)
     return f'macos: {exe.name}; version {config["version"]}'
 
 
-def check(target, out, config_path, require_sidecar=False, cargo_manifest=None):
+def check(target, out, config_path, require_sidecar=False, cargo_manifest=None, embedded_ui=None):
     config = load_config(config_path)
+    if embedded_ui is not None and (not config.get('entry') or target not in ('windows', 'macos')):
+        raise CheckError('embedded UI requires a Windows or macOS mixed package')
     if cargo_manifest is not None:
         version = manifest_version(cargo_manifest)
         if config['version'] != version:
             raise CheckError(
                 f"nsh.json version {config['version']!r} != {cargo_manifest} version {version!r}")
     if target == 'windows':
-        return check_windows(out, config, require_sidecar)
+        return check_windows(out, config, require_sidecar, embedded_ui)
     if target == 'linux':
         return check_linux(out, config)
     if target == 'macos':
-        return check_macos(out, config)
+        return check_macos(out, config, embedded_ui)
     raise CheckError(f'unsupported target: {target}')
 
 
@@ -260,6 +296,8 @@ def main():
     parser.add_argument('--target', required=True, choices=('linux', 'macos', 'windows'))
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--config', default='nsh.json', type=Path)
+    parser.add_argument('--embedded-ui', type=Path,
+                        help='verify embedded UI against the output of nsh build --release')
     parser.add_argument('--require-sidecar', action='store_true',
                         help='windows: require the kernel sidecar and README in the package and zip')
     parser.add_argument('--cargo-manifest', type=Path,
@@ -267,7 +305,7 @@ def main():
     args = parser.parse_args()
     try:
         report = check(args.target, args.out, args.config, args.require_sidecar,
-                       args.cargo_manifest)
+                       args.cargo_manifest, args.embedded_ui)
     except (OSError, CheckError, check_windows_resources.CheckError, zipfile.BadZipFile, tarfile.TarError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 1

@@ -12,10 +12,13 @@ fn start_app() -> Headless {
     common::desktop_app()
 }
 
-macro_rules! start_section {
-    ($host:ty) => {
-        Headless::start(EngineConfig::new(Root::of::<$host>())).unwrap()
-    };
+use super::{
+    SettingsSection::{self, Diagnostics, General, Kernel, Network},
+    section_root,
+};
+
+fn start_section(section: SettingsSection) -> Headless {
+    Headless::start(EngineConfig::new(section_root(section))).unwrap()
 }
 
 fn pump(app: &mut Headless) {
@@ -78,7 +81,7 @@ fn network_ports_save_without_kernel_applies_on_next_connect() {
         "应能分配到一个不同于已保存端口的新端口"
     );
 
-    let mut app = start_section!(xrz_app::settings_window::SectionNetworkHost);
+    let mut app = start_section(Network);
     app.wait_for_within("SOCKS5 端口", Duration::from_secs(10))
         .unwrap();
     let shown_socks = app
@@ -134,7 +137,7 @@ fn network_port_change_while_running_restarts_kernel() {
     }
     set_auto_connect(&data_dir, true);
 
-    let mut app = start_section!(xrz_app::settings_window::SectionNetworkHost);
+    let mut app = start_section(Network);
     app.wait_for_within("SOCKS5 端口", Duration::from_secs(10))
         .unwrap();
     wait_port(saved_http, "改端口前旧 HTTP 入站应在监听");
@@ -181,7 +184,7 @@ fn network_rejects_ports_that_collide_and_saves_nothing() {
     let dir = common::temp_data_dir("settings-conflict");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
-    let mut app = start_section!(xrz_app::settings_window::SectionNetworkHost);
+    let mut app = start_section(Network);
     app.wait_for_within("HTTP 端口", Duration::from_secs(10))
         .unwrap();
 
@@ -213,7 +216,7 @@ fn sysproxy_protocol_toggles_persist_and_keep_one_on() {
     let dir = common::temp_data_dir("settings-sysproxy-protocols");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
-    let mut app = start_section!(xrz_app::settings_window::SectionNetworkHost);
+    let mut app = start_section(Network);
     app.wait_for_within("接管协议", Duration::from_secs(10))
         .unwrap();
 
@@ -266,7 +269,7 @@ fn sysproxy_protocol_toggles_persist_and_keep_one_on() {
 #[test]
 fn bypass_disclosure_keeps_network_controls_anchored() {
     let _dir = common::DataDirGuard::acquire("settings-bypass-layout");
-    let mut app = start_section!(xrz_app::settings_window::SectionNetworkHost);
+    let mut app = start_section(Network);
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(960.),
         nsh_core::Points(720.),
@@ -297,7 +300,7 @@ fn sysproxy_bypass_saves_and_resets_to_default() {
     let dir = common::temp_data_dir("settings-sysproxy-bypass");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
-    let mut app = start_section!(xrz_app::settings_window::SectionNetworkHost);
+    let mut app = start_section(Network);
     app.wait_for_within("绕过列表", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("用分号或换行分隔", Duration::from_secs(5))
@@ -410,7 +413,7 @@ fn network_save_bar_shows_unsaved_and_brief_save_receipt() {
             .unwrap();
     };
 
-    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionNetworkHost>());
+    let mut app = common::manual_ui(section_root(Network));
     app.wait_for_within("SOCKS5 端口", Duration::from_secs(10))
         .unwrap();
     let _ = app.settle();
@@ -453,7 +456,7 @@ fn kernel_section_saves_geo_dir() {
     let dir = common::temp_data_dir("settings-geo");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
-    let mut app = start_section!(xrz_app::settings_window::SectionKernelHost);
+    let mut app = start_section(Kernel);
     app.wait_for_within("资产目录", Duration::from_secs(10))
         .unwrap();
 
@@ -497,7 +500,10 @@ fn kernel_section_saves_geo_dir() {
 fn maintenance_is_unique_to_kernel_and_about_keeps_app_updates_and_license() {
     let _data = common::DataDirGuard::acquire("settings-about");
     unsafe { std::env::remove_var("XC_KERNEL_BIN") };
-    let mut app = start_section!(xrz_app::settings_window::SettingsPreview);
+    let mut app = Headless::start(EngineConfig::new(Root::of::<
+        xrz_app::settings_window::SettingsPreview,
+    >()))
+    .unwrap();
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(960.0),
         nsh_core::Points(720.0),
@@ -613,7 +619,7 @@ fn first_file_install_confirms_and_rechecks_without_applying_geo_draft() {
     let dir = xrz_app::data::data_dir();
     let picked = dir.join("picked-xun");
     std::fs::write(&picked, b"test file").unwrap();
-    let mut app = start_section!(xrz_app::settings_window::SectionKernelHost);
+    let mut app = start_section(Kernel);
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(760.0),
         nsh_core::Points(600.0),
@@ -679,7 +685,7 @@ fn rollback_without_a_node_keeps_the_rollback_action_and_backup() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     unsafe { std::env::set_var("XC_KERNEL_BIN", &target) };
-    let mut app = start_section!(xrz_app::settings_window::SectionKernelHost);
+    let mut app = start_section(Kernel);
     app.wait_for_within("role:button[回退到旧内核]", Duration::from_secs(10))
         .unwrap();
     app.press("role:button[回退到旧内核]").unwrap();
@@ -819,7 +825,7 @@ fn kernel_section_rejects_missing_geo_dir() {
     let dir = common::temp_data_dir("settings-geo-invalid");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
-    let mut app = start_section!(xrz_app::settings_window::SectionKernelHost);
+    let mut app = start_section(Kernel);
     app.wait_for_within("资产目录", Duration::from_secs(10))
         .unwrap();
 
@@ -849,7 +855,7 @@ fn kernel_section_rejects_missing_geo_dir() {
 #[test]
 fn kernel_section_centers_idle_version_and_pads_disclosures() -> Result<(), String> {
     let _data = common::DataDirGuard::acquire("kernel-layout");
-    let mut app = start_section!(xrz_app::settings_window::SectionKernelHost);
+    let mut app = start_section(Kernel);
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(960.),
         nsh_core::Points(720.),
@@ -885,7 +891,7 @@ fn kernel_token_dialog_saves_to_settings() {
     let dir = common::temp_data_dir("kernel-token");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
-    let mut app = start_section!(xrz_app::settings_window::SectionKernelHost);
+    let mut app = start_section(Kernel);
     app.wait_for_within("内核更新凭据", Duration::from_secs(10))
         .unwrap();
     assert_eq!(app.screen().count("label:GitHub token"), Ok(0));
@@ -923,7 +929,7 @@ fn diagnostics_section_saves_log_level() {
     let dir = common::temp_data_dir("settings-log-level");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
-    let mut app = start_section!(xrz_app::settings_window::SectionDiagnosticsHost);
+    let mut app = start_section(Diagnostics);
     app.wait_for_within("label:诊断视图：偏好", Duration::from_secs(10))
         .unwrap();
     app.press("label:诊断视图：偏好").unwrap();
@@ -951,9 +957,7 @@ fn appearance_arrows_update_only_the_active_group_and_persist() -> Result<(), St
     let _guard = EnvGuard::acquire();
     let dir = common::temp_data_dir("appearance-keyboard");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
-    let mut config = common::desktop_config(nsh_testing::windowed_root::<
-        xrz_app::settings_window::SectionGeneralHost,
-    >());
+    let mut config = common::desktop_config(nsh_testing::windowed_root::<super::SectionHost>());
     config.environment.reduce_motion = true;
     config.clock = nsh_engine::Clock::manual(std::time::SystemTime::now());
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
@@ -1033,7 +1037,7 @@ fn font_choice_previews_without_writing_and_survives_restart() {
     let dir = common::temp_data_dir("settings-fonts");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
     let store = xrz_model::Store::new(&dir);
-    let mut app = start_section!(xrz_app::settings_window::SectionGeneralHost);
+    let mut app = start_section(General);
     let custom = "label:字体方案：自定义";
     let system = "label:字体方案：跟随系统";
     let modern = "label:字体方案：现代精致";
@@ -1071,7 +1075,7 @@ fn font_choice_previews_without_writing_and_survives_restart() {
         s.fonts.mode == FontMode::Custom
     });
     drop(app);
-    let mut app = start_section!(xrz_app::settings_window::SectionGeneralHost);
+    let mut app = start_section(General);
     app.wait_for_within(custom, Duration::from_secs(10))
         .unwrap();
     wait_checked(&mut app, custom, nsh_core::Checked::True, "恢复自定义方案");
@@ -1120,7 +1124,7 @@ fn general_switches_save_immediately() {
         store.save_settings(&settings).unwrap();
     }
 
-    let mut app = start_section!(xrz_app::settings_window::SectionGeneralHost);
+    let mut app = start_section(General);
     app.wait_for_within("label:打开应用时启动内核", Duration::from_secs(10))
         .unwrap();
     assert!(
@@ -1230,7 +1234,7 @@ fn general_switches_save_immediately() {
         });
     }
     drop(app);
-    let mut reopened = start_section!(xrz_app::settings_window::SectionGeneralHost);
+    let mut reopened = start_section(General);
     reopened
         .wait_for_within("label:外观模式：深色", Duration::from_secs(10))
         .unwrap();
@@ -1259,7 +1263,7 @@ fn close_to_tray_switch_preserves_preference_without_tray_binding() {
         "启动时最小化默认关闭且独立保存"
     );
 
-    let mut app = start_section!(xrz_app::settings_window::SectionGeneralHost);
+    let mut app = start_section(General);
     let selector = "label:关闭主窗口：隐藏到托盘";
     app.wait_for_within(selector, Duration::from_secs(10))
         .unwrap();
@@ -1367,7 +1371,7 @@ fn inputs_expose_accessible_names() {
     let dir = common::temp_data_dir("settings-input-labels");
     unsafe { std::env::set_var("XUN_DESKTOP_DATA_DIR", &dir) };
 
-    let mut app = start_section!(xrz_app::settings_window::SectionNetworkHost);
+    let mut app = start_section(Network);
     app.wait_for_within("label:SOCKS5 端口", Duration::from_secs(10))
         .unwrap();
     app.wait_for_within("label:HTTP 端口", Duration::from_secs(10))
@@ -1433,7 +1437,7 @@ fn login_at_startup_switch_follows_the_system_login_item() {
     let login_item: std::sync::Arc<dyn nsh_core::desktop::LoginItemBackend> = backend.clone();
     let mut app = Headless::start(EngineConfig {
         login_item: Some(login_item),
-        ..EngineConfig::new(Root::of::<xrz_app::settings_window::SectionGeneralHost>())
+        ..EngineConfig::new(section_root(General))
     })
     .unwrap();
 
@@ -1471,7 +1475,7 @@ fn login_at_startup_switch_shows_pending_approval_as_not_on() {
     let login_item: std::sync::Arc<dyn nsh_core::desktop::LoginItemBackend> = backend;
     let mut app = Headless::start(EngineConfig {
         login_item: Some(login_item),
-        ..EngineConfig::new(Root::of::<xrz_app::settings_window::SectionGeneralHost>())
+        ..EngineConfig::new(section_root(General))
     })
     .unwrap();
 

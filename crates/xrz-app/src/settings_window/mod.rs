@@ -6,6 +6,7 @@ mod kernel;
 mod network;
 mod routing;
 mod shared;
+mod tsx;
 
 use crate::ui::IconName;
 use crate::ui::surface::ChoiceSurface;
@@ -16,6 +17,9 @@ use nsh_core::prelude::*;
 
 use crate::nav::{Nav, SettingsSection};
 use crate::ui::{Toasts, Typography, icons, radius_tile};
+
+pub use tsx::SettingsSlots;
+pub(crate) use tsx::register;
 
 const WINDOW_ID: &str = "settings";
 
@@ -67,6 +71,7 @@ impl SettingsDrafts {
 pub fn hub() -> impl IntoElement {
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
     let section = signal(nav.last_settings_section());
+    provide_context(section);
     let drafts = use_context::<SettingsDrafts>().expect("SettingsDrafts");
 
     effect(move || {
@@ -90,10 +95,25 @@ pub fn hub() -> impl IntoElement {
 
 fn settings_body(section: Signal<SettingsSection>) -> impl IntoElement {
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
-    let toasts = use_context::<Toasts>()
-        .expect("Toasts context 由 App 提供")
-        .for_window();
+    let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
+    let slots = use_context::<SettingsSlots>();
+    let toasts = if slots.is_some() {
+        let records = toasts.clone();
+        cleanup(move || records.close_records());
+        toasts
+    } else {
+        toasts.for_window()
+    };
     provide_context(toasts.clone());
+    let rail = if let Some(render) = slots.and_then(|p| p.render_rail.get()) {
+        render
+            .render("rail", "XUN Desktop".to_owned())
+            .w(px(RAIL_WIDTH))
+            .flex_shrink_0()
+            .into_element()
+    } else {
+        nav_rail(section, nav).into_element()
+    };
     view()
         .ui_font()
         .flex_col()
@@ -110,9 +130,10 @@ fn settings_body(section: Signal<SettingsSection>) -> impl IntoElement {
                 .flex_row()
                 .gap_4()
                 .p(px(crate::ui::WORKSPACE_INSET))
-                .child(nav_rail(section, nav))
+                .child(rail)
                 .child(
                     view()
+                        .test_id("settings-content")
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
@@ -149,6 +170,16 @@ fn settings_body(section: Signal<SettingsSection>) -> impl IntoElement {
 
 fn section_panel(section: Signal<SettingsSection>) -> impl IntoElement {
     let drafts = use_context::<SettingsDrafts>().expect("SettingsDrafts");
+    if let Some(render) = use_context::<SettingsSlots>().and_then(|p| p.render_page.get()) {
+        return dynamic(move || {
+            render
+                .render("page", section.get())
+                .flex_1()
+                .min_h_0()
+                .into_element()
+        })
+        .into_element();
+    }
     dynamic(move || match section.get() {
         SettingsSection::General => general::general_section().into_element(),
         SettingsSection::Network => network::network_section(drafts.network).into_element(),
@@ -159,6 +190,7 @@ fn section_panel(section: Signal<SettingsSection>) -> impl IntoElement {
         }
         SettingsSection::About => about::about_section().into_element(),
     })
+    .into_element()
 }
 
 pub fn section_host(section: SettingsSection) -> impl IntoElement {
@@ -182,31 +214,6 @@ pub fn section_host(section: SettingsSection) -> impl IntoElement {
                 })
                 .child(toasts.mount()),
         )
-}
-
-#[component]
-pub fn SectionGeneralHost() -> impl IntoElement {
-    section_host(SettingsSection::General)
-}
-
-#[component]
-pub fn SectionNetworkHost() -> impl IntoElement {
-    section_host(SettingsSection::Network)
-}
-
-#[component]
-pub fn SectionKernelHost() -> impl IntoElement {
-    section_host(SettingsSection::Kernel)
-}
-
-#[component]
-pub fn SectionRoutingHost() -> impl IntoElement {
-    section_host(SettingsSection::Routing)
-}
-
-#[component]
-pub fn SectionDiagnosticsHost() -> impl IntoElement {
-    section_host(SettingsSection::Diagnostics)
 }
 
 #[component]

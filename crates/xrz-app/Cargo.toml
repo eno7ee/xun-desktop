@@ -1,6 +1,6 @@
 [package]
 name = "xrz-app"
-version = "0.3.0-preview.2"
+version = "0.3.0-preview.3"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -14,6 +14,8 @@ repository = "https://github.com/eno7ee/xun-desktop"
 # 引用 linux-only 可选依赖，在 windows/macos 上启用即硬错误。
 default = ["app-bin"]
 app-bin = ["dep:env_logger"]
+embedded-ui = ["app-bin", "nsh-platform-linux?/js", "nsh-platform-windows/js", "nsh-platform-macos/js"]
+hybrid-tests = ["nsh-engine/js-core"]
 # Linux 宿主窗口后端（GTK 4）：仅 Linux 上显式启用（--features
 # platform-linux）；本机不作为运行载体。
 platform-linux = ["dep:nsh-platform-linux"]
@@ -23,10 +25,15 @@ name = "xrz-app"
 path = "src/main.rs"
 required-features = ["app-bin"]
 
+[[test]]
+name = "hybrid"
+required-features = ["hybrid-tests"]
+
 [build-dependencies]
 # Windows 图标 + VERSIONINFO：build.rs 按应用版本生成 .rc 并在 Windows
 # 目标上用工具链的 rc/windres 编译（非 Windows 目标直接跳过）。
 embed-resource = "3"
+serde_json = "1"
 
 [dependencies]
 xrz-core = { path = "../xrz-core" }
@@ -44,7 +51,7 @@ serde_json = "1"
 # （系统时区检测不可用时回退 UTC）。
 jiff = "0.2"
 qrcode = { version = "0.14", default-features = false }
-rqrr = { version = "0.9", default-features = false }
+rqrr = { version = "0.11", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

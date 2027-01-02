@@ -13,7 +13,10 @@ use xrz_core::update::{Decision, DecisionError, Platform, Version};
 use crate::data::DataStore;
 use crate::events::{EventKind, Events};
 use crate::exit::ExitGate;
-use crate::install::{self, InstallOutcome, InstallPlan, InstallStage, RollbackPlan};
+use crate::install::{
+    self, FileFingerprint, InstallOutcome, InstallPlan, InstallStage, RollbackPlan,
+    file_fingerprint,
+};
 use crate::session::KernelSession;
 use crate::ui::Toasts;
 use crate::ui::download_bytes as bytes;
@@ -53,46 +56,11 @@ impl BackupSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FileFingerprint {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-    #[cfg(unix)]
-    mode: u32,
-    #[cfg(windows)]
-    created: Option<std::time::SystemTime>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileInstallSnapshot {
     pub installed: InstalledKernel,
     pub target: PathBuf,
     pub target_fingerprint: Option<FileFingerprint>,
     pub source_fingerprint: Option<FileFingerprint>,
-}
-
-fn file_fingerprint(path: &std::path::Path) -> Option<FileFingerprint> {
-    let metadata = fs::metadata(path).ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    #[cfg(unix)]
-    use std::os::unix::fs::MetadataExt;
-    Some(FileFingerprint {
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
-        #[cfg(unix)]
-        dev: metadata.dev(),
-        #[cfg(unix)]
-        ino: metadata.ino(),
-        #[cfg(unix)]
-        mode: metadata.mode(),
-        #[cfg(windows)]
-        created: metadata.created().ok(),
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,7 +129,20 @@ impl OnlineDownload {
         if !self.unchanged() {
             return Err("下载文件已变化，已取消安装，请重新下载".into());
         }
-        place_verified(gate, &self.path, data_dir, version)
+        let _guard = gate.begin_install()?;
+        ensure_place_available(locate_kernel(data_dir))?;
+        let target = install::place_target(data_dir);
+        let stage = install::StagedKernel::copy(&self.path, &target, true)
+            .map_err(|error| error.to_string())?;
+        if !self.unchanged() {
+            return Err("下载文件已变化，已取消安装，请重新下载".into());
+        }
+        ensure_place_available(locate_kernel(data_dir))?;
+        if !gate.allow_work() {
+            return Err("应用正在退出，已取消内核安置".into());
+        }
+        stage.publish_new().map_err(|error| error.to_string())?;
+        Ok((version, target))
     }
 }
 
@@ -351,47 +332,39 @@ fn ensure_replace_target(
     }
 }
 
-fn place_staged(
+fn install_selected_file(
     gate: &ExitGate,
-    staged: &std::path::Path,
-    data_dir: &std::path::Path,
+    source: &std::path::Path,
+    expected: &FileInstallSnapshot,
+    inspect: impl Fn() -> Result<FileInstallSnapshot, String>,
+    probe: impl FnOnce(&std::path::Path) -> Result<Version, String>,
 ) -> Result<(Version, PathBuf), String> {
-    if !gate.allow_work() {
-        return Err("应用正在退出，已取消内核安置".to_owned());
-    }
-    let version = installed_version(staged).map_err(|error| error.to_string())?;
+    let _guard = gate.begin_install()?;
+    let missing = matches!(expected.installed, InstalledKernel::Missing);
+    let changed = || "内核或所选文件已变化，已取消安装，请重新选择文件".to_owned();
+    let check = || {
+        if &inspect()? != expected || missing != expected.target_fingerprint.is_none() {
+            return Err(changed());
+        }
+        if !gate.allow_work() {
+            return Err("应用正在退出，已取消内核安装".to_owned());
+        }
+        Ok(())
+    };
+    check()?;
+    let stage = install::StagedKernel::copy(source, &expected.target, missing)
+        .map_err(|error| error.to_string())?;
+    check()?;
+    let version = probe(stage.path())?;
     ensure_kernel_version(&version)?;
-    place_verified(gate, staged, data_dir, version)
-}
-
-fn place_verified(
-    gate: &ExitGate,
-    staged: &std::path::Path,
-    data_dir: &std::path::Path,
-    version: Version,
-) -> Result<(Version, PathBuf), String> {
-    ensure_place_available(locate_kernel(data_dir))?;
-    if !gate.allow_work() {
-        return Err("应用正在退出，已取消内核安置".to_owned());
+    check()?;
+    if missing {
+        stage.publish_new()
+    } else {
+        stage.publish()
     }
-    install::place(staged, data_dir)
-        .map_err(|error| error.to_string())
-        .map(|target| (version, target))
-}
-
-fn replace_file_staged(
-    gate: &ExitGate,
-    staged: &std::path::Path,
-    target: &std::path::Path,
-) -> Result<(Version, PathBuf), String> {
-    if !gate.allow_work() {
-        return Err("应用正在退出，已取消内核置换".to_owned());
-    }
-    let version = installed_version(staged).map_err(|error| error.to_string())?;
-    ensure_kernel_version(&version)?;
-    install::replace(staged, target)
-        .map_err(|error| error.to_string())
-        .map(|()| (version, target.to_path_buf()))
+    .map_err(|error| error.to_string())?;
+    Ok((version, expected.target.clone()))
 }
 
 fn backup_source_path(installed: &InstalledKernel) -> Option<&std::path::Path> {
@@ -575,7 +548,13 @@ fn classify_locate_error(error: &KernelLocateError) -> InstalledKernel {
 }
 
 fn probe_installed_state(data_dir: &std::path::Path) -> (InstalledKernel, Option<BackupSnapshot>) {
-    let target = match locate_kernel(data_dir) {
+    probe_located_kernel(locate_kernel(data_dir))
+}
+
+fn probe_located_kernel(
+    located: Result<PathBuf, KernelLocateError>,
+) -> (InstalledKernel, Option<BackupSnapshot>) {
+    let target = match located {
         Ok(path) => path,
         Err(error) => return (classify_locate_error(&error), None),
     };
@@ -625,14 +604,19 @@ fn inspect_file_install(
 }
 
 impl Updater {
-    pub fn new(exit_gate: ExitGate) -> Self {
-        let data_dir = crate::data::data_dir();
-        let installed_state = match locate_kernel(&data_dir) {
+    pub fn new(data: &DataStore, exit_gate: ExitGate) -> Self {
+        let data_dir = data.dir();
+        let located = if use_context::<crate::IsolatedData>().is_some() {
+            xrz_core::locator::locate_from(None, None, Some(&data_dir), &data_dir)
+        } else {
+            locate_kernel(&data_dir)
+        };
+        let installed_state = match &located {
             Ok(_) => InstalledKernel::Unknown,
-            Err(error) => classify_locate_error(&error),
+            Err(error) => classify_locate_error(error),
         };
         let updater = Self::with_initial(exit_gate, installed_state);
-        updater.probe_installed(data_dir, updater.installed.get_untracked());
+        updater.probe_installed(data_dir, updater.installed.get_untracked(), located);
         updater
     }
 
@@ -1008,35 +992,16 @@ impl Updater {
         thread::Builder::new()
             .name("kernel-install-file".into())
             .spawn(move || {
-                let current = match inspect_file_install(&data_dir, &installed, &staged) {
-                    Ok(snapshot) => snapshot,
-                    Err(reason) => {
-                        sender.send(UpdaterEvent::Failed(reason)).ok();
-                        return;
-                    }
-                };
-                if current != expected {
-                    sender
-                        .send(UpdaterEvent::Failed(
-                            "内核状态已变化，安装已取消；请重新选择文件".into(),
-                        ))
-                        .ok();
-                    return;
-                }
                 if !check_destination(&installed, &data_dir, &sender) {
                     return;
                 }
-                let outcome = match &current.installed {
-                    InstalledKernel::Found { .. } | InstalledKernel::Unusable { .. } => {
-                        if !current.target.is_file() {
-                            Err("内核状态已变化，安装已取消；请重新选择文件".to_owned())
-                        } else {
-                            replace_file_staged(&gate, &staged, &current.target)
-                        }
-                    }
-                    InstalledKernel::Missing => place_staged(&gate, &staged, &data_dir),
-                    _ => Err("内核状态已变化，安装已取消；请重新选择文件".to_owned()),
-                };
+                let outcome = install_selected_file(
+                    &gate,
+                    &staged,
+                    &expected,
+                    || inspect_file_install(&data_dir, &installed, &staged),
+                    |path| installed_version(path).map_err(|error| error.to_string()),
+                );
                 match outcome {
                     Ok((version, target)) => {
                         let backup = probe_backup(&target);
@@ -1200,7 +1165,9 @@ impl Updater {
                 reason: "内核文件状态尚未确认".into(),
             });
             if reprobe {
-                self.probe_installed(data.dir(), InstalledKernel::Unknown);
+                let dir = data.dir();
+                let located = locate_kernel(&dir);
+                self.probe_installed(dir, InstalledKernel::Unknown, located);
             }
         } else if !matches!(
             outcome,
@@ -1327,19 +1294,24 @@ impl Updater {
         self.installable.replace(None);
     }
 
-    fn probe_installed(&self, data_dir: PathBuf, initial: InstalledKernel) {
+    fn probe_installed(
+        &self,
+        data_dir: PathBuf,
+        initial: InstalledKernel,
+        located: Result<PathBuf, KernelLocateError>,
+    ) {
         if matches!(initial, InstalledKernel::Unusable { .. }) {
             return;
         }
         let sender = self.sender.clone();
         let fail_sender = sender.clone();
-        let fallback_dir = data_dir.clone();
+        let fallback = located.clone();
         thread::Builder::new()
             .name("kernel-version".into())
             .spawn(move || {
                 let probing = matches!(initial, InstalledKernel::Unknown);
                 let (installed, backup) = if probing {
-                    probe_installed_state(&data_dir)
+                    probe_located_kernel(located)
                 } else {
                     (initial, None)
                 };
@@ -1359,7 +1331,7 @@ impl Updater {
                 }
             })
             .inspect_err(|error| {
-                let state = match locate_kernel(&fallback_dir) {
+                let state = match fallback {
                     Err(error) => classify_locate_error(&error),
                     Ok(path) => InstalledKernel::Unusable {
                         path,
@@ -1837,7 +1809,7 @@ mod tests {
         let dir = TempDir::new("eligibility");
         let data = DataStore::open_in(&dir.0);
         let session = KernelSession::start();
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         let toasts = Toasts::new();
         let found = |v| InstalledKernel::Found {
             path: dir.0.join("xun"),
@@ -1926,7 +1898,7 @@ mod tests {
         session.apply(KernelEvent::StateChanged(Phase::Starting));
         session.apply(KernelEvent::StateChanged(Phase::Running));
         let generation = session.start_generation();
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         let toasts = Toasts::new();
         let events = Events::new();
         for changed in [false, true] {
@@ -2064,7 +2036,7 @@ mod tests {
         let dir = TempDir::new("missing-backup");
         let data = DataStore::open_in(&dir.0);
         let session = KernelSession::start();
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         let target = dir.0.join("xun");
         let path = install::backup_path(&target);
         fs::write(&path, b"backup").unwrap();
@@ -2107,7 +2079,7 @@ mod tests {
         let toasts = Toasts::new();
         for (cancel, exit) in [(true, false), (false, true), (false, false)] {
             let gate = ExitGate::new();
-            let updater = Updater::new(gate.clone());
+            let updater = Updater::new(&data, gate.clone());
             updater.phase.set(UpdatePhase::Downloading {
                 received: 1,
                 total: Some(1),
@@ -2146,8 +2118,14 @@ mod tests {
         app.wait_for_within("完成安置决策", std::time::Duration::from_secs(5))
     }
 
-    #[component]
-    fn DownloadCancellation() -> impl IntoElement {
+    #[test]
+    fn cancellation_wins_over_queued_network_errors_only_during_download() {
+        let runtime = nsh_core::element::reactive::Runtime::default();
+        let _entered = runtime.enter();
+        Owner::detached().run(check_download_cancellation);
+    }
+
+    fn check_download_cancellation() {
         let dir = TempDir::new("download-cancellation");
         let data = DataStore::open_in(&dir.0);
         let session = KernelSession::start();
@@ -2246,17 +2224,6 @@ mod tests {
             assert_eq!(updater.phase(), UpdatePhase::Failed { reason });
             assert_eq!(updater.retry(), Some(Retry::Online));
         }
-        text("取消与失败已结算")
-    }
-
-    #[test]
-    fn cancellation_wins_over_queued_network_errors_only_during_download() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        use nsh_testing::Headless;
-
-        let mut app = Headless::start(EngineConfig::new(Root::of::<DownloadCancellation>()))
-            .map_err(|error| error.to_string())?;
-        app.wait_for("取消与失败已结算")
     }
 
     #[component]
@@ -2266,7 +2233,7 @@ mod tests {
         let dir = TempDir::new("start-during-download");
         let data = DataStore::open_in(&dir.0);
         let session = KernelSession::start();
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         let toasts = Toasts::new();
         let download = download(&dir);
         let staged = download.path.clone();
@@ -2331,6 +2298,162 @@ mod tests {
         }
     }
 
+    fn file_snapshot(source: &std::path::Path, target: &std::path::Path) -> FileInstallSnapshot {
+        FileInstallSnapshot {
+            installed: if target.exists() {
+                InstalledKernel::Found {
+                    path: target.to_owned(),
+                    version: version("0.7.0"),
+                }
+            } else {
+                InstalledKernel::Missing
+            },
+            target: target.to_owned(),
+            target_fingerprint: file_fingerprint(target),
+            source_fingerprint: file_fingerprint(source),
+        }
+    }
+
+    fn install_fixture(
+        gate: &ExitGate,
+        source: &std::path::Path,
+        target: &std::path::Path,
+    ) -> Result<(Version, PathBuf), String> {
+        let inspect = || Ok(file_snapshot(source, target));
+        install_selected_file(gate, source, &inspect()?, inspect, |path| {
+            installed_version(path).map_err(|error| error.to_string())
+        })
+    }
+
+    #[test]
+    #[ignore = "需要已核对版本的固定内核，由 kernel-smoke 执行"]
+    fn pinned_kernel_file_install() {
+        let dir = TempDir::new("pinned-file-install");
+        let source = PathBuf::from(std::env::var_os("XUN_INSPECTION_CONTRACT_KERNEL").unwrap());
+        let target = install::place_target(&dir.0);
+        let expected = version(include_str!("../../../KERNEL_VERSION").trim());
+        for _ in 0..2 {
+            let (actual, path) = install_fixture(&ExitGate::new(), &source, &target).unwrap();
+            assert_eq!(path, target);
+            assert_eq!(actual, expected);
+            assert_eq!(installed_version(&path).unwrap(), expected);
+            assert!(!install::stage_path(&target).exists());
+        }
+    }
+
+    #[test]
+    fn file_install_rechecks_files_and_exit_after_probing_the_staged_copy() {
+        for existing in [false, true] {
+            for change in ["source", "target", "stage", "exit", "none"] {
+                let dir = TempDir::new("install-during-probe");
+                let source = dir.0.join("selected");
+                let target = install::place_target(&dir.0);
+                let backup = install::backup_path(&target);
+                let stage = install::stage_path(&target);
+                fs::create_dir_all(target.parent().unwrap()).unwrap();
+                fs::write(&source, b"new").unwrap();
+                fs::write(&backup, b"backup").unwrap();
+                if existing {
+                    fs::write(&target, b"old").unwrap();
+                }
+                let gate = ExitGate::new();
+                let inspect = || Ok(file_snapshot(&source, &target));
+                let result =
+                    install_selected_file(&gate, &source, &inspect().unwrap(), inspect, |path| {
+                        assert!(gate.installing());
+                        assert_eq!(path, stage);
+                        assert_eq!(fs::read(path).unwrap(), b"new");
+                        match change {
+                            "source" => fs::write(&source, b"different").unwrap(),
+                            "target" => fs::write(&target, b"external").unwrap(),
+                            "stage" => fs::write(path, b"changed").unwrap(),
+                            "exit" => gate.begin(),
+                            _ => {}
+                        }
+                        Ok(version("1.2.3"))
+                    });
+                assert!(!gate.installing());
+                assert_eq!(result.is_ok(), change == "none", "{change}: {result:?}");
+                match change {
+                    "none" => assert_eq!(fs::read(&target).unwrap(), b"new"),
+                    "target" => assert_eq!(fs::read(&target).unwrap(), b"external"),
+                    _ if existing => assert_eq!(fs::read(&target).unwrap(), b"old"),
+                    _ => assert!(!target.exists()),
+                }
+                assert!(source.is_file());
+                if change == "stage" {
+                    assert_eq!(fs::read(stage).unwrap(), b"changed");
+                } else {
+                    assert!(!stage.exists());
+                }
+                assert_eq!(fs::read(backup).unwrap(), b"backup");
+            }
+        }
+    }
+
+    #[test]
+    fn normal_exit_waits_for_install_cleanup_without_blocking_the_event_loop() {
+        use crate::exit::{ExitFlow, KernelStep};
+        use crate::session::{KernelEvent, StopOutcome};
+        use std::rc::Rc;
+
+        let dir = TempDir::new("install-exit");
+        let runtime = nsh_core::element::reactive::Runtime::default();
+        let _entered = runtime.enter();
+        Owner::detached().run(|| {
+            let data = DataStore::open_in(&dir.0);
+            let session = KernelSession::start();
+            let proxy = crate::proxy::ProxyService::with_backend(
+                &data,
+                Arc::new(xrz_sysproxy::platform_backend()),
+            );
+            let gate = session.exit_gate();
+            let guard = gate.begin_install().unwrap();
+            let exits = signal(0);
+            let flow = ExitFlow::with_executor(Rc::new(move || exits.update(|n| *n += 1)));
+            flow.begin(&session, &proxy, &data);
+            let request = flow.machine().pending_request().unwrap();
+            session.apply(KernelEvent::StopResult {
+                request,
+                outcome: StopOutcome::Confirmed,
+            });
+            flow.pump(&session, &proxy, &data);
+            assert_eq!(flow.machine().kernel(), &KernelStep::Confirmed);
+            assert!(flow.machine().installing());
+            assert_eq!(exits.get(), 0);
+            drop(guard);
+            flow.pump(&session, &proxy, &data);
+            assert_eq!(exits.get(), 1);
+        });
+    }
+
+    #[test]
+    fn exit_during_staging_cancels_before_running_the_copy() {
+        let dir = TempDir::new("exit-during-staging");
+        let source = dir.0.join("selected");
+        let target = install::place_target(&dir.0);
+        let stage = install::stage_path(&target);
+        fs::write(&source, b"selected").unwrap();
+        let gate = ExitGate::new();
+        let result = install_selected_file(
+            &gate,
+            &source,
+            &file_snapshot(&source, &target),
+            || {
+                if stage.exists() {
+                    assert!(gate.installing());
+                    gate.begin();
+                }
+                Ok(file_snapshot(&source, &target))
+            },
+            |_| panic!("退出后不应继续探测"),
+        );
+        assert!(result.unwrap_err().contains("退出"));
+        assert!(!gate.installing());
+        assert!(!target.exists());
+        assert!(!stage.exists());
+    }
+
     #[test]
     fn staging_stops_at_the_exit_gate() {
         let dir = TempDir::new("placement-gate");
@@ -2340,7 +2463,7 @@ mod tests {
 
         let gate = ExitGate::new();
         gate.begin();
-        let result = place_staged(&gate, &staged, &data_dir);
+        let result = install_fixture(&gate, &staged, &install::place_target(&data_dir));
         assert!(result.is_err(), "退出中应拒绝安置：{result:?}");
         assert!(!data_dir.exists(), "退出中不得创建落盘目录");
         assert!(staged.is_file(), "暂存文件不应被消耗");
@@ -2355,8 +2478,9 @@ mod tests {
 
         let gate = ExitGate::new();
         gate.begin();
-        let refused = place_staged(&gate, &staged, &data_dir).unwrap_err();
-        let result = place_staged(&ExitGate::new(), &staged, &data_dir);
+        let target = install::place_target(&data_dir);
+        let refused = install_fixture(&gate, &staged, &target).unwrap_err();
+        let result = install_fixture(&ExitGate::new(), &staged, &target);
         assert!(
             matches!(result, Err(ref reason) if *reason != refused),
             "放行后应走到探测版本而不是退出拒绝：{result:?}"
@@ -2374,7 +2498,7 @@ mod tests {
 
         let gate = ExitGate::new();
         gate.begin();
-        let result = replace_file_staged(&gate, &staged, &located);
+        let result = install_fixture(&gate, &staged, &located);
         assert!(result.is_err(), "退出中应拒绝置换：{result:?}");
         assert_eq!(fs::read(&located).expect("read"), b"old", "目标不应被改动");
     }
@@ -2397,7 +2521,7 @@ mod tests {
         fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).expect("chmod staged");
 
         let (version, target) =
-            replace_file_staged(&ExitGate::new(), &staged, &located).expect("replace");
+            install_fixture(&ExitGate::new(), &staged, &located).expect("replace");
         assert_eq!(version.to_string(), "1.2.3");
         assert_eq!(target, located, "就位路径就是被定位的现行内核");
         assert_eq!(
@@ -2996,6 +3120,40 @@ mod tests {
     }
 
     #[test]
+    fn updater_uses_the_mounted_data_store_directory() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<MountedDataStore>())).unwrap();
+        app.wait_for("挂载目录已核对")
+    }
+
+    #[component]
+    fn MountedDataStore() -> impl IntoElement {
+        let dir = TempDir::new("mounted-data-store");
+        let isolated = dir.0.join("mounted");
+        fs::create_dir_all(isolated.join("bin")).unwrap();
+        let expected = isolated.join("bin/xun");
+        fs::write(&expected, b"placeholder").unwrap();
+        provide_context(crate::IsolatedData(isolated.clone()));
+        let services = crate::mount_services();
+        assert_eq!(services.data.dir(), isolated);
+        let updater = services.updater.clone();
+        assert_eq!(updater.installed(), InstalledKernel::Unknown);
+        set_interval(crate::session::PUMP_INTERVAL, move || services.pump(None));
+        cleanup(move || drop(dir));
+        text(move || match updater.installed() {
+            InstalledKernel::Unknown => "等待探测",
+            InstalledKernel::Unusable { path, .. } | InstalledKernel::Found { path, .. }
+                if path == expected =>
+            {
+                "挂载目录已核对"
+            }
+            _ => "探测目录不一致",
+        })
+    }
+
+    #[test]
     fn unusable_replacement_blocks_when_a_usable_backup_exists() {
         let dir = TempDir::new("unusable-backup-plan");
         let target = dir.0.join("xun");
@@ -3030,7 +3188,7 @@ mod check_receipt_tests {
 
     #[component]
     fn CheckReceiptFixture() -> impl IntoElement {
-        let updater = Updater::new(ExitGate::new());
+        let updater = Updater::with_initial(ExitGate::new(), InstalledKernel::Unknown);
         let toasts = Toasts::new();
         let (up_to_date, failed) = (updater.clone(), updater.clone());
         let (t_up_to_date, t_failed) = (toasts.clone(), toasts.clone());

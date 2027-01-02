@@ -553,6 +553,82 @@ fn dialog_title(editing: bool) -> &'static str {
     }
 }
 
+pub(crate) fn register(registry: &mut Registry) {
+    registry
+        .register::<ImportHeader>()
+        .register::<ImportSources>()
+        .register::<LinkInput>()
+        .register::<LinkPreview>()
+        .register::<ValidationNote>()
+        .register::<ManualEditor>()
+        .register::<manual::ManualRow>()
+        .register::<ImportFooter>();
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct ImportSlots {
+    pub header: Prop<Option<Slot>>,
+    pub render_body: Prop<Option<Renderer<bool>>>,
+    pub footer: Prop<Option<Slot>>,
+}
+
+#[derive(Clone, Copy)]
+struct EditorView {
+    session: EditSession,
+    edit_hint: Memo<Option<String>>,
+    validation: Validation,
+    links: Memo<LinkState>,
+    dropped: Memo<usize>,
+}
+
+fn editor_view() -> EditorView {
+    use_context().expect("EditorView")
+}
+
+#[component]
+pub fn ImportHeader() -> impl IntoElement {
+    let session = editor_view().session;
+    dialog_header(session.active_tab, session.editing)
+}
+
+#[component]
+pub fn ImportSources() -> impl IntoElement {
+    link_sources(editor_view().session, use_context().expect("Toasts"))
+}
+
+#[component]
+pub fn LinkInput() -> impl IntoElement {
+    let state = editor_view();
+    paste_area(state.session, state.links, state.dropped)
+}
+
+#[component]
+pub fn LinkPreview() -> impl IntoElement {
+    let state = editor_view();
+    preview(state.links, state.dropped)
+}
+
+#[component]
+pub fn ValidationNote() -> impl IntoElement {
+    validation_feedback(editor_view().validation)
+}
+
+#[component]
+pub fn ManualEditor(props: manual::FormProps) -> impl IntoElement {
+    let state = editor_view();
+    let form = state.session.form();
+    provide_context(form);
+    manual::form_scroll(form, state.edit_hint, move |fields| {
+        fields.child(props.children)
+    })
+}
+
+#[component]
+pub fn ImportFooter() -> impl IntoElement {
+    let state = editor_view();
+    dialog_footer(state.session, state.links, state.validation)
+}
+
 pub(crate) fn import_dialog(
     session: EditSession,
     edit_hint: Memo<Option<String>>,
@@ -588,11 +664,24 @@ pub(crate) fn import_dialog(
     let parsed = paste_parse(move || open.get() && session.showing_links(), paste);
     let link_state = computed(move || parsed.get().0);
     let dropped = computed(move || parsed.get().1);
+    let slots = use_context::<ImportSlots>();
+    if slots.is_some() {
+        provide_context(EditorView {
+            session,
+            edit_hint,
+            validation,
+            links: link_state,
+            dropped,
+        });
+    }
     app_dialog_named(
         open,
         move || dialog_title(editing.get().is_some()).to_owned(),
         move || {
             let clipboard_toasts = clipboard_toasts.clone();
+            let header = slots.as_ref().and_then(|p| p.header.get());
+            let body = slots.as_ref().and_then(|p| p.render_body.get());
+            let footer = slots.as_ref().and_then(|p| p.footer.get());
             view()
                 .flex_1()
                 .min_h_0()
@@ -615,9 +704,21 @@ pub(crate) fn import_dialog(
                             }
                         })
                         .min_w_0()
-                        .child(dialog_header(active_tab, editing))
+                        .child(match header {
+                            Some(slot) => slot.element().w_full().flex_shrink_0().into_element(),
+                            None => dialog_header(active_tab, editing).into_element(),
+                        })
                         .child(dynamic(move || {
-                            if session.showing_links() {
+                            let links = session.showing_links();
+                            if let Some(render) = &body {
+                                render
+                                    .render("body", links)
+                                    .w_full()
+                                    .min_h_0()
+                                    .flex_shrink(1.0)
+                                    .flex_grow(if links { 1.0 } else { 0.0 })
+                                    .into_element()
+                            } else if links {
                                 link_tab_body(
                                     validation,
                                     link_state,
@@ -630,7 +731,10 @@ pub(crate) fn import_dialog(
                                 manual_tab_body(session.form(), edit_hint).into_element()
                             }
                         }))
-                        .child(dialog_footer(session, link_state, validation)),
+                        .child(match footer {
+                            Some(slot) => slot.element().w_full().flex_shrink_0().into_element(),
+                            None => dialog_footer(session, link_state, validation).into_element(),
+                        }),
                 )
                 .into_element()
         },
@@ -682,67 +786,76 @@ fn link_tab_body(
     session: EditSession,
     clipboard_toasts: Toasts,
 ) -> impl IntoElement {
-    let qr_toasts = clipboard_toasts.clone();
-    let empty =
-        move || link_state.with(|state| matches!(state, LinkState::Empty)) && dropped.get() == 0;
     view()
         .flex_shrink(1.0)
         .flex_grow(1.0)
         .min_h_0()
         .flex_col()
         .gap_2()
+        .child(link_sources(session, clipboard_toasts))
+        .child(paste_area(session, link_state, dropped))
+        .child(preview(link_state, dropped))
+        .child(validation_feedback(validation))
+}
+
+fn link_sources(session: EditSession, clipboard_toasts: Toasts) -> impl IntoElement {
+    let qr_toasts = clipboard_toasts.clone();
+    view()
+        .flex_row()
+        .flex_wrap()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
         .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .flex_shrink_0()
-                .items_center()
-                .gap_2()
-                .child(
-                    crate::ui::compact_button(
-                        move || "从剪贴板粘贴".to_owned(),
-                        || true,
-                        move || {
-                            crate::link_hub::paste_from_clipboard(
-                                session,
-                                clipboard_toasts.clone(),
-                            );
-                        },
-                    )
-                    .accessibility_label("从剪贴板粘贴")
-                    .test_id("import-clipboard"),
-                )
-                .child(
-                    crate::ui::compact_button(
-                        "从二维码导入…",
-                        move || !session.saving(),
-                        move || import_from_qr_file(session, qr_toasts.clone()),
-                    )
-                    .test_id("import-qr"),
-                )
-                .child(when(
-                    move || session.clipboard_notice.get().is_some(),
-                    move || {
-                        text(move || session.clipboard_notice.get().unwrap_or_default())
-                            .ui_hint()
-                            .text_color(move || theme().muted_foreground)
-                            .flex_1()
-                            .min_w_0()
-                    },
-                )),
+            crate::ui::compact_button(
+                move || "从剪贴板粘贴".to_owned(),
+                || true,
+                move || {
+                    crate::link_hub::paste_from_clipboard(session, clipboard_toasts.clone());
+                },
+            )
+            .accessibility_label("从剪贴板粘贴")
+            .test_id("import-clipboard"),
         )
         .child(
-            view().style_when(empty, |s| s.flex_1()).child(
-                text_area(
-                    session.paste,
-                    "vless://…（每行一条）",
-                    "节点链接（每行一条）",
-                    move |text| session.paste.set(text),
-                )
-                .test_id("paste-input")
-                .h(px(88.0))
-                .style_when(empty, |s| s.flex_1()),
-            ),
+            crate::ui::compact_button(
+                "从二维码导入…",
+                move || !session.saving(),
+                move || import_from_qr_file(session, qr_toasts.clone()),
+            )
+            .test_id("import-qr"),
+        )
+        .child(when(
+            move || session.clipboard_notice.get().is_some(),
+            move || {
+                text(move || session.clipboard_notice.get().unwrap_or_default())
+                    .ui_hint()
+                    .text_color(move || theme().muted_foreground)
+                    .flex_1()
+                    .min_w_0()
+            },
+        ))
+}
+
+fn paste_area(
+    session: EditSession,
+    link_state: Memo<LinkState>,
+    dropped: Memo<usize>,
+) -> impl IntoElement {
+    let empty =
+        move || link_state.with(|state| matches!(state, LinkState::Empty)) && dropped.get() == 0;
+    view()
+        .style_when(empty, |s| s.flex_1())
+        .child(
+            text_area(
+                session.paste,
+                "vless://…（每行一条）",
+                "节点链接（每行一条）",
+                move |text| session.paste.set(text),
+            )
+            .test_id("paste-input")
+            .h(px(88.0))
+            .style_when(empty, |s| s.flex_1()),
         )
         .child(when(
             move || dropped.get() > 0,
@@ -752,68 +865,74 @@ fn link_tab_body(
                     .text_color(warning_color())
             },
         ))
-        .child(dynamic(move || match link_state.get() {
-            LinkState::Pending => text("正在解析链接…")
-                .ui_hint()
-                .text_color(move || theme().muted_foreground)
-                .into_element(),
-            LinkState::Failed(message) => text(message)
-                .ui_hint()
-                .text_color(destructive_color())
-                .into_element(),
-            LinkState::Empty if dropped.get() > 0 => view()
+}
+
+fn preview(link_state: Memo<LinkState>, dropped: Memo<usize>) -> impl IntoElement {
+    dynamic(move || match link_state.get() {
+        LinkState::Pending => text("正在解析链接…")
+            .ui_hint()
+            .text_color(move || theme().muted_foreground)
+            .into_element(),
+        LinkState::Failed(message) => text(message)
+            .ui_hint()
+            .text_color(destructive_color())
+            .into_element(),
+        LinkState::Empty if dropped.get() > 0 => view()
+            .p_4()
+            .items_center()
+            .child(
+                text("请缩短输入或分批粘贴完整链接")
+                    .text_sm()
+                    .text_color(move || theme().muted_foreground),
+            )
+            .into_element(),
+        LinkState::Empty => view().hidden().into_element(),
+        LinkState::Ready(lines) if lines.len() == 1 => match &lines[0].outcome {
+            Ok(parsed) => {
+                let mut block = view().flex_col().gap_1();
+                if parsed.duplicate {
+                    block = block.child(
+                        text(crate::import::DUPLICATE_LINE)
+                            .test_id("paste-duplicate")
+                            .text_xs()
+                            .text_color(warning_color()),
+                    );
+                }
+                if let Some(changes) = &parsed.update {
+                    block = block.child(update_notice(changes).test_id("paste-update"));
+                }
+                scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .child(block.child(preview_list(&parsed.preview)))
+                    .into_element()
+            }
+            Err(message) => view()
                 .p_4()
-                .items_center()
                 .child(
-                    text("请缩短输入或分批粘贴完整链接")
+                    text(message.clone())
                         .text_sm()
-                        .text_color(move || theme().muted_foreground),
+                        .text_color(destructive_color()),
                 )
                 .into_element(),
-            LinkState::Empty => view().hidden().into_element(),
-            LinkState::Ready(lines) if lines.len() == 1 => match &lines[0].outcome {
-                Ok(parsed) => {
-                    let mut block = view().flex_col().gap_1();
-                    if parsed.duplicate {
-                        block = block.child(
-                            text(crate::import::DUPLICATE_LINE)
-                                .test_id("paste-duplicate")
-                                .text_xs()
-                                .text_color(warning_color()),
-                        );
-                    }
-                    if let Some(changes) = &parsed.update {
-                        block = block.child(update_notice(changes).test_id("paste-update"));
-                    }
-                    scroll()
-                        .flex_1()
-                        .min_h_0()
-                        .child(block.child(preview_list(&parsed.preview)))
-                        .into_element()
-                }
-                Err(message) => view()
-                    .p_4()
-                    .child(
-                        text(message.clone())
-                            .text_sm()
-                            .text_color(destructive_color()),
-                    )
-                    .into_element(),
-            },
-            LinkState::Ready(lines) => batch_preview(lines).into_element(),
-        }))
-        .child(when(
-            move || validation.note().is_some(),
-            move || {
-                text(move || validation.note().unwrap_or_default())
-                    .text_xs()
-                    .text_color(move || match validation.note().as_deref() {
-                        Some(PASS_CONCLUSION) => success_color(),
-                        Some(VALIDATE_PENDING) => theme().muted_foreground,
-                        _ => destructive_color(),
-                    })
-            },
-        ))
+        },
+        LinkState::Ready(lines) => batch_preview(lines).into_element(),
+    })
+}
+
+fn validation_feedback(validation: Validation) -> impl IntoElement {
+    when(
+        move || validation.note().is_some(),
+        move || {
+            text(move || validation.note().unwrap_or_default())
+                .text_xs()
+                .text_color(move || match validation.note().as_deref() {
+                    Some(PASS_CONCLUSION) => success_color(),
+                    Some(VALIDATE_PENDING) => theme().muted_foreground,
+                    _ => destructive_color(),
+                })
+        },
+    )
 }
 
 fn update_notice(changes: &[FieldDiff]) -> View {

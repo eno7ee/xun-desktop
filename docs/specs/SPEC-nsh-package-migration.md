@@ -11,7 +11,8 @@
 ## 验证契约
 
 - 版本锁定：`native-shell/setup-nsh` 按提交 SHA 固定，`version: v0.12.0`；应用、测试与各平台的 NSH 框架依赖精确锁定同一版本，不跟随
-  `stable`。三平台共用安装步骤，预览与正式打包前均核对实际 CLI 版本与 `nsh-core`。离线脚本测试核对两个工作流的 Action 提交、工具版本和 Cargo 锁文件。nsh 生成的 runner 与 `nsh.json` 的 `rust`/`root` 元数据决定应用入口。
+  `stable`。三平台共用安装步骤，预览与正式打包前均核对实际 CLI 版本与 `nsh-core`。离线脚本测试核对两个工作流的 Action 提交、工具版本和 Cargo 锁文件。`nsh.json` 的 `entry` 指向 [App.tsx](../../App.tsx)，`rust` 指向 `crates/xrz-app`。混合包必须包含非空 `nsh/bundle.nshc` 和匹配清单的 `nsh/capabilities.json`。
+- NSH 0.12 的混合程序从相邻资源目录读取字节码。三平台预览和 Linux 发行包使用标准 runner。Windows 和 macOS 还提供与归档内程序逐字节相同的独立文件；签名前用仓库锁文件构建 `embedded-ui`，将 `nsh build --release` 生成的 JS 和能力清单嵌入程序，使用同一 `App.tsx`。校验嵌入内容和原始资源，独立程序须单独验收。
 - 官方组件库 `nsh-ui` 独立发布，使用与 NSH 0.12 兼容的 0.3.0，固定官方仓库 `v0.3.0` 的完整提交。应用与组件库共用同一份 `nsh-core` 和 `nsh-base`。
 - 预览工作流 `.github/workflows/nsh-package-preview.yml` 仅手动 dispatch，不随
   push、PR 或 tag 运行；不上传 GitHub Release，不改现有 artifact 名称与发布流程。
@@ -21,7 +22,7 @@
   第四段来自 `build`。发布 tag 必须为 `v{应用版本}`，不一致时阻断发布，不静默改写。
 - `nsh.json` 的 `version` 必须与 `crates/xrz-app/Cargo.toml` 的
   `package.version` 一致；发布检查带 `--cargo-manifest`，不一致时失败。
-- 当前 Rust 应用由 `nsh package` 在 `.nsh/rust-describe` 生成独立 workspace 并解析自己的锁文件，不消费
+- 混合应用由 `nsh package` 在 `.nsh/rust-describe` 生成独立 workspace 并解析自己的锁文件，不消费
   仓库的 `Cargo.lock`；依赖版本由该次解析与钉版 nsh 共同决定。
 - 产物检查读取实际文件：目录、可执行体、`nsh/app.json` 的 name/id/version/schemes 和主窗策略（居中、禁止恢复位置、默认及最小和最大尺寸、调整大小、最大化和关闭行为须与 `nsh.json` 一致）、
   图标、压缩包条目、Windows 图标组与 VERSIONINFO、macOS `Info.plist`。命令退出 0
@@ -52,7 +53,7 @@
 
 ## Windows 发布契约
 
-- Windows runner 从 `nsh/app.json` 注册协议；不得手动补写 `schemes` 掩盖与 `nsh.json` 的偏差。
+- Windows 预览 runner 从 `nsh/app.json` 注册协议，独立程序使用编译时嵌入的 `nsh.json`；不得手动补写 `schemes` 掩盖偏差。
 - 在 `XUN Desktop/` 内注入内核 sidecar：`bin/xun.exe`，并写入 `README.txt`。
 - nsh 可能生成 `XUN Desktop-setup.exe` 与 `.iss`；安装器不包含后注入的 sidecar，
   在验证前删除这两个文件，不发布。

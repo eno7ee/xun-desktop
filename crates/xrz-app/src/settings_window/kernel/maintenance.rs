@@ -6,11 +6,7 @@ use crate::session::{KernelSession, Phase};
 use crate::ui::{Toasts, meta_text, mono_family};
 use crate::updater::{BackupKernel, InstalledKernel, Retry, UpdatePhase, Updater, status_text};
 
-pub(super) fn update_card(
-    session: &KernelSession,
-    data: DataStore,
-    toasts: Toasts,
-) -> impl IntoElement {
+pub(super) fn version_info(session: &KernelSession) -> impl IntoElement {
     let updater = use_context::<Updater>().expect("Updater context 由 App 提供");
     let status_text_updater = updater.clone();
     let status_session = session.clone();
@@ -20,82 +16,75 @@ pub(super) fn update_card(
     let destination = updater.clone();
     let backup_hint_updater = updater.clone();
     let backup_session = session.clone();
+    view()
+        .flex_1()
+        .min_w(px(180.0))
+        .gap_1()
+        .child(
+            text(move || crate::updater::describe_installed(&version.installed()))
+                .text_sm()
+                .font_family(mono_family)
+                .test_id("settings-kernel-version")
+                .text_color(|| theme().foreground),
+        )
+        .child(dynamic(move || {
+            update_status_line(&status_text_updater, &status_session)
+        }))
+        .child(download_progress_bar(&bar_updater))
+        .child(dynamic(move || {
+            if let Some(reason) = backup_hint_updater.write_blocker() {
+                return Some(meta_text(reason).into_element());
+            }
+            backup_hint(
+                &backup_hint_updater.backup(),
+                can_rollback(&backup_hint_updater, &backup_session),
+            )
+            .map(|text| meta_text(text).into_element())
+        }))
+        .child(when(
+            move || {
+                destination.write_blocker().is_none()
+                    && kernel_blocks_file_install(&install_hint.phase())
+            },
+            || meta_text("停止内核后可从文件安装"),
+        ))
+}
+
+pub(in crate::settings_window) fn update_actions() -> impl IntoElement {
+    let updater = use_context::<Updater>().expect("Updater");
     let rollback_visible = updater.clone();
     let recheck_visible = updater.clone();
     let actions = Actions {
         updater,
-        session: session.clone(),
-        data,
-        toasts,
+        session: use_context().expect("KernelSession"),
+        data: use_context().expect("DataStore"),
+        toasts: use_context().expect("Toasts"),
     };
     view()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .justify_between()
-        .gap_3()
-        .test_id("about-update-card")
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(180.0))
-                .gap_1()
-                .child(
-                    text(move || crate::updater::describe_installed(&version.installed()))
-                        .text_sm()
-                        .font_family(mono_family)
-                        .test_id("settings-kernel-version")
-                        .text_color(|| theme().foreground),
-                )
-                .child(dynamic(move || {
-                    update_status_line(&status_text_updater, &status_session)
-                }))
-                .child(download_progress_bar(&bar_updater))
-                .child(dynamic(move || {
-                    if let Some(reason) = backup_hint_updater.write_blocker() {
-                        return Some(meta_text(reason).into_element());
-                    }
-                    backup_hint(
-                        &backup_hint_updater.backup(),
-                        can_rollback(&backup_hint_updater, &backup_session),
-                    )
-                    .map(|text| meta_text(text).into_element())
-                }))
-                .child(when(
-                    move || {
-                        destination.write_blocker().is_none()
-                            && kernel_blocks_file_install(&install_hint.phase())
-                    },
-                    || meta_text("停止内核后可从文件安装"),
-                )),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_end()
-                .gap_2()
-                .child(when(
-                    move || recheck_visible.retry() == Some(Retry::Online),
-                    {
-                        let actions = actions.clone();
-                        move || actions.button(Slot::Recheck)
-                    },
-                ))
-                .child(when(
-                    move || {
-                        rollback_visible.backup().is_some()
-                            || rollback_visible.retry() == Some(Retry::Rollback)
-                    },
-                    {
-                        let actions = actions.clone();
-                        move || actions.button(Slot::Rollback)
-                    },
-                ))
-                .child(actions.button(Slot::File))
-                .child(actions.button(Slot::Primary)),
-        )
+        .justify_end()
+        .gap_2()
+        .child(when(
+            move || recheck_visible.retry() == Some(Retry::Online),
+            {
+                let actions = actions.clone();
+                move || actions.button(Slot::Recheck)
+            },
+        ))
+        .child(when(
+            move || {
+                rollback_visible.backup().is_some()
+                    || rollback_visible.retry() == Some(Retry::Rollback)
+            },
+            {
+                let actions = actions.clone();
+                move || actions.button(Slot::Rollback)
+            },
+        ))
+        .child(actions.button(Slot::File))
+        .child(actions.button(Slot::Primary))
 }
 
 #[derive(Clone, Copy)]
@@ -523,7 +512,7 @@ mod update_card_tests {
         session.apply(KernelEvent::StateChanged(Phase::Running));
         let generation = session.start_generation();
         let actions = super::Actions {
-            updater: super::Updater::new(session.exit_gate()),
+            updater: super::Updater::with_initial(session.exit_gate(), InstalledKernel::Unknown),
             session: session.clone(),
             data: super::DataStore::open_in(
                 &std::env::temp_dir().join(format!("xrz-rollback-prompt-{}", std::process::id())),

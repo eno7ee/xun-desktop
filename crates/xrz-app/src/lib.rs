@@ -51,8 +51,22 @@ use crate::updater::{Updater, observe_install_outcome, observe_update_route};
 
 #[native_module("xun-desktop/native")]
 fn native(registry: &mut Registry) {
-    registry.register::<App>();
+    registry.register::<Desktop>();
+    registry.register::<Hairline>();
+    registry.register::<SettingsWindow>();
+    registry.register::<ui::toast::ErrorRecords>();
+    registry.register::<ui::toast::CloseRecords>();
+    exit_ui::register(registry);
+    quick_switch::register(registry);
+    console::register(registry);
+    import_dialog::register(registry);
+    settings_window::register(registry);
     registry.tokens_from(app_tokens);
+}
+
+#[component]
+pub fn Hairline() -> impl IntoElement {
+    ui::hairline()
 }
 
 fn app_tokens(json: Option<&str>) -> Result<(Tokens, Vec<String>), String> {
@@ -147,7 +161,11 @@ pub(crate) fn mount_services() -> AppServices {
     });
     let nav = Nav::new();
     provide_context(nav);
-    let data = DataStore::open();
+    let isolated = use_context::<IsolatedData>();
+    let data = isolated
+        .as_ref()
+        .map(|dir| DataStore::open_in(&dir.0))
+        .unwrap_or_else(DataStore::open);
     provide_context(data.clone());
     crate::ui::accent::mount_theme(data.clone());
     crate::ui::fonts::mount_fonts(data.clone());
@@ -183,7 +201,9 @@ pub(crate) fn mount_services() -> AppServices {
     observe_sysproxy_auto_restore(&data, &session, &flow, &proxy, &toasts);
     #[cfg(not(target_arch = "wasm32"))]
     let updater = {
-        if let Some(notice) = install::recover(&data.dir()) {
+        if isolated.is_none()
+            && let Some(notice) = install::recover(&data.dir())
+        {
             match notice.result {
                 Err(()) => {
                     events.record(EventKind::Failure, notice.message.clone());
@@ -196,7 +216,7 @@ pub(crate) fn mount_services() -> AppServices {
                 Ok(_) => events.record(EventKind::Info, notice.message),
             }
         }
-        let updater = Updater::new(session.exit_gate());
+        let updater = Updater::new(&data, session.exit_gate());
         provide_context(updater.clone());
         observe_install_outcome(&session, &updater, &data, &toasts, &events);
         observe_update_route(&session, &updater);
@@ -233,6 +253,57 @@ pub(crate) fn mount_services() -> AppServices {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    app_shell(None)
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct DesktopProps {
+    #[prop(default)]
+    pub isolated: Prop<bool>,
+    pub render_shortcuts: Prop<Option<Renderer<quick_switch::Shortcuts>>>,
+    pub render_body: Prop<Option<Renderer<console::WorkspaceLayout>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Event)]
+pub enum DesktopEvent {
+    #[args(sharing, advanced, populated)]
+    Presentation(bool, bool, bool),
+}
+
+#[derive(Clone)]
+struct IsolatedData(std::path::PathBuf);
+
+#[component]
+pub fn Desktop(props: DesktopProps, cx: Scope<DesktopEvent>) -> impl IntoElement {
+    if props.isolated.get_untracked() {
+        let Some(root) = std::env::var_os("XUN_DESKTOP_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+        else {
+            return text("请将 XUN_DESKTOP_DATA_DIR 设为独立测试目录的绝对路径").into_element();
+        };
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = root.join(format!("test-{}-{id}", std::process::id()));
+        if std::fs::create_dir(&dir).is_err() {
+            return text("无法创建独立测试目录").into_element();
+        }
+        provide_context(IsolatedData(dir));
+    }
+    provide_context(props.render_shortcuts);
+    app_shell(Some((props, cx)))
+}
+
+#[component]
+pub fn SettingsWindow(props: settings_window::SettingsSlots) -> impl IntoElement {
+    let toasts = use_context::<Toasts>().expect("Toasts").for_window();
+    provide_context(toasts);
+    provide_context(props);
+    settings_window::hub()
+}
+
+fn app_shell(hosted: Option<(DesktopProps, Scope<DesktopEvent>)>) -> AnyElement {
+    let owns_window = hosted.is_none();
     let services = mount_services();
     report_corrupt_fallbacks(&services.data, &services.toasts, &services.events);
     #[cfg(not(target_arch = "wasm32"))]
@@ -249,6 +320,22 @@ pub fn App() -> impl IntoElement {
     let draft_data = services.data.clone();
     let editor = crate::import_dialog::EditSession::new();
     provide_context(editor);
+    console::mount();
+    if let Some((_, cx)) = hosted {
+        let nav = services.nav;
+        let data = services.data.clone();
+        let presentation = computed(move || {
+            (
+                nav.sharing(),
+                data.console_view() == xrz_model::ConsoleView::Advanced,
+                !data.nodes().is_empty(),
+            )
+        });
+        effect(move || {
+            let (sharing, advanced, populated) = presentation.get();
+            cx.emit(DesktopEvent::Presentation(sharing, advanced, populated));
+        });
+    }
     exit_flow.watch_drafts(std::rc::Rc::new(move || {
         let mut scopes = editor.unsaved();
         let settings = drafts.unsaved(&draft_data);
@@ -348,37 +435,42 @@ pub fn App() -> impl IntoElement {
     let initial_size = main_window_size(services.data.console_view());
     let content = move || {
         if is_desktop() {
-            observe_main_size(services.data.clone());
+            observe_main_size(services.data.clone(), owns_window);
         }
         let records = services.toasts.clone();
-        view()
+        let root = view()
             .ui_font()
             .flex_1()
             .flex_col()
             .bg(move || theme().background)
             .text_color(move || theme().foreground)
-            .child(capture_main_window())
-            .child(when(
-                move || !nav.sharing(),
-                move || records.record_panel().into_element(),
-            ))
-            .child(
-                view()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(crate::console::console_root())
-                    .child(crate::exit_ui::exit_dialog(
-                        &exit_flow,
-                        &services.session,
-                        &services.proxy,
-                        &services.data,
-                    ))
-                    .child(crate::settings_window::hub()),
-            )
+            .child(capture_main_window());
+        if let Some((props, _)) = &hosted
+            && let Some(body) = props.render_body.get()
+        {
+            return root.child(body.render("desktop", console::LAYOUT).flex_1().min_h_0());
+        }
+        root.child(when(
+            move || !nav.sharing(),
+            move || records.record_panel().into_element(),
+        ))
+        .child(
+            view()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(crate::console::console_root())
+                .child(crate::exit_ui::exit_dialog(
+                    &exit_flow,
+                    &services.session,
+                    &services.proxy,
+                    &services.data,
+                ))
+                .child(crate::settings_window::hub()),
+        )
     };
-    if is_desktop() {
+    if owns_window && is_desktop() {
         desktop_window("main", initial_size)
             .default_position(nsh_core::desktop::WindowPosition::Center)
             .content(content)
@@ -1379,23 +1471,46 @@ fn main_window_size(mode: xrz_model::ConsoleView) -> (i32, i32) {
     }
 }
 
-fn observe_main_size(data: DataStore) {
+fn observe_main_size(data: DataStore, owns_window: bool) {
     let mode = computed(move || data.console_view());
     let window = nsh_core::element::desktop::current_window();
-    let previous = std::cell::Cell::new(mode.get_untracked());
+    let initial = mode.get_untracked();
+    let applied = std::cell::Cell::new(owns_window.then_some(initial));
     let anchor = std::cell::Cell::new(None::<MainWindowAnchor>);
     effect(move || {
         let next = mode.get();
-        if previous.replace(next) == next {
+        if applied.get() == Some(next) {
             return;
         }
+        let starting = applied.get().is_none() && next == initial;
+        let state = if starting {
+            window.state()
+        } else {
+            untracked(|| window.state())
+        }
+        .filter(|state| {
+            !state.minimized
+                && state.bounds.size.width.0 > 0.0
+                && state.content_bounds.size.width.0 > 0.0
+        });
+        if starting && state.is_none() {
+            return;
+        }
+        applied.set(Some(next));
         let (bounds, attributes) = desktop_window_policy(main_window_size(next));
         let mut frame = nsh_core::desktop::WindowFrame {
             width: Some(bounds.width),
             animated: Some(false),
             ..Default::default()
         };
-        if let Some(state) = untracked(|| window.state()) {
+        if let Some(state) = state {
+            if starting
+                && (next == xrz_model::ConsoleView::Default
+                    || state.content_bounds.size.width == bounds.width)
+            {
+                window.set(attributes);
+                return;
+            }
             let outer = state.bounds;
             let width =
                 bounds.width.0 + (outer.size.width.0 - state.content_bounds.size.width.0).max(0.0);
@@ -1413,6 +1528,8 @@ fn observe_main_size(data: DataStore) {
                 );
                 anchor.set(Some(next_anchor));
                 frame.x = Some(px(x));
+            } else if starting {
+                frame.x = Some(px(outer.origin.x.0 + (outer.size.width.0 - width) * 0.5));
             }
         }
         if os() == nsh_core::platform::Os::Windows {
@@ -2173,6 +2290,16 @@ mod connection_menu_tests {
 
 #[cfg(test)]
 mod nsh_config_tests {
+    #[test]
+    fn packages_the_desktop_entry_with_native_components() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../../nsh.json")).expect("nsh.json");
+        assert_eq!(config["entry"], "App.tsx");
+        assert_eq!(config["rust"], "crates/xrz-app");
+        assert!(config.get("root").is_none());
+        assert!(!include_str!("../../../App.tsx").is_empty());
+    }
+
     #[test]
     fn grants_the_main_window_beside_the_settings_dialog() {
         let config: serde_json::Value =

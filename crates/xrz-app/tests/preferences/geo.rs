@@ -54,12 +54,12 @@ impl Drop for DownloaderGuard {
 }
 
 fn start_kernel_settings() -> Headless {
-    let root = Root::of::<xrz_app::settings_window::SectionKernelHost>();
+    let root = super::section_root(super::SettingsSection::Kernel);
     desktop_viewport(Headless::start(EngineConfig::new(root)).unwrap())
 }
 
 fn start_source_form() -> Headless {
-    let root = Root::of::<xrz_app::settings_window::SectionKernelHost>();
+    let root = super::section_root(super::SettingsSection::Kernel);
     desktop_viewport(common::manual_ui(root))
 }
 

@@ -23,9 +23,9 @@ fn read_only_kernel_shows_package_guidance_and_disables_replacement() {
     fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).unwrap();
     guard.set_kernel(&target);
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SectionKernelHost,
-    >()))
+    let mut app = Headless::start(EngineConfig::new(super::section_root(
+        super::SettingsSection::Kernel,
+    )))
     .unwrap();
     app.wait_for_within("text:/随 XUN Desktop 安装包更新/", Duration::from_secs(10))
         .unwrap();

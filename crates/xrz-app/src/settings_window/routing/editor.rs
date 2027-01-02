@@ -16,7 +16,6 @@ use xrz_model::{
 };
 
 pub(super) struct RuleDialogState {
-    pub(super) dialog: RuleDialog,
     pub(super) open_rule: Rc<dyn Fn(RuleSeed)>,
     pub(super) submit_rule: Rc<dyn Fn()>,
 }
@@ -70,55 +69,17 @@ fn merge_primary_conditions(
 }
 
 pub(super) fn rule_dialog_state(
-    rules: Signal<RoutingPrefs>,
+    forms: Stored<super::Forms>,
     data: DataStore,
     jump: super::navigator::Jump,
 ) -> RuleDialogState {
-    let rule_open = signal(false);
-    let rule_editing = signal(None::<String>);
-    let rule_copying = signal(false);
-    let rule_kind = signal(RuleKind::Domain);
-    let rule_pattern = signal(String::new());
-    let rule_action = signal(RuleAction::Proxy);
-    let rule_error = signal(None::<String>);
-    let rule_advanced_open = signal(false);
-    let rule_domains = signal(String::new());
-    let rule_ips = signal(String::new());
-    let rule_ports = signal(String::new());
-    let rule_source_ports = signal(String::new());
-    let rule_inbound_tags = signal(String::new());
-    let rule_network = signal(RuleNetwork::Any);
-    let rule_protocol = signal(None::<RuleProtocol>);
-    let rule_sniffing_consent = signal(false);
-    let rule_fixed_node = signal(None::<String>);
-    let rule_loaded_conditions = signal(RuleConditions::default());
-    let rule_initial_text = signal(ConditionText::default());
-    let dialog = RuleDialog {
-        open: rule_open,
-        editing: rule_editing,
-        copying: rule_copying,
-        kind: rule_kind,
-        matcher: signal(DomainMatch::Suffix),
-        extra_matcher: signal(DomainMatch::Suffix),
-        pattern: rule_pattern,
-        action: rule_action,
-        error: rule_error,
-        advanced_open: rule_advanced_open,
-        domains: rule_domains,
-        ips: rule_ips,
-        ports: rule_ports,
-        source_ports: rule_source_ports,
-        inbound_tags: rule_inbound_tags,
-        network: rule_network,
-        protocol: rule_protocol,
-        sniffing_consent: rule_sniffing_consent,
-        fixed_node: rule_fixed_node,
-        rules,
-        loaded_conditions: rule_loaded_conditions,
-        initial_text: rule_initial_text,
-    };
+    let dialog = forms.get().rule;
+    let rules = dialog.rules;
 
     let open_rule = Rc::new(move |seed: RuleSeed| {
+        if forms.get().busy() {
+            return;
+        }
         let (editing, copying, kind, pattern, action, conditions, fixed_node) = match seed {
             RuleSeed::New => (
                 None,
@@ -179,45 +140,46 @@ pub(super) fn rule_dialog_state(
             DomainMatch::Suffix
         });
         dialog.extra_matcher.set(dialog.matcher.get_untracked());
-        rule_editing.set(editing);
-        rule_copying.set(copying);
-        rule_kind.set(kind);
-        rule_pattern.set(pattern);
-        rule_action.set(action);
+        dialog.editing.set(editing);
+        dialog.copying.set(copying);
+        dialog.kind.set(kind);
+        dialog.pattern.set(pattern);
+        dialog.action.set(action);
         let text = ConditionText::from_conditions(&conditions);
-        rule_network.set(conditions.network);
-        rule_protocol.set(conditions.protocol);
-        rule_sniffing_consent.set(false);
-        rule_fixed_node.set(fixed_node);
-        rule_loaded_conditions.set(conditions);
-        rule_domains.set(text.domains.clone());
-        rule_ips.set(text.ips.clone());
-        rule_ports.set(text.ports.clone());
-        rule_source_ports.set(text.source_ports.clone());
-        rule_inbound_tags.set(text.inbound_tags.clone());
-        rule_initial_text.set(text);
-        rule_advanced_open.set(false);
-        rule_error.set(None);
-        rule_open.set(true);
+        dialog.network.set(conditions.network);
+        dialog.protocol.set(conditions.protocol);
+        dialog.sniffing_consent.set(false);
+        dialog.fixed_node.set(fixed_node);
+        dialog.loaded_conditions.set(conditions);
+        dialog.domains.set(text.domains.clone());
+        dialog.ips.set(text.ips.clone());
+        dialog.ports.set(text.ports.clone());
+        dialog.source_ports.set(text.source_ports.clone());
+        dialog.inbound_tags.set(text.inbound_tags.clone());
+        dialog.initial_text.set(text);
+        dialog.advanced_open.set(false);
+        dialog.error.set(None);
+        dialog.initial.replace(Some(untracked(|| dialog.input())));
+        dialog.open.set(true);
     }) as Rc<dyn Fn(RuleSeed)>;
 
     let submit_rule = Rc::new(move || {
-        let kind = rule_kind.get();
+        let kind = dialog.kind.get();
         let pattern = dialog.expression();
-        let action = rule_action.get();
-        let editing = rule_editing.get();
+        let action = dialog.action.get();
+        let editing = dialog.editing.get();
         let conditions = dialog.conditions();
         let uses_protocol = conditions.protocol.is_some();
-        let sniffing_consent = rule_sniffing_consent.get();
+        let sniffing_consent = dialog.sniffing_consent.get();
         let fixed_node = if action == RuleAction::Proxy {
-            rule_fixed_node.get()
+            dialog.fixed_node.get()
         } else {
             None
         };
         if let Some(id) = fixed_node.as_deref()
             && fixed_node_missing(&data.nodes(), id)
         {
-            rule_error.set(Some(
+            dialog.error.set(Some(
                 "固定节点已不存在，请重新选择或改为跟随当前节点".to_owned(),
             ));
             return;
@@ -252,16 +214,15 @@ pub(super) fn rule_dialog_state(
                     draft.sniffing = true;
                 }
                 rules.set(draft);
-                rule_error.set(None);
-                rule_open.set(false);
+                dialog.error.set(None);
+                dialog.open.set(false);
                 jump.locate(id);
             }
-            Err(reason) => rule_error.set(Some(reason)),
+            Err(reason) => dialog.error.set(Some(reason)),
         }
     }) as Rc<dyn Fn()>;
 
     RuleDialogState {
-        dialog,
         open_rule,
         submit_rule,
     }
@@ -271,6 +232,16 @@ fn set_rule_fixed_node(draft: &mut RoutingPrefs, id: &str, fixed: Option<String>
     if let Some(rule) = draft.rules.iter_mut().find(|rule| rule.id == id) {
         rule.fixed_node_id = fixed;
     }
+}
+
+#[derive(PartialEq)]
+struct RuleInput {
+    kind: RuleKind,
+    matcher: DomainMatch,
+    extra_matcher: DomainMatch,
+    pattern: String,
+    action: RuleAction,
+    fixed_node: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -297,9 +268,66 @@ pub(super) struct RuleDialog {
     rules: Signal<RoutingPrefs>,
     loaded_conditions: Signal<RuleConditions>,
     initial_text: Signal<ConditionText>,
+    initial: Stored<Option<RuleInput>>,
 }
 
 impl RuleDialog {
+    pub(super) fn new(rules: Signal<RoutingPrefs>) -> Self {
+        Self {
+            open: signal(false),
+            editing: signal(None),
+            copying: signal(false),
+            kind: signal(RuleKind::Domain),
+            matcher: signal(DomainMatch::Suffix),
+            extra_matcher: signal(DomainMatch::Suffix),
+            pattern: signal(String::new()),
+            action: signal(RuleAction::Proxy),
+            error: signal(None),
+            advanced_open: signal(false),
+            domains: signal(String::new()),
+            ips: signal(String::new()),
+            ports: signal(String::new()),
+            source_ports: signal(String::new()),
+            inbound_tags: signal(String::new()),
+            network: signal(RuleNetwork::Any),
+            protocol: signal(None),
+            sniffing_consent: signal(false),
+            fixed_node: signal(None),
+            rules,
+            loaded_conditions: signal(RuleConditions::default()),
+            initial_text: signal(ConditionText::default()),
+            initial: stored(None),
+        }
+    }
+
+    fn input(self) -> RuleInput {
+        RuleInput {
+            kind: self.kind.get(),
+            matcher: self.matcher.get(),
+            extra_matcher: self.extra_matcher.get(),
+            pattern: self.pattern.get(),
+            action: self.action.get(),
+            fixed_node: self.fixed_node.get(),
+        }
+    }
+
+    pub(super) fn changed(self) -> bool {
+        let input = self.input();
+        self.initial
+            .with(|initial| initial.as_ref() != Some(&input))
+            || self.sniffing_consent.get()
+            || self
+                .loaded_conditions
+                .with(|c| self.network.get() != c.network || self.protocol.get() != c.protocol)
+            || self.initial_text.with(|text| {
+                self.domains.get() != text.domains
+                    || self.ips.get() != text.ips
+                    || self.ports.get() != text.ports
+                    || self.source_ports.get() != text.source_ports
+                    || self.inbound_tags.get() != text.inbound_tags
+            })
+    }
+
     fn expression(self) -> String {
         let pattern = self.pattern.get();
         if self.kind.get() == RuleKind::Domain {

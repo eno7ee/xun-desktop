@@ -5,6 +5,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use super::{
+    SettingsSection::{Diagnostics, Network, Routing},
+    section_root,
+};
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 #[cfg(unix)]
@@ -12,10 +16,7 @@ use xrz_model::{DnsPrefs, QueryStrategy};
 use xrz_model::{RuleAction, RuleKind, Settings, Store};
 
 fn start_app() -> Headless {
-    Headless::start(EngineConfig::new(Root::of::<
-        xrz_app::settings_window::SectionRoutingHost,
-    >()))
-    .unwrap()
+    Headless::start(EngineConfig::new(section_root(Routing))).unwrap()
 }
 
 fn pump(app: &mut Headless) {
@@ -123,6 +124,198 @@ fn add_lan(app: &mut Headless) {
     app.wait_for_within("加入草稿", Duration::from_secs(5))
         .unwrap();
     app.press("加入草稿").unwrap();
+}
+
+#[test]
+fn explain_inputs_use_their_visible_labels() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let mut settings = Settings::default();
+    settings.routing.mode = xrz_model::RoutingMode::Rules;
+    settings.routing.sniffing = true;
+    let _dir = preset("routing-explain-labels", settings);
+    let mut app = start_app();
+    app.wait_for("分流试算")?;
+    app.press("分流试算")?;
+    app.wait_for("更多条件")?;
+    app.press("更多条件")?;
+    app.wait_for("id:explain-sniff-domain")?;
+    for (id, label, value) in [
+        ("id:explain-target", "目标", "192.0.2.5:443"),
+        ("id:explain-sniff-domain", "嗅探域名", "example.test"),
+    ] {
+        app.wait_for(&format!("text:{label}"))?;
+        app.type_text(id, value)?;
+        assert_eq!(
+            app.screen().input_text(&format!("label:{label}"))?,
+            Some(value)
+        );
+    }
+    Ok(())
+}
+
+fn open_routing_window(app: &mut Headless) -> Result<(), String> {
+    app.wait_for("id:console-menu")?;
+    app.press("id:console-menu")?;
+    app.wait_for("role:menuitem[设置…]")?;
+    app.press("role:menuitem[设置…]")?;
+    app.wait_for("id:settings-nav-item-routing")?;
+    app.press("id:settings-nav-item-routing")
+}
+
+fn request_node_rule(app: &mut Headless) -> Result<(), String> {
+    app.wait_for("id:row-menu-node-0")?;
+    app.press("id:row-menu-node-0")?;
+    app.wait_for("id:row-menu-add-rule")?;
+    app.press("id:row-menu-add-rule")?;
+    app.wait_for_gone("id:row-menu-add-rule", Duration::from_secs(5))
+}
+
+#[test]
+fn node_prefill_cannot_interrupt_routing_forms_or_replay_after_cancel() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let dir = TempDir(common::preset_data_dir("routing-prefill-modal", &["回环"]).0);
+    let store = Store::new(&dir.0);
+    let mut settings = store.load_settings();
+    settings.console_view = xrz_model::ConsoleView::Advanced;
+    store.save_settings(&settings).unwrap();
+    let mut app = common::desktop_app();
+    let (width, height) = xrz_app::DESKTOP_WINDOW_SIZE;
+    app.set_viewport(nsh_core::Size::new(
+        nsh_core::Points(width as f32),
+        nsh_core::Points(height as f32),
+    ))?;
+    app.wait_for("id:row-menu-node-0")?;
+    open_routing_window(&mut app)?;
+    app.wait_for("label:分流分区：DNS")?;
+    app.press("label:分流分区：DNS")?;
+    app.wait_for("添加服务器")?;
+    app.press("添加服务器")?;
+    app.wait_for("id:dns-address")?;
+    let address = "udp://192.0.2.1:53";
+    app.type_text("id:dns-address", address)?;
+    request_node_rule(&mut app)?;
+    assert_eq!(app.screen().count("id:settings-form-card")?, 1);
+    assert_eq!(app.screen().input_text("id:dns-address")?, Some(address));
+    assert_eq!(app.screen().count("id:rule-pattern")?, 0);
+
+    app.press_window_close("settings")?;
+    let wait = Duration::from_secs(5);
+    app.wait_for_gone("id:settings-nav-item-routing", wait)?;
+    app.answer_dialogs_myself();
+    app.quit_request()?;
+    let dialog = app.pending_dialog().expect("关窗仍有未提交的 DNS 输入");
+    let message = dialog.message.as_deref().unwrap_or_default();
+    assert!(message.contains("分流规则与 DNS") && !message.contains(address));
+    app.answer_dialog(nsh_testing::DialogAnswer::Press("返回编辑".into()))?;
+    request_node_rule(&mut app)?;
+    app.wait_for("id:routing-pending-form")?;
+    assert_eq!(app.screen().count("id:settings-form-card")?, 0);
+    app.press("继续编辑")?;
+    app.wait_for("id:dns-address")?;
+    assert_eq!(app.screen().input_text("id:dns-address")?, Some(address));
+    app.press("id:settings-form-actions >> text:取消")?;
+    app.wait_for_gone("id:settings-form-card", wait)?;
+    app.wait_for("添加服务器")?;
+    assert_eq!(app.screen().count("id:rule-pattern")?, 0);
+    request_node_rule(&mut app)?;
+    app.wait_for("id:rule-fixed-node-follow")?;
+    assert_eq!(app.screen().count("id:settings-form-card")?, 1);
+    app.press_window_close("settings")?;
+    app.wait_for_gone("id:settings-nav-item-routing", wait)?;
+    open_routing_window(&mut app)?;
+    app.wait_for("从预设添加")?;
+    assert_eq!(app.screen().count("id:settings-form-card")?, 0);
+    assert_eq!(app.screen().count("id:routing-pending-form")?, 0);
+    for (entry, marker) in [
+        ("导入规则…", "id:rule-import-input"),
+        ("导出规则…", "id:rule-export-json"),
+    ] {
+        app.press("id:routing-header-actions >> text:更多")?;
+        app.wait_for(entry)?;
+        app.press(entry)?;
+        app.wait_for(marker)?;
+        if entry == "导入规则…" {
+            app.type_text(marker, "[{")?;
+        }
+        request_node_rule(&mut app)?;
+        assert_eq!(app.screen().count("id:settings-form-card")?, 1);
+        assert_eq!(app.screen().count("id:rule-pattern")?, 0);
+        assert_eq!(app.screen().count(marker)?, 1);
+        if entry == "导入规则…" {
+            assert_eq!(app.screen().input_text(marker)?, Some("[{"));
+        }
+        app.press("id:settings-form-actions >> text:取消")?;
+        app.wait_for_gone("id:settings-form-card", wait)?;
+    }
+    assert_eq!(store.load_settings().dns, settings.dns);
+    assert_eq!(store.load_settings().routing, settings.routing);
+    Ok(())
+}
+
+#[test]
+fn unfinished_rule_and_hosts_survive_close_without_applying_or_reopening() -> Result<(), String> {
+    let _guard = EnvGuard::acquire();
+    let dir = preset("routing-resume", Settings::default());
+    let store = Store::new(&dir.0);
+    let saved = store.load_settings();
+    let mut app = common::desktop_app();
+    let wait = Duration::from_secs(5);
+    open_routing_window(&mut app)?;
+    app.wait_for("添加规则")?;
+    app.press("添加规则")?;
+    app.wait_for("id:rule-pattern")?;
+    app.type_text("id:rule-pattern", "draft.example.test")?;
+    app.press("label:规则动作：拦截")?;
+    app.answer_dialogs_myself();
+    app.quit_request()?;
+    let dialog = app.pending_dialog().expect("未加入草稿的规则也要确认退出");
+    assert!(
+        dialog
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("分流规则与 DNS")
+    );
+    app.answer_dialog(nsh_testing::DialogAnswer::Press("返回编辑".into()))?;
+    app.press_window_close("settings")?;
+    app.wait_for_gone("id:settings-nav-item-routing", wait)?;
+    open_routing_window(&mut app)?;
+    app.wait_for("id:routing-pending-form")?;
+    assert_eq!(app.screen().count("id:settings-form-card")?, 0);
+    app.press("继续编辑")?;
+    app.wait_for("id:rule-pattern")?;
+    assert_eq!(
+        app.screen().input_text("id:rule-pattern")?,
+        Some("draft.example.test")
+    );
+    assert_eq!(app.screen().count("id:rule-fixed-node-row")?, 0);
+    app.press("加入草稿")?;
+    app.wait_for("text:设置未保存")?;
+    app.press("label:分流分区：DNS")?;
+    app.wait_for("添加映射")?;
+    app.press("添加映射")?;
+    app.wait_for("id:dns-host-ips")?;
+    app.type_text("id:dns-host-ips", "192.0.2.")?;
+    app.press_window_close("settings")?;
+    app.wait_for_gone("id:settings-nav-item-routing", wait)?;
+    open_routing_window(&mut app)?;
+    app.wait_for("id:routing-pending-form")?;
+    assert_eq!(app.screen().count("id:settings-form-card")?, 0);
+    app.wait_for("text:/草稿未保存 · 新增 1/")?;
+    app.press("继续编辑")?;
+    app.wait_for("id:dns-host-ips")?;
+    assert_eq!(
+        app.screen().input_text("id:dns-host-ips")?,
+        Some("192.0.2.")
+    );
+    app.press("id:settings-form-actions >> text:取消")?;
+    app.wait_for_gone("id:settings-form-card", wait)?;
+    app.wait_for("text:设置未保存")?;
+    app.press("label:分流分区：规则")?;
+    app.wait_for("text:/draft.example.test/")?;
+    assert_eq!(store.load_settings().routing, saved.routing);
+    assert_eq!(store.load_settings().dns, saved.dns);
+    Ok(())
 }
 
 #[test]
@@ -785,8 +978,7 @@ fn rule_groups_align_and_keep_the_preview_visible_at_desktop_scales() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("routing-group-spacing", Settings::default());
     for scale in [1., 1.25, 1.5] {
-        let mut config =
-            EngineConfig::new(Root::of::<xrz_app::settings_window::SectionRoutingHost>());
+        let mut config = EngineConfig::new(section_root(Routing));
         config.viewport = nsh_core::Size::new(nsh_core::Points(960.), nsh_core::Points(720.));
         config.environment.font_scale = scale;
         config.environment.pixel_ratio = 1.5;
@@ -4138,7 +4330,7 @@ fn assert_primary_action_anchor_stable(
 fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_preview() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("routing-form-stability", Settings::default());
-    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionRoutingHost>());
+    let mut app = common::manual_ui(section_root(Routing));
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(900.0),
         nsh_core::Points(760.0),
@@ -4270,7 +4462,7 @@ fn form_dialog_keeps_frame_and_actions_stable_across_validation_and_import_previ
 fn save_bar_keeps_primary_action_anchor_and_discard_behavior() {
     let _guard = EnvGuard::acquire();
     let _dir = preset("network-save-stability", Settings::default());
-    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionNetworkHost>());
+    let mut app = common::manual_ui(section_root(Network));
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(900.0),
         nsh_core::Points(760.0),
@@ -4341,7 +4533,7 @@ fn save_bar_keeps_primary_action_anchor_and_discard_behavior() {
 #[test]
 fn diagnostics_save_bar_keeps_primary_action_stable_across_draft_states() {
     let _data = common::DataDirGuard::acquire("settings-diagnostics-layout");
-    let mut app = common::manual_ui(Root::of::<xrz_app::settings_window::SectionDiagnosticsHost>());
+    let mut app = common::manual_ui(section_root(Diagnostics));
     app.set_viewport(nsh_core::Size::new(
         nsh_core::Points(900.0),
         nsh_core::Points(760.0),

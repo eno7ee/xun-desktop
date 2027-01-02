@@ -4,6 +4,7 @@ mod dns_settings;
 mod editor;
 mod evidence;
 mod explain;
+mod forms;
 mod history;
 mod navigator;
 mod node_picker;
@@ -13,6 +14,7 @@ mod rule_io;
 mod save;
 
 use editor::{rule_dialog, rule_dialog_state};
+use forms::Forms;
 use presets::preset_block;
 use save::{change_summary, save_actions};
 
@@ -48,13 +50,16 @@ const TAB_DNS: &str = "DNS";
 const SNIFFING_SCOPE: &str = "仅在本机 SOCKS TCP 和 HTTP CONNECT 隧道中识别 HTTP/TLS 供分流，不解密载荷，调试日志可能含域名。";
 const SNIFFING_DETAILS: &str = "整个规则档共用此设置。UDP 和普通 HTTP 代理请求不走嗅探。内核只读取连接开始时的 HTTP 或 TLS 元数据，不记录载荷，不改写拨号目标（routeOnly: true）。";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum RoutingTab {
+    #[default]
     Rules,
     Explain,
     Dns,
     Resolve,
 }
+
+use RoutingTab as Tab;
 
 enum RuleSeed {
     New,
@@ -151,7 +156,7 @@ pub(super) struct RoutingDraft {
     save_error: Signal<Option<String>>,
     explain: explain::Panel,
     dns_diag: dns_diag::Panel,
-    transfer: rule_io::TransferState,
+    forms: Stored<Forms>,
 }
 
 pub(super) fn routing_matches(draft: &RoutingPrefs, saved: &RoutingPrefs) -> bool {
@@ -165,6 +170,10 @@ pub(super) fn routing_matches(draft: &RoutingPrefs, saved: &RoutingPrefs) -> boo
 
 impl RoutingDraft {
     pub(super) fn changed(self, settings: &xrz_model::Settings) -> bool {
+        self.config_changed(settings) || self.forms.get().has_input()
+    }
+
+    fn config_changed(self, settings: &xrz_model::Settings) -> bool {
         !self
             .rules
             .with(|rules| routing_matches(rules, &settings.routing))
@@ -185,7 +194,7 @@ impl RoutingDraft {
             explain.invalidate();
             dns_diag.invalidate();
         });
-        let transfer = rule_io::TransferState::new(rules);
+        let forms = stored(Forms::new(rules));
         effect(move || {
             let mode = data.settings().routing.mode;
             if rules.get_untracked().mode != mode {
@@ -198,7 +207,7 @@ impl RoutingDraft {
             geo_revision,
             explain,
             dns_diag,
-            transfer,
+            forms,
             tab: signal(Tab::Rules),
             unverified: signal(false),
             save_error: signal(None),
@@ -207,43 +216,138 @@ impl RoutingDraft {
 }
 
 pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_h_0()
+        .flex_col()
+        .gap_3()
+        .child(tabs(draft))
+        .child(workspace(draft, None))
+        .child(restore(draft))
+        .child(crate::ui::hairline())
+        .child(save_settings(draft))
+}
+
+pub(super) fn tabs(draft: RoutingDraft) -> impl IntoElement {
+    let paused = draft.forms.get().paused;
+    when(
+        move || paused.get().is_none(),
+        move || view().w_full().child(tab_row(draft.tab)),
+    )
+}
+
+#[derive(Clone)]
+struct DnsEditors {
+    server: EditDns,
+    host: dns_settings::EditHost,
+}
+
+#[derive(Clone)]
+struct RuleControls {
+    browser: navigator::BrowserState,
+    jump: navigator::Jump,
+    geo: Memo<Rc<GeoAssets>>,
+    open: Rc<dyn Fn(RuleSeed)>,
+    submit: Rc<dyn Fn()>,
+}
+
+pub(super) fn register(registry: &mut Registry) {
+    registry
+        .register::<RoutingPanel>()
+        .register::<RoutingDialog>();
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, PropEnum)]
+pub enum RoutingEditor {
+    #[default]
+    Rule,
+    Server,
+    Host,
+    Import,
+    Export,
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct RoutingDialogProps {
+    pub kind: Prop<RoutingEditor>,
+}
+
+#[component]
+pub fn RoutingDialog(props: RoutingDialogProps) -> impl IntoElement {
+    let draft = use_context::<super::SettingsDrafts>()
+        .expect("SettingsDrafts")
+        .routing;
+    dialog(draft, props.kind.get_untracked())
+}
+
+fn dialog(draft: RoutingDraft, kind: RoutingEditor) -> AnyElement {
+    let dialogs = draft.forms.get();
+    let controls = use_context::<RuleControls>().expect("RuleControls");
+    let geo = controls.geo;
+    match kind {
+        RoutingEditor::Rule => rule_dialog(
+            dialogs.rule,
+            controls.submit,
+            use_context().expect("DataStore"),
+            geo,
+        )
+        .into_element(),
+        RoutingEditor::Server => dns_dialog(dialogs.server, draft.dns, geo).into_element(),
+        RoutingEditor::Host => {
+            dns_settings::host_dialog(dialogs.host, draft.dns, geo).into_element()
+        }
+        RoutingEditor::Import => {
+            rule_io::import_dialog(dialogs.transfer, use_context().expect("Toasts")).into_element()
+        }
+        RoutingEditor::Export => {
+            rule_io::export_dialog(dialogs.transfer, use_context().expect("Toasts")).into_element()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct RoutingPanelProps {
+    pub render_tab: Prop<Option<Renderer<RoutingTab>>>,
+    pub children: Prop<Children>,
+}
+
+#[component]
+pub fn RoutingPanel(props: RoutingPanelProps) -> impl IntoElement {
+    let drafts = use_context::<super::SettingsDrafts>().expect("SettingsDrafts");
+    workspace(drafts.routing, Some(props))
+}
+
+fn workspace(draft: RoutingDraft, slots: Option<RoutingPanelProps>) -> impl IntoElement {
+    let render = slots.as_ref().and_then(|p| p.render_tab.get());
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
-    let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
-    let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
-
-    let RoutingDraft {
-        rules,
-        dns,
-        tab,
-        explain,
-        transfer,
-        save_error,
-        ..
-    } = draft;
-
-    transfer.watch_import(nav, tab);
-    let browser = navigator::BrowserState::new();
+    let tab = draft.tab;
+    let forms = draft.forms;
+    forms.get().transfer.watch_import(nav, tab);
+    cleanup(move || {
+        if let Some(forms) = forms.try_with(|forms| *forms) {
+            forms.suspend();
+        }
+    });
     let jump = navigator::Jump::new(tab);
-    let rule_state = rule_dialog_state(rules, data.clone(), jump);
-    let dns_state = dns_dialog_state();
-    let host_state = dns_settings::host_dialog_state();
-    let (enabled, label, save, dirty) = save_actions(&data, &session, &flow, &toasts, draft);
+    let rule = rule_dialog_state(forms, data.clone(), jump);
+    provide_context(DnsEditors {
+        server: open_dns_editor(forms),
+        host: dns_settings::open_host_editor(forms),
+    });
     {
-        let open_rule = rule_state.open_rule.clone();
-        let dialog_open = rule_state.dialog.open;
+        let open_rule = rule.open_rule.clone();
         let prefill_data = data.clone();
         let prefill_toasts = toasts.clone();
         effect(move || {
             let Some(node_id) = nav.take_rule_node() else {
                 return;
             };
-            tab.set(Tab::Rules);
-            if dialog_open.get_untracked() {
+            if forms.get().busy() {
                 prefill_toasts.failure(
                     "未打开新增规则",
-                    "当前规则对话框正在编辑，请先关闭后再从节点入口新建规则",
+                    "请先处理当前分流表单，再从节点菜单添加规则。",
                 );
                 return;
             }
@@ -251,165 +355,186 @@ pub fn routing_section(draft: RoutingDraft) -> impl IntoElement {
                 prefill_toasts.failure("未打开新增规则", "指定节点已不存在，草稿未改变");
                 return;
             }
+            prefill_toasts.close_records();
+            tab.set(Tab::Rules);
             open_rule(RuleSeed::PrefillProxy(node_id));
         });
     }
-
     let geo = crate::geo_manager::GeoManager::index(data.clone(), draft.geo_revision);
-    let tab_toasts = toasts.clone();
-    let panel_data = data.clone();
+    provide_context(RuleControls {
+        browser: navigator::BrowserState::new(),
+        jump,
+        geo,
+        open: rule.open_rule,
+        submit: rule.submit_rule,
+    });
+    let panel =
+        view()
+            .flex_1()
+            .min_h_0()
+            .flex_col()
+            .child(view().flex_1().min_h_0().flex_col().child(dynamic(move || {
+                if let Some(kind) = forms.get().paused.get() {
+                    return forms::resume_panel(draft, kind);
+                }
+                if let Some(render) = &render {
+                    return render
+                        .render("routing", tab.get())
+                        .flex_1()
+                        .min_h_0()
+                        .into_element();
+                }
+                match tab.get() {
+                    Tab::Rules => super::shared::group_surface()
+                        .p(px(crate::ui::CONTENT_INSET))
+                        .flex_1()
+                        .min_h_0()
+                        .flex_col()
+                        .gap_3()
+                        .child(mode_banner(use_context().expect("DataStore")))
+                        .child(rule_list(draft))
+                        .into_element(),
+                    tab => scroll()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            super::shared::group_surface()
+                                .p(px(crate::ui::CONTENT_INSET))
+                                .gap_3()
+                                .child(match tab {
+                                    Tab::Explain => explain_panel(draft).into_element(),
+                                    Tab::Dns => dns_panel(draft).into_element(),
+                                    Tab::Resolve => resolve_panel(draft).into_element(),
+                                    Tab::Rules => unreachable!(),
+                                }),
+                        )
+                        .into_element(),
+                }
+            })));
+    use RoutingEditor::*;
+    match slots {
+        Some(props) => panel.child(props.children),
+        None => {
+            panel.children([Rule, Server, Host, Import, Export].map(|kind| dialog(draft, kind)))
+        }
+    }
+}
 
-    view()
-        .flex_1()
-        .min_h_0()
-        .flex_col()
-        .gap_3()
-        .child(view().w_full().child(tab_row(tab)))
-        .child(view().flex_1().min_h_0().flex_col().child(dynamic(move || {
-            match tab.get() {
-                Tab::Rules => super::shared::group_surface()
-                    .p(px(crate::ui::CONTENT_INSET))
-                    .flex_1()
-                    .min_h_0()
-                    .flex_col()
-                    .gap_3()
-                    .child(mode_banner(panel_data.clone()))
-                    .child(rules_panel(
-                        rules,
-                        panel_data.clone(),
-                        geo,
-                        rule_state.open_rule.clone(),
-                        tab_toasts.clone(),
-                        nav,
-                        RulesPanelAux {
-                            session: session.clone(),
-                            draft,
-                            jump,
-                            browser,
-                        },
-                    ))
-                    .into_element(),
-                Tab::Explain => scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        super::shared::group_surface()
-                            .p(px(crate::ui::CONTENT_INSET))
-                            .child(explain.panel(
-                                panel_data.clone(),
-                                nav,
-                                tab_toasts.clone(),
-                                jump,
-                            )),
-                    )
-                    .into_element(),
-                Tab::Dns => scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        super::shared::group_surface()
-                            .p(px(crate::ui::CONTENT_INSET))
-                            .child(dns_panel(
-                                draft,
-                                dns_state.open_dns.clone(),
-                                host_state.open_host.clone(),
-                                session.clone(),
-                                tab_toasts.clone(),
-                            )),
-                    )
-                    .into_element(),
-                Tab::Resolve => scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        super::shared::group_surface()
-                            .p(px(crate::ui::CONTENT_INSET))
-                            .gap_3()
-                            .child(draft.dns_diag.panel(panel_data.clone(), nav, tab)),
-                    )
-                    .into_element(),
-            }
-        })))
-        .child(history::restore_bar(
-            flow,
+pub(super) fn rule_list(draft: RoutingDraft) -> impl IntoElement {
+    let controls = use_context::<RuleControls>().expect("RuleControls");
+    rules_panel(
+        draft.rules,
+        use_context().expect("DataStore"),
+        controls.geo,
+        controls.open,
+        use_context().expect("Toasts"),
+        use_context().expect("Nav"),
+        RulesPanelAux {
+            session: use_context().expect("KernelSession"),
             draft,
-            data.clone(),
-            toasts.clone(),
-        ))
-        .child(crate::ui::hairline())
-        .child(save_bar_with_summary(
-            enabled,
-            label,
-            save,
-            SaveError::AboveActions(save_error),
-            dirty,
-            ("设置", move |data: &DataStore| {
-                transfer.invalidate_import();
-                let saved = data.settings();
-                rules.set(saved.routing);
-                dns.set(saved.dns);
-            }),
-            {
-                let data = data.clone();
-                move || change_summary(&data.settings(), &rules.get(), &dns.get())
-            },
-        ))
-        .child(rule_dialog(
-            rule_state.dialog,
-            rule_state.submit_rule,
-            data.clone(),
-            geo,
-        ))
-        .child(dns_dialog(dns_state.dialog, dns, geo))
-        .child(dns_settings::host_dialog(host_state.dialog, dns, geo))
-        .child(rule_io::import_dialog(transfer, toasts.clone()))
-        .child(rule_io::export_dialog(transfer, toasts.clone()))
+            jump: controls.jump,
+            browser: controls.browser,
+        },
+    )
 }
 
-struct DnsDialogState {
-    dialog: DnsDialog,
-    open_dns: EditDns,
+pub(super) fn explain_panel(draft: RoutingDraft) -> impl IntoElement {
+    draft.explain.panel(
+        use_context().expect("DataStore"),
+        use_context().expect("Nav"),
+        use_context().expect("Toasts"),
+        use_context::<RuleControls>().expect("RuleControls").jump,
+    )
 }
 
-fn dns_dialog_state() -> DnsDialogState {
-    let dns_open = signal(false);
-    let dns_editing = signal(None::<usize>);
-    let dns_address = signal(String::new());
-    let dns_domains = signal(String::new());
-    let dns_skip_fallback = signal(false);
-    let submitted = signal(false);
-    let dialog = DnsDialog {
-        open: dns_open,
-        editing: dns_editing,
-        address: dns_address,
-        domains: dns_domains,
-        skip_fallback: dns_skip_fallback,
-        submitted,
-    };
+pub(super) fn resolve_panel(draft: RoutingDraft) -> impl IntoElement {
+    draft.dns_diag.panel(
+        use_context().expect("DataStore"),
+        use_context().expect("Nav"),
+        draft.tab,
+    )
+}
 
-    let open_dns = Rc::new(move |existing: Option<(usize, DnsServer)>| {
+pub(super) fn restore(draft: RoutingDraft) -> impl IntoElement {
+    let paused = draft.forms.get().paused;
+    when(
+        move || paused.get().is_none(),
+        move || {
+            history::restore_bar(
+                use_context().expect("SwitchFlow"),
+                draft,
+                use_context().expect("DataStore"),
+                use_context().expect("Toasts"),
+            )
+        },
+    )
+}
+
+pub(super) fn save_settings(draft: RoutingDraft) -> impl IntoElement {
+    let paused = draft.forms.get().paused;
+    when(move || paused.get().is_none(), move || save_controls(draft))
+}
+
+fn save_controls(draft: RoutingDraft) -> impl IntoElement {
+    let data = use_context::<DataStore>().expect("DataStore");
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let flow = use_context::<SwitchFlow>().expect("SwitchFlow");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    let RoutingDraft {
+        rules,
+        dns,
+        save_error,
+        ..
+    } = draft;
+    let transfer = draft.forms.get().transfer;
+    let (enabled, label, save, dirty) = save_actions(&data, &session, &flow, &toasts, draft);
+    save_bar_with_summary(
+        enabled,
+        label,
+        save,
+        SaveError::AboveActions(save_error),
+        dirty,
+        ("设置", move |data: &DataStore| {
+            transfer.invalidate_import();
+            let saved = data.settings();
+            rules.set(saved.routing);
+            dns.set(saved.dns);
+        }),
+        {
+            let data = data.clone();
+            move || change_summary(&data.settings(), &rules.get(), &dns.get())
+        },
+    )
+}
+
+fn open_dns_editor(forms: Stored<Forms>) -> EditDns {
+    Rc::new(move |existing| {
+        let forms = forms.get();
+        if forms.busy() {
+            return;
+        }
+        let server = forms.server;
         match existing {
-            Some((index, server)) => {
-                dns_editing.set(Some(index));
-                dns_address.set(server.address);
-                dns_domains.set(server.domains.join(";"));
-                dns_skip_fallback.set(server.skip_fallback);
+            Some((index, entry)) => {
+                server.editing.set(Some(index));
+                server.address.set(entry.address);
+                server.domains.set(entry.domains.join(";"));
+                server.skip_fallback.set(entry.skip_fallback);
             }
             None => {
-                dns_editing.set(None);
-                dns_address.set(String::new());
-                dns_domains.set(String::new());
-                dns_skip_fallback.set(false);
+                server.editing.set(None);
+                server.address.set(String::new());
+                server.domains.set(String::new());
+                server.skip_fallback.set(false);
             }
         }
-        submitted.set(false);
-        dns_open.set(true);
-    }) as Rc<dyn Fn(Option<(usize, DnsServer)>)>;
-
-    DnsDialogState { dialog, open_dns }
+        server.initial.replace(untracked(|| server.input()));
+        server.submitted.set(false);
+        server.open.set(true);
+    })
 }
 
-fn mode_banner(data: DataStore) -> impl IntoElement {
+pub(super) fn mode_banner(data: DataStore) -> impl IntoElement {
     let banner_data = data.clone();
     when(
         move || data.settings().routing.mode != xrz_model::RoutingMode::Rules,
@@ -469,12 +594,12 @@ fn rules_panel(
         jump,
         browser,
     } = aux;
-    let transfer = draft.transfer;
+    let transfer = draft.forms.get().transfer;
     let status_data = data.clone();
     let status_session = session.clone();
     let status = computed(move || {
         let saved = status_data.settings();
-        if draft.changed(&saved) {
+        if draft.config_changed(&saved) {
             return ("草稿未保存", false);
         }
         let Some(config) = evidence::running_config(&status_session) else {
@@ -694,7 +819,7 @@ fn rules_panel(
                         .flex_wrap()
                         .gap_2()
                         .child(browser.toggle())
-                        .child(transfer.actions())
+                        .child(transfer.actions(draft.forms))
                         .child(crate::ui::add_button("添加规则", add)),
                 ),
         )
@@ -1124,28 +1249,48 @@ fn rule_menu(
         .child(remove)
 }
 
-fn dns_panel(
-    draft: RoutingDraft,
-    open_edit: EditDns,
-    open_host: dns_settings::EditHost,
-    session: KernelSession,
-    toasts: Toasts,
-) -> impl IntoElement {
+#[derive(Clone, Copy)]
+struct DnsView {
+    details: Signal<bool>,
+    running: Memo<Option<serde_json::Value>>,
+}
+
+pub(super) fn prepare_dns() {
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    provide_context(DnsView {
+        details: signal(false),
+        running: computed(move || evidence::running_config(&session)),
+    });
+}
+
+fn dns_panel(draft: RoutingDraft) -> impl IntoElement {
+    prepare_dns();
+    view()
+        .gap_3()
+        .child(dns_servers(draft))
+        .child(dns_presets(draft))
+        .child(crate::ui::hairline())
+        .child(dns_policy(draft))
+        .child(dns_hosts(draft))
+        .child(crate::ui::hairline())
+        .child(dns_advanced(draft))
+}
+
+pub(super) fn dns_servers(draft: RoutingDraft) -> impl IntoElement {
+    let open_edit = use_context::<DnsEditors>().expect("DnsEditors").server;
+    let DnsView { details, running } = use_context().expect("DnsView");
     let dns = draft.dns;
     let add = {
         let open_edit = open_edit.clone();
         move || open_edit(None)
     };
-    let details = signal(false);
     let empty = move || dns.with(DnsPrefs::is_empty);
-    let servers = move || dns.with(|p| !p.servers.is_empty());
     let draft_fact = move || {
         text(move || dns.with(evidence::draft_dns_fact))
             .ui_hint()
             .test_id("dns-draft-fact")
             .text_color(|| theme().muted_foreground)
     };
-    let running = computed(move || evidence::running_config(&session));
     let differs = computed(move || {
         running.with(|config| {
             config.as_ref().is_some_and(|config| {
@@ -1185,29 +1330,62 @@ fn dns_panel(
                 .text_color(warning_color)
         }))
         .child(dns_list(draft, open_edit))
-        .child(dns_settings::preset_row(dns, toasts))
-        .child(crate::ui::hairline())
-        .child(when(servers, move || {
-            let strategy = crate::ui::radio_chips(
-                "查询策略",
-                [
-                    (QueryStrategy::UseIp, QueryStrategy::UseIp.label()),
-                    (QueryStrategy::UseIpv4, QueryStrategy::UseIpv4.label()),
-                    (QueryStrategy::UseIpv6, QueryStrategy::UseIpv6.label()),
-                ],
-                move || dns.with(|prefs| prefs.query_strategy),
-                move || dns.with(|p| !p.servers.is_empty()),
-                move |strategy| {
-                    dns.update(|prefs| prefs.query_strategy = strategy);
-                },
-            )
-            .gap_2();
-            super::shared::setting_row("查询策略", strategy, "")
-        }))
-        .child(when(move || !empty(), move || dns_settings::cache_row(dns)))
-        .child(when(move || !empty(), crate::ui::hairline))
-        .child(dns_settings::hosts_section(dns, open_host))
-        .child(crate::ui::hairline())
+}
+
+pub(super) fn dns_presets(draft: RoutingDraft) -> impl IntoElement {
+    dns_settings::preset_row(draft.dns, use_context().expect("Toasts"))
+}
+
+pub(super) fn dns_policy(draft: RoutingDraft) -> impl IntoElement {
+    let dns = draft.dns;
+    let servers = move || dns.with(|p| !p.servers.is_empty());
+    let empty = move || dns.with(DnsPrefs::is_empty);
+    when(
+        move || !empty(),
+        move || {
+            view()
+                .gap_3()
+                .child(when(servers, move || {
+                    let strategy = crate::ui::radio_chips(
+                        "查询策略",
+                        [
+                            (QueryStrategy::UseIp, QueryStrategy::UseIp.label()),
+                            (QueryStrategy::UseIpv4, QueryStrategy::UseIpv4.label()),
+                            (QueryStrategy::UseIpv6, QueryStrategy::UseIpv6.label()),
+                        ],
+                        move || dns.with(|prefs| prefs.query_strategy),
+                        move || dns.with(|p| !p.servers.is_empty()),
+                        move |strategy| {
+                            dns.update(|prefs| prefs.query_strategy = strategy);
+                        },
+                    )
+                    .gap_2();
+                    super::shared::setting_row("查询策略", strategy, "")
+                }))
+                .child(dns_settings::cache_row(dns))
+                .child(crate::ui::hairline())
+        },
+    )
+}
+
+pub(super) fn dns_hosts(draft: RoutingDraft) -> impl IntoElement {
+    let open_host = use_context::<DnsEditors>().expect("DnsEditors").host;
+    dns_settings::hosts_section(draft.dns, open_host)
+}
+
+pub(super) fn dns_advanced(draft: RoutingDraft) -> impl IntoElement {
+    let DnsView { details, running } = use_context().expect("DnsView");
+    let dns = draft.dns;
+    let servers = move || dns.with(|p| !p.servers.is_empty());
+    let empty = move || dns.with(DnsPrefs::is_empty);
+    let draft_fact = move || {
+        text(move || dns.with(evidence::draft_dns_fact))
+            .ui_hint()
+            .test_id("dns-draft-fact")
+            .text_color(|| theme().muted_foreground)
+    };
+    view()
+        .gap_3()
         .child(when(
             move || {
                 draft.rules.with(|rules| {
@@ -1430,6 +1608,7 @@ fn reorder_controls(
     )
 }
 
+#[derive(Clone, Copy)]
 struct DnsDialog {
     open: Signal<bool>,
     editing: Signal<Option<usize>>,
@@ -1437,6 +1616,17 @@ struct DnsDialog {
     domains: Signal<String>,
     skip_fallback: Signal<bool>,
     submitted: Signal<bool>,
+    initial: Stored<(String, String, bool)>,
+}
+
+impl DnsDialog {
+    fn input(self) -> (String, String, bool) {
+        (
+            self.address.get(),
+            self.domains.get(),
+            self.skip_fallback.get(),
+        )
+    }
 }
 
 fn category_search(
@@ -1535,6 +1725,7 @@ fn dns_dialog(
         domains,
         skip_fallback,
         submitted,
+        ..
     } = dialog;
     let title = move || {
         if editing.get().is_some() {

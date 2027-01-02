@@ -16,6 +16,65 @@ use xrz_model::Node;
 
 pub const SEARCH_TEST_ID: &str = "quick-switch";
 
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct Shortcuts {
+    pub can_switch: bool,
+    pub searching: bool,
+}
+
+pub(crate) fn register(registry: &mut Registry) {
+    registry
+        .register::<SelectShortcut>()
+        .register::<SwitchShortcut>()
+        .register::<EscapeShortcut>();
+}
+
+fn key(glyph: IconName) -> nsh_ui::KbdElement {
+    keycap(icon_dynamic(glyph, 12.0, || theme().foreground))
+}
+
+#[component]
+pub fn SelectShortcut() -> impl IntoElement {
+    selection_hint()
+}
+
+fn selection_hint() -> View {
+    shortcut_hint(
+        "上下键选择节点",
+        "选择",
+        [key(IconName::ArrowUp), key(IconName::ArrowDown)],
+    )
+}
+
+#[component]
+pub fn SwitchShortcut() -> impl IntoElement {
+    enter_hint()
+}
+
+fn enter_hint() -> View {
+    shortcut_hint("Enter 切换", "切换", [key(IconName::Enter)])
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct EscapeShortcutProps {
+    pub searching: Prop<bool>,
+}
+
+#[component]
+pub fn EscapeShortcut(props: EscapeShortcutProps) -> impl IntoElement {
+    dynamic(move || escape_hint(props.searching.get()).into_element())
+}
+
+fn escape_hint(searching: bool) -> View {
+    let (label, action) = if searching {
+        ("Esc 清空搜索", "清空")
+    } else {
+        ("Esc 关闭", "关闭")
+    };
+    let esc = keycap(text("Esc").text_xs().text_color(|| theme().foreground));
+    shortcut_hint(label, action, [esc])
+}
+
 pub fn hub(open_import: Rc<dyn Fn()>) -> impl IntoElement {
     let nav = use_context::<Nav>().expect("Nav context 由 App 提供");
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
@@ -282,31 +341,32 @@ fn switch_footer(
     session: KernelSession,
 ) -> View {
     let can_switch = computed(move || blocker.get().is_none() && has_match.get());
-    let key = |glyph| keycap(icon_dynamic(glyph, 12.0, || theme().foreground));
-    let keys = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .child(when(can_switch, move || {
-            shortcut_hint(
-                "上下键选择节点",
-                "选择",
-                [key(IconName::ArrowUp), key(IconName::ArrowDown)],
-            )
-        }))
-        .child(when(can_switch, move || {
-            shortcut_hint("Enter 切换", "切换", [key(IconName::Enter)])
-        }))
-        .child(dynamic(move || {
-            let (label, action) = if searching.get() {
-                ("Esc 清空搜索", "清空")
-            } else {
-                ("Esc 关闭", "关闭")
-            };
-            let esc = keycap(text("Esc").text_xs().text_color(|| theme().foreground));
-            shortcut_hint(label, action, [esc])
-        }));
+    let keys = if let Some(renderer) =
+        use_context::<Prop<Option<Renderer<Shortcuts>>>>().and_then(|render| render.get())
+    {
+        dynamic(move || {
+            renderer
+                .render(
+                    "shortcuts",
+                    Shortcuts {
+                        can_switch: can_switch.get(),
+                        searching: searching.get(),
+                    },
+                )
+                .into_element()
+        })
+        .into_element()
+    } else {
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(when(can_switch, selection_hint))
+            .child(when(can_switch, enter_hint))
+            .child(dynamic(move || escape_hint(searching.get()).into_element()))
+            .into_element()
+    };
     view()
         .w_full()
         .px_3()

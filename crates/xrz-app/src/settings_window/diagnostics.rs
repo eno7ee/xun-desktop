@@ -59,13 +59,19 @@ fn probe_mode_choices(data: DataStore, toasts: Toasts) -> impl IntoElement {
     .justify_between()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum DiagnosticTab {
+    #[default]
     Overview,
     Events,
     Logs,
     Preferences,
 }
+
+use DiagnosticTab as Tab;
+pub(super) use report::{
+    CopySummary, PreviewReport, failure, probe_group, saved_group, session_group,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct DiagnosticsDraft {
@@ -104,19 +110,26 @@ fn log_level_draft_changed(current: LogLevel, saved: LogLevel) -> bool {
 }
 
 pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_h_0()
+        .flex_col()
+        .gap_3()
+        .child(workspace(draft))
+        .child(save_preferences(draft))
+}
+
+pub(super) fn save_preferences(draft: DiagnosticsDraft) -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
     let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
-    let events = use_context::<Events>().expect("Events context 由 App 提供");
 
     let DiagnosticsDraft {
         tab,
-        failures_only,
-        query,
-        level,
         log_level,
         level_error,
+        ..
     } = draft;
 
     let save = {
@@ -154,22 +167,27 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
         }
     };
 
-    let logs = LogsState::from_session(session.clone(), query, level);
-    let filtered = logs.filtered;
-    let source = snapshot::Sources::new(computed(move || filtered.with(|lines| lines.retained)));
-    let preview = report::Preview::new();
-    let tabs = crate::ui::section_tabs(
-        "诊断视图",
-        tab,
-        [
-            (Tab::Overview, "概览"),
-            (Tab::Events, "事件"),
-            (Tab::Logs, "日志"),
-            (Tab::Preferences, "偏好"),
-        ],
-        4.0,
-    );
     let dirty = computed(level_dirty);
+    when(
+        move || tab.get() == Tab::Preferences || dirty.get() || level_error.get().is_some(),
+        move || {
+            super::shared::save_bar(
+                || true,
+                label.clone(),
+                save.clone(),
+                super::shared::SaveError::AboveActions(level_error),
+                move || dirty.get(),
+                ("记录级别", move |data: &DataStore| {
+                    log_level.set(data.settings().log_level)
+                }),
+            )
+        },
+    )
+}
+
+pub(super) fn workspace(draft: DiagnosticsDraft) -> impl IntoElement {
+    prepare(draft);
+    let toasts = use_context::<Toasts>().expect("Toasts");
     view()
         .flex_1()
         .min_h_0()
@@ -182,7 +200,7 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
                 .flex_wrap()
                 .justify_between()
                 .gap_2()
-                .child(tabs)
+                .child(tabs(draft))
                 .child(
                     view()
                         .flex_row()
@@ -190,48 +208,115 @@ pub fn diagnostics_section(draft: DiagnosticsDraft) -> impl IntoElement {
                         .items_center()
                         .gap_2()
                         .child(toasts.record_entry())
-                        .child(report::actions(source.clone(), toasts.clone(), preview)),
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(report::copy_summary())
+                                .child(report::preview_report()),
+                        ),
                 ),
         )
-        .child(preview.dialog(toasts.clone()))
-        .child(dynamic(move || match tab.get() {
-            Tab::Overview => report::overview(source.clone(), tab).into_element(),
-            Tab::Events => events_section(events, failures_only).into_element(),
-            Tab::Logs => log_view(
-                session.clone(),
-                toasts.clone(),
-                logs.clone(),
-                source.clone(),
-                preview,
-            )
-            .into_element(),
-            Tab::Preferences => preferences(data.clone(), toasts.clone(), log_level).into_element(),
-        }))
-        .child(when(
-            move || tab.get() == Tab::Preferences || dirty.get() || level_error.get().is_some(),
-            move || {
-                super::shared::save_bar(
-                    || true,
-                    label.clone(),
-                    save.clone(),
-                    super::shared::SaveError::AboveActions(level_error),
-                    move || dirty.get(),
-                    ("记录级别", move |data: &DataStore| {
-                        log_level.set(data.settings().log_level)
-                    }),
-                )
-            },
-        ))
+        .child(preview_dialog())
+        .child(content(draft, None))
 }
 
-fn log_view(
-    session: KernelSession,
-    toasts: Toasts,
-    state: LogsState,
+#[derive(Clone)]
+struct ReportState {
     source: snapshot::Sources,
+    logs: LogsState,
     preview: report::Preview,
+}
+
+pub(super) fn prepare(draft: DiagnosticsDraft) {
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let logs = LogsState::from_session(session, draft.query, draft.level);
+    let filtered = logs.filtered;
+    let source = snapshot::Sources::new(computed(move || filtered.with(|lines| lines.retained)));
+    let preview = report::Preview::new();
+    provide_context(ReportState {
+        source,
+        logs,
+        preview,
+    });
+}
+
+pub(super) fn tabs(draft: DiagnosticsDraft) -> impl IntoElement {
+    crate::ui::section_tabs(
+        "诊断视图",
+        draft.tab,
+        [
+            (Tab::Overview, "概览"),
+            (Tab::Events, "事件"),
+            (Tab::Logs, "日志"),
+            (Tab::Preferences, "偏好"),
+        ],
+        4.0,
+    )
+}
+
+pub(super) fn preview_dialog() -> impl IntoElement {
+    let state = use_context::<ReportState>().expect("ReportState");
+    state.preview.dialog(use_context().expect("Toasts"))
+}
+
+pub(super) fn content(
+    draft: DiagnosticsDraft,
+    render: Option<Renderer<DiagnosticTab>>,
 ) -> impl IntoElement {
-    let filtered = state.filtered;
+    let source = use_context::<ReportState>().expect("ReportState").source;
+    provide_context(report::Overview(computed(move || {
+        (draft.tab.get() == Tab::Overview).then(|| source.capture())
+    })));
+    dynamic(move || {
+        let tab = draft.tab.get();
+        if let Some(render) = &render {
+            return render
+                .render("diagnostics", tab)
+                .flex_1()
+                .min_h_0()
+                .into_element();
+        }
+        match tab {
+            Tab::Overview => super::shared::section_scroll(vec![
+                failure().into_element(),
+                probe_group().into_element(),
+                session_group(draft).into_element(),
+                saved_group().into_element(),
+            ])
+            .into_element(),
+            Tab::Events => events_view(draft).into_element(),
+            Tab::Logs => {
+                let logs = use_context::<ReportState>().expect("ReportState").logs;
+                logs_card(logs, log_menu()).into_element()
+            }
+            Tab::Preferences => preferences_view(draft).into_element(),
+        }
+    })
+}
+
+pub(super) fn events_view(draft: DiagnosticsDraft) -> impl IntoElement {
+    events_section(use_context().expect("Events"), draft.failures_only)
+}
+
+pub(super) fn preferences_view(draft: DiagnosticsDraft) -> impl IntoElement {
+    preferences(
+        use_context().expect("DataStore"),
+        use_context().expect("Toasts"),
+        draft.log_level,
+    )
+}
+
+fn log_menu() -> impl IntoElement {
+    let ReportState {
+        source,
+        logs,
+        preview,
+    } = use_context().expect("ReportState");
+    let session = use_context::<KernelSession>().expect("KernelSession");
+    let toasts = use_context::<Toasts>().expect("Toasts");
+    let filtered = logs.filtered;
 
     let copy = {
         let toasts = toasts.clone();
@@ -256,7 +341,6 @@ fn log_view(
         }
     };
     let clear = {
-        let session = session.clone();
         move || {
             let session = session.clone();
             spawn(async move {
@@ -274,44 +358,101 @@ fn log_view(
         }
     };
 
-    logs_card(state, copy, clear, move || preview.show(&source, &toasts))
+    logs_actions(
+        copy,
+        clear,
+        move || preview.show(&source, &toasts),
+        move || !logs.query.get().trim().is_empty() || logs.level.get() != LevelFilter::All,
+    )
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, PropEnum)]
+pub enum DiagnosticField {
+    #[default]
+    Search,
+    Level,
+    Actions,
+    Dropped,
+    Lines,
+    Footer,
+    EventFilter,
+    EventList,
+    LogPreference,
+    ProbePreference,
+}
+
+#[derive(Clone, Debug, PartialEq, Props)]
+pub struct DiagnosticRowProps {
+    pub field: Prop<DiagnosticField>,
+}
+
+#[component]
+pub fn DiagnosticRow(props: DiagnosticRowProps) -> impl IntoElement {
+    let draft = use_context::<super::SettingsDrafts>()
+        .expect("SettingsDrafts")
+        .diagnostics;
+    let logs = use_context::<ReportState>().expect("ReportState").logs;
+    use DiagnosticField::*;
+    match props.field.get_untracked() {
+        Search => search_input(logs.query).into_element(),
+        Level => level_chips(logs.level).into_element(),
+        Actions => log_menu().into_element(),
+        Dropped => dropped_banner(logs).into_element(),
+        Lines => logs_body(logs).into_element(),
+        Footer => logs_footer(logs).into_element(),
+        EventFilter => event_filter(draft.failures_only).into_element(),
+        EventList => event_list(use_context().expect("Events"), draft.failures_only).into_element(),
+        LogPreference => log_preference(draft.log_level),
+        ProbePreference => probe_preference(
+            use_context().expect("DataStore"),
+            use_context().expect("Toasts"),
+        ),
+    }
 }
 
 fn preferences(data: DataStore, toasts: Toasts, log_level: Signal<LogLevel>) -> impl IntoElement {
-    let detail_data = data.clone();
     super::shared::section_scroll(vec![
         setting_group(
             "日志与探测",
             "记录级别 · 重启内核生效",
             vec![
-                super::shared::setting_row_dynamic_hint(
-                    "记录级别",
-                    log_level_choices(log_level),
-                    when(
-                        move || log_level.get() == LogLevel::Debug,
-                        || {
-                            text("调试日志可能含域名")
-                                .ui_hint()
-                                .text_color(warning_color)
-                        },
-                    )
-                    .into_element(),
-                )
-                .into_element(),
+                log_preference(log_level),
                 crate::ui::hairline().into_element(),
-                super::shared::setting_row_dynamic_hint(
-                    "探测档位",
-                    probe_mode_choices(data.clone(), toasts.clone()),
-                    text(move || detail_data.display_preferences().probe.mode.detail())
-                        .ui_hint()
-                        .text_color(|| theme().muted_foreground)
-                        .into_element(),
-                )
-                .into_element(),
+                probe_preference(data, toasts),
             ],
         )
         .into_element(),
     ])
+}
+
+fn log_preference(log_level: Signal<LogLevel>) -> AnyElement {
+    super::shared::setting_row_dynamic_hint(
+        "记录级别",
+        log_level_choices(log_level),
+        when(
+            move || log_level.get() == LogLevel::Debug,
+            || {
+                text("调试日志可能含域名")
+                    .ui_hint()
+                    .text_color(warning_color)
+            },
+        )
+        .into_element(),
+    )
+    .into_element()
+}
+
+fn probe_preference(data: DataStore, toasts: Toasts) -> AnyElement {
+    let detail_data = data.clone();
+    super::shared::setting_row_dynamic_hint(
+        "探测档位",
+        probe_mode_choices(data, toasts),
+        text(move || detail_data.display_preferences().probe.mode.detail())
+            .ui_hint()
+            .text_color(|| theme().muted_foreground)
+            .into_element(),
+    )
+    .into_element()
 }
 
 #[derive(Clone)]
@@ -542,17 +683,12 @@ fn filtered_logs(
     })
 }
 
-fn logs_card(
-    state: LogsState,
-    copy: impl Fn() + 'static,
-    clear: impl Fn() + 'static,
-    preview: impl Fn() + 'static,
-) -> impl IntoElement {
+fn logs_card(state: LogsState, menu: impl IntoElement) -> impl IntoElement {
     super::shared::group_surface()
         .flex_col()
         .flex_1()
         .min_h_0()
-        .child(logs_header(state.clone(), copy, clear, preview))
+        .child(logs_header(state.clone(), menu))
         .child(dropped_banner(state.clone()))
         .child(
             view()
@@ -564,15 +700,17 @@ fn logs_card(
         .child(logs_footer(state))
 }
 
-fn events_section(events: Events, failures_only: Signal<bool>) -> impl IntoElement {
-    let list = events.list();
-    let filter = crate::ui::segmented_choice(
+fn event_filter(failures_only: Signal<bool>) -> impl IntoElement {
+    crate::ui::segmented_choice(
         "事件筛选",
         [(false, "全部", "全部"), (true, "仅异常", "仅异常")],
         move || failures_only.get(),
         || true,
         move |only| failures_only.set(only),
-    );
+    )
+}
+
+fn events_section(events: Events, failures_only: Signal<bool>) -> impl IntoElement {
     view()
         .flex_col()
         .flex_1()
@@ -584,41 +722,45 @@ fn events_section(events: Events, failures_only: Signal<bool>) -> impl IntoEleme
                 .items_center()
                 .justify_between()
                 .child(crate::ui::micro_label_zh("本次会话"))
-                .child(filter),
+                .child(event_filter(failures_only)),
         )
         .child(super::shared::section_scroll(vec![
-            dynamic(move || {
-                let failures = failures_only.get();
-                let rows = list.with(|items| {
-                    items
-                        .iter()
-                        .rev()
-                        .filter(|e| !failures || e.kind == EventKind::Failure)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                });
-                if rows.is_empty() {
-                    return empty_state(
-                        Some(IconName::Logs),
-                        if failures {
-                            "暂无异常事件"
-                        } else {
-                            "暂无会话事件"
-                        },
-                        "",
-                        None,
-                    )
-                    .into_element();
-                }
-                super::shared::group_surface()
-                    .flex_col()
-                    .p(px(crate::ui::CONTENT_INSET))
-                    .gap_2()
-                    .children(rows.into_iter().map(event_row))
-                    .into_element()
-            })
-            .into_element(),
+            event_list(events, failures_only).into_element(),
         ]))
+}
+
+fn event_list(events: Events, failures_only: Signal<bool>) -> impl IntoElement {
+    let list = events.list();
+    dynamic(move || {
+        let failures = failures_only.get();
+        let rows = list.with(|items| {
+            items
+                .iter()
+                .rev()
+                .filter(|e| !failures || e.kind == EventKind::Failure)
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        if rows.is_empty() {
+            return empty_state(
+                Some(IconName::Logs),
+                if failures {
+                    "暂无异常事件"
+                } else {
+                    "暂无会话事件"
+                },
+                "",
+                None,
+            )
+            .into_element();
+        }
+        super::shared::group_surface()
+            .flex_col()
+            .p(px(crate::ui::CONTENT_INSET))
+            .gap_2()
+            .children(rows.into_iter().map(event_row))
+            .into_element()
+    })
 }
 
 fn event_row(event: SessionEvent) -> impl IntoElement {
@@ -654,12 +796,7 @@ fn event_row(event: SessionEvent) -> impl IntoElement {
         )
 }
 
-fn logs_header(
-    state: LogsState,
-    copy: impl Fn() + 'static,
-    clear: impl Fn() + 'static,
-    preview: impl Fn() + 'static,
-) -> impl IntoElement {
+fn logs_header(state: LogsState, menu: impl IntoElement) -> impl IntoElement {
     view()
         .flex_row()
         .flex_wrap()
@@ -670,9 +807,7 @@ fn logs_header(
         .flex_shrink_0()
         .child(search_input(state.query))
         .child(level_chips(state.level))
-        .child(logs_actions(copy, clear, preview, move || {
-            !state.query.get().trim().is_empty() || state.level.get() != LevelFilter::All
-        }))
+        .child(menu)
 }
 
 fn logs_actions(
@@ -1056,7 +1191,13 @@ fn highlight_spans(rest: &str, needle: &str) -> Vec<(String, bool)> {
         return vec![(rest.to_owned(), false)];
     }
     let lower = rest.to_lowercase();
-    if lower.len() != rest.len() {
+    if lower.len() != rest.len()
+        || (!rest.is_ascii()
+            && lower
+                .chars()
+                .map(char::len_utf8)
+                .ne(rest.chars().map(char::len_utf8)))
+    {
         return vec![(rest.to_owned(), false)];
     }
     let mut out = Vec::new();
@@ -1171,7 +1312,10 @@ mod tests {
     }
 
     fn card_fixture(lines: Vec<String>, dropped: u64) -> impl IntoElement {
-        logs_card(card_state(lines, dropped), || {}, || {}, || {})
+        logs_card(
+            card_state(lines, dropped),
+            logs_actions(|| {}, || {}, || {}, || false),
+        )
     }
 
     #[test]
@@ -1240,6 +1384,17 @@ mod tests {
             ]
         );
         assert_eq!(highlight_spans("abc", "İ"), vec![("abc".to_owned(), false)]);
+    }
+
+    #[test]
+    fn highlight_requires_matching_unicode_boundaries_even_when_total_lengths_agree() {
+        let line = "İ中İK";
+        assert_eq!(line.len(), line.to_lowercase().len());
+        assert_eq!(highlight_spans(line, "中"), [(line.to_owned(), false)]);
+        assert_eq!(
+            highlight_spans("错误É", "é"),
+            [("错误".to_owned(), false), ("É".to_owned(), true)]
+        );
     }
 
     #[component]
@@ -1486,7 +1641,10 @@ mod tests {
                     dropped_total: 0,
                 });
             }))
-            .child(logs_card(state, || {}, || {}, || {}))
+            .child(logs_card(
+                state,
+                logs_actions(|| {}, || {}, || {}, || false),
+            ))
     }
 
     #[test]

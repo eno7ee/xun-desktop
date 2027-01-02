@@ -32,6 +32,9 @@ class CandidateFixture:
             ("XUN Desktop.app/Contents/MacOS/XUNDesktop", b"data", 0o755),
             ("XUN Desktop.app/Contents/Info.plist", b"data", 0o644),
             ("XUN Desktop.app/Contents/Resources/AppIcon.icns", b"data", 0o644),
+            ("XUN Desktop.app/Contents/Resources/nsh/app.json", b"data", 0o644),
+            ("XUN Desktop.app/Contents/Resources/nsh/bundle.nshc", b"data", 0o644),
+            ("XUN Desktop.app/Contents/Resources/nsh/capabilities.json", b"data", 0o644),
             (release.MAC_HELPER, b"data", 0o755),
             (release.MAC_LICENSE, b"license", 0o644),
             ("XUN Desktop.app/Contents/Resources/LICENSE.txt", b"MIT", 0o644),
@@ -75,6 +78,7 @@ class CandidateFixture:
             (folder / (stem + suffix)).write_bytes(b"data")
             (folder / readme).write_bytes(windows_notice if target == "windows" else mac_notice)
             members = (["XUN Desktop/XUN Desktop.exe", "XUN Desktop/bin/xun.exe",
+                        "XUN Desktop/nsh/bundle.nshc", "XUN Desktop/nsh/capabilities.json",
                         "XUN Desktop/LICENSE.txt", "XUN Desktop/Geist-OFL.txt",
                         "XUN Desktop/nsh/app.json", "XUN Desktop/README.txt"] if target == "windows" else
                        self.mac_members())
@@ -200,9 +204,10 @@ class CandidateTests(CandidateFixture, unittest.TestCase):
         for tag in ("v1.2.4", "v1.2.3-beta", "vfoo"):
             with self.assertRaises(ValueError):
                 release.preflight(self.root, tag)
-        kernel.write_text("latest")
-        with self.assertRaisesRegex(ValueError, "KERNEL_VERSION"):
-            release.preflight(self.root, "")
+        for invalid in ("latest", "v0.4.0", "0.04.0", "0.4.0-preview.1"):
+            kernel.write_text(invalid + "\n")
+            with self.subTest(kernel=invalid), self.assertRaisesRegex(ValueError, "KERNEL_VERSION"):
+                release.preflight(self.root, "")
         kernel.write_text("0.4.0")
         manifest.write_text('[package]\nversion="2.0.0"')
         with self.assertRaisesRegex(ValueError, "versions differ"):
@@ -280,10 +285,24 @@ class CandidateTests(CandidateFixture, unittest.TestCase):
         (source / "SHA256SUMS").write_text(lines)
         return files
 
-    def test_macos_helper_and_license_are_nonempty_required_members(self):
+    def test_windows_requires_mixed_ui_resources(self):
+        self.fixture()
+        original = self.read_windows_members()
+        for resource in ("bundle.nshc", "capabilities.json"):
+            with self.subTest(resource=resource):
+                self.write_windows_members([
+                    (name, data) for name, data in original if name != "XUN Desktop/nsh/" + resource
+                ])
+                with self.assertRaisesRegex(ValueError, "missing archive member"):
+                    release.verify_candidate(self.root, "1.2.3")
+
+    def test_macos_helper_license_and_ui_are_nonempty_required_members(self):
         self.fixture()
         original = self.read_mac_members()
-        for required in (release.MAC_HELPER, release.MAC_LICENSE):
+        for required in (release.MAC_HELPER, release.MAC_LICENSE,
+                         "XUN Desktop.app/Contents/Resources/nsh/app.json",
+                         "XUN Desktop.app/Contents/Resources/nsh/bundle.nshc",
+                         "XUN Desktop.app/Contents/Resources/nsh/capabilities.json"):
             with self.subTest(missing=required):
                 self.write_mac_zip([
                     (name, data, mode) for name, data, mode in original if name != required

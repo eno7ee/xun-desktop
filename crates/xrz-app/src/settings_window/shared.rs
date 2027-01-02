@@ -138,7 +138,7 @@ pub(super) fn setting_group(
 }
 
 pub(super) fn setting_group_with_header(
-    title: &'static str,
+    title: impl Into<SharedString>,
     accessory: Option<AnyElement>,
     rows: Vec<AnyElement>,
 ) -> View {
@@ -152,7 +152,11 @@ pub(super) fn setting_group_with_header(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(text(title).ui_heading().text_color(|| theme().foreground))
+                .child(
+                    text(title.into())
+                        .ui_heading()
+                        .text_color(|| theme().foreground),
+                )
                 .children(accessory),
         )
         .child(

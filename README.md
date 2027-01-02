@@ -16,6 +16,8 @@ Fresh installs include a small offline [GeoSite list](resources/geo/domains.txt)
 
 Use Rust 1.101.0, cargo-nextest 0.9.155 and NSH 0.12.0. Linux development needs GIO and pkg-config. Native windows also require GTK 4.14+, WebKitGTK 6.0 and Clang development packages.
 
+NSH runs [App.tsx](App.tsx) with the native Rust module in `crates/xrz-app`. On Linux, prepare the pinned kernel in `bin/xun` with `sh scripts/fetch-kernel.sh`. With cached dependencies and TypeScript 7 (`NSH_TSC` or `tsc` on PATH), run `sh scripts/test-tsx.sh` to check the mixed UI and the release entry with isolated data and kernel copies. See [desktop UI](docs/desktop-ui.md).
+
 ```sh
 sh scripts/ci-local.sh focus xrz-app
 sh scripts/fetch-kernel.sh

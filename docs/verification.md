@@ -19,6 +19,7 @@ sh scripts/ci-local.sh focus crates/xrz-app/tests/console/console_stage.rs singl
 
 - `sh scripts/ci-local.sh docs`：当前状态文档日期与仓内链接。链接检查覆盖已跟踪及未被 Git 忽略的未跟踪 Markdown，被忽略的文件不检查。`workflows`：步骤映射、actionlint、Shell 语法与 ShellCheck。Linux CI 使用固定摘要的 actionlint 和 ShellCheck；本地使用 PATH，不自动安装。
 - `sh scripts/ci-local.sh push` 用于日常代码；`all` 另做 Windows release 资源交叉验收。用 `sh scripts/ci-local.sh repro` 查各项复现命令。`linux-native` 需要 GTK 4.14+、WebKitGTK 6.0、Clang 开发依赖。`linux-bundle` 独立运行。
+- [混合界面](desktop-ui.md)或原生导出变更另跑 `sh scripts/test-tsx.sh`。先准备[固定内核](#内核测试) `bin/xun`。脚本检查 `App.tsx` 构建、内嵌入口编译、TypeScript 与隔离交互。`hybrid-tests` 需要同一次构建的源代码包和能力清单，脚本设置路径并串行运行。默认工作区和 `focus` 不启用该 feature。Windows 和 macOS 的独立程序另在空目录核对，不依赖 `nsh/` 即可打开主窗口及设置。
 - 仓库提供 `.githooks/pre-push`。先用 `git config --get core.hooksPath` 和 `git rev-parse --git-path hooks/pre-push` 核对已有 Hook；确认可以切换后，执行 `git config --local core.hooksPath .githooks`。该配置对仓库内所有 Hook 生效，不合并旧 Hook。用 `git config --local --unset core.hooksPath` 撤销本地覆盖（先前有自定义路径时还原原值）。
 - Hook 只验证当前检出的提交，拒绝有已跟踪差异的推送。纯 Markdown 走 `docs`，日常代码走 `push`，版本标签、新引用、比较基线缺失、`KERNEL_VERSION`、资源、工作流和发行/打包脚本变更走 `all`。不能确定覆盖范围时手动跑 `all`。
 - 直接推送分支（包括 `main`）不触发远程 CI。若分支已有 PR，更新 PR 仍触发 `pull_request` 检查，包括纯文档改动。同一 PR 的新运行会取消进行中的旧运行。
@@ -66,13 +67,13 @@ Windows 的 `windows_registry` 测试会改动当前用户的代理设置，只�
 
 `sh scripts/ci-local.sh cross-windows` 单独编译 `xrz-core` 的 Windows 测试，检查其 Windows API 依赖是否完整，再执行应用与系统代理的交叉 Clippy。单独编译可发现联合构建时由其他包启用的依赖特性。真实内核契约由 Windows 原生门禁执行。
 
-`xrz-core` 的 `contract`、`e2e` 和 `kernel_process` 共用回环端口夹具。同一配置的端口同时预留，Nextest 在 `kernel-ports` 组内串行运行这些测试。测试进程释放端口到内核绑定之间，其他进程仍可能抢占；遇到冲突保留报错，不自动重试。
+`xrz-core` 的 `contract`、`e2e`、`kernel_process` 和 `xrz-app` 控制台中启动真实内核的用例在 Nextest 的 `kernel-ports` 组内串行运行。用 `cargo nextest show-config test-groups --locked --no-default-features -p xrz-app --test console` 核对分组。同一配置的端口同时预留，测试进程释放端口到内核绑定之间，其他进程仍可能抢占；遇到冲突保留报错，不自动重试。
 
 运行内核门控测试前，使用 `sh scripts/fetch-kernel.sh` 将固定内核安装到仓库根 `bin/`。凭据、稳定版检查和升级流程见[内核发布通道](release/kernel-releases.md)。缺少内核时应报告显式 SKIP 的范围。
 
 Windows 常规测试保留无内核环境，汇总显式 SKIP 提示（不是 Nextest 的过滤计数）。随后安装固定内核并运行 `sh scripts/ci-local.sh kernel-smoke`。Linux 可在本地复现同组测试，但不覆盖 Windows 原生行为；Unix SIGTERM 退出断言不能当成 Windows `TerminateProcess` 验收。
 
-`kernel-smoke` 核对 `bin/xun`（Windows 为 `bin/xun.exe`）与 `KERNEL_VERSION`，验证 CLI、控制面、启动与节点切换，再单独运行 `xrz-core` 的 `inspection::tests::pinned_kernel_contract`。脚本向该用例传入已核对的绝对路径，不采用外部候选版。缺内核、版本不符、扩展用例零匹配或失败均阻断冒烟。扩展契约覆盖 `capabilities`、`config schema`、`validate --json-v1`、同文件与域名策略变更的 `config diff`、`doctor` 和回环实例 `status`；不替代下方其余候选版验收。
+`kernel-smoke` 核对 `bin/xun`（Windows 为 `bin/xun.exe`）与 `KERNEL_VERSION`，验证 CLI、控制面、启动与节点切换，再分别运行 `xrz-core` 的 `inspection::tests::pinned_kernel_contract` 和 `xrz-app` 的 `updater::tests::pinned_kernel_file_install`。脚本传入已核对的绝对路径，不采用外部候选版。缺内核、版本不符、扩展用例零匹配或失败均阻断冒烟。安装测试在独立目录核对暂存副本的版本探测、首次安装和替换。扩展契约覆盖 `capabilities`、`config schema`、`validate --json-v1`、同文件与域名策略变更的 `config diff`、`doctor` 和回环实例 `status`；不替代下方其余候选版验收。
 
 ### 网络设置验收
 

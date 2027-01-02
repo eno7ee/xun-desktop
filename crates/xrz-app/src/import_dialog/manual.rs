@@ -325,34 +325,75 @@ impl ManualForm {
     }
 }
 
-pub(super) fn manual_tab_body(
-    form: ManualForm,
-    edit_hint: Memo<Option<String>>,
-) -> impl IntoElement {
-    let address_error = form.error(ManualForm::address);
-    let uuid_error = form.error(ManualForm::uuid);
-    let port_error = form.error(ManualForm::port);
-    let address_message = (ADDRESS_REQUIRED, element_ref());
-    let port_messages = [PORT_INVALID, PORT_ZERO].map(|message| (message, element_ref()));
-    let flow_error = form.error(ManualForm::flow);
-    let security_error = form.error(ManualForm::security);
-    let pbk_error = form.error(ManualForm::public_key);
-    let height = signal(0.0);
-    let constrained = move || form.reality.get() == "REALITY" && window().height.0 < 560.0;
-    let row_gap = move || px(if constrained() { 4.0 } else { 6.0 });
-    let reserve_hint = move || !constrained() && !form.submitted.get();
-    let validation_height = move || {
-        if constrained() {
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct FormProps {
+    pub children: Prop<Children>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, PropEnum)]
+pub enum ManualField {
+    #[default]
+    Endpoint,
+    Uuid,
+    Name,
+    Options,
+    Transport,
+    Sni,
+    Reality,
+}
+
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct RowProps {
+    pub field: Prop<ManualField>,
+}
+
+#[component]
+pub fn ManualRow(props: RowProps) -> impl IntoElement {
+    row(
+        use_context().expect("ManualForm"),
+        props.field.get_untracked(),
+    )
+}
+
+impl ManualForm {
+    fn constrained(self) -> bool {
+        self.reality.get() == "REALITY" && window().height.0 < 560.0
+    }
+
+    fn row_gap(self) -> Points {
+        px(if self.constrained() { 4.0 } else { 6.0 })
+    }
+
+    fn validation_height(self) -> Points {
+        if self.constrained() {
             px(0.0)
         } else {
             px(crate::ui::COMPACT_CONTROL_HEIGHT + 4.0 + 16.0 * font_scale())
         }
-    };
+    }
+}
+
+pub(super) fn manual_tab_body(
+    form: ManualForm,
+    edit_hint: Memo<Option<String>>,
+) -> impl IntoElement {
+    use ManualField::*;
+    let rows =
+        [Endpoint, Uuid, Name, Options, Transport, Sni, Reality].map(|field| row(form, field));
+    form_scroll(form, edit_hint, |fields| fields.children(rows))
+}
+
+pub(super) fn form_scroll(
+    form: ManualForm,
+    edit_hint: Memo<Option<String>>,
+    rows: impl FnOnce(View) -> View,
+) -> impl IntoElement {
+    let height = signal(0.0);
     scroll()
         .test_id("manual-form-scroll")
         .mx(px(-4.0))
         .h(move || {
-            if constrained() {
+            if form.constrained() {
                 window().height
             } else {
                 px(height.get())
@@ -360,12 +401,12 @@ pub(super) fn manual_tab_body(
         })
         .flex_shrink(1.0)
         .min_h_0()
-        .child(
+        .child(rows(
             view()
                 .test_id("manual-form-fields")
                 .on_layout(move |frame: &Bounds<Points>| height.set(frame.size.height.0))
                 .flex_col()
-                .gap(row_gap)
+                .gap(move || form.row_gap())
                 .px_1()
                 .child(when(
                     move || edit_hint.get().is_some(),
@@ -374,155 +415,179 @@ pub(super) fn manual_tab_body(
                             .text_xs()
                             .text_color(move || theme().muted_foreground)
                     },
-                ))
-                .child(form_row(
-                    "地址",
-                    view()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_3()
-                                .child(view().flex_1().min_w_0().child(reserved_input(
-                                    form.address,
-                                    "m-address",
-                                    "地址",
-                                    "example.com",
-                                    address_error,
-                                    [address_message],
-                                )))
-                                .child(field_label("端口"))
-                                .child(view().w(px(76.0)).flex_shrink_0().child(reserved_input(
-                                    form.port,
-                                    "m-port",
-                                    "端口",
-                                    "443",
-                                    port_error,
-                                    port_messages,
-                                ))),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap_2()
-                                .child(reserved_error(address_error, address_message))
-                                .child(view().flex_1().min_w_0().grid().grid_cols(1).children(
-                                    port_messages.map(|message| {
-                                        reserved_error(port_error, message)
-                                            .col_start(1)
-                                            .row_start(1)
-                                    }),
-                                )),
-                        ),
-                ))
-                .child(
-                    field_row("UUID", form.uuid, "m-uuid", "用户 ID", uuid_error)
-                        .min_h(validation_height),
-                )
-                .child(field_row(
-                    "名称",
-                    form.name,
-                    "m-name",
-                    "可选",
-                    computed(|| None),
-                ))
-                .child(
-                    form_row(
-                        "配置",
-                        view()
-                            .test_id("manual-config-band")
-                            .flex_row()
-                            .items_start()
-                            .rounded(move || px(radius_tile()))
-                            .bg(|| theme().muted)
-                            .child(view().flex_1().min_w_0().child(settings_select(
-                                "传输",
-                                "m-network",
-                                NETWORKS,
-                                form.network,
-                                computed(|| None),
-                            )))
-                            .child(vertical_rule())
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(settings_select(
-                                        "流控", "m-flow", FLOWS, form.flow, flow_error,
-                                    ))
-                                    .child(validation_space(reserve_hint, move || {
-                                        form.flow().err()
-                                    })),
-                            )
-                            .child(vertical_rule())
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(settings_select(
-                                        "加密",
-                                        "m-security",
-                                        SECURITIES,
-                                        form.reality,
-                                        security_error,
-                                    ))
-                                    .child(validation_space(reserve_hint, move || {
-                                        form.security().err()
-                                    })),
-                            ),
-                    )
-                    .my(move || px(if constrained() { 0.0 } else { 4.0 })),
-                )
-                .child(when(
-                    move || form.network.get() != "TCP",
-                    move || {
-                        paired_fields(
-                            "路径",
-                            manual_input(form.path, "m-path", "路径", "/path", computed(|| None)),
-                            "主机",
-                            manual_input(form.host, "m-host", "主机", "Host 头", computed(|| None)),
-                        )
-                    },
-                ))
-                .child(when(
-                    move || form.reality.get() != "无加密",
-                    move || {
-                        field_row(
-                            "SNI",
-                            form.sni,
-                            "m-sni",
-                            "www.microsoft.com",
-                            computed(|| None),
-                        )
-                    },
-                ))
-                .child(when(
-                    move || form.reality.get() == "REALITY",
-                    move || {
-                        view()
-                            .flex_col()
-                            .gap(row_gap)
-                            .child(
-                                field_row("公钥", form.pbk, "m-pbk", "REALITY 公钥", pbk_error)
-                                    .min_h(validation_height),
-                            )
-                            .child(paired_fields(
-                                "短 ID",
-                                manual_input(form.sid, "m-sid", "短 ID", "可选", computed(|| None)),
-                                "指纹",
-                                manual_input(
-                                    form.fingerprint,
-                                    "m-fp",
-                                    "指纹",
-                                    "chrome",
-                                    computed(|| None),
-                                ),
-                            ))
-                    },
                 )),
+        ))
+}
+
+fn row(form: ManualForm, field: ManualField) -> AnyElement {
+    match field {
+        ManualField::Endpoint => endpoint(form).into_element(),
+        ManualField::Uuid => field_row(
+            "UUID",
+            form.uuid,
+            "m-uuid",
+            "用户 ID",
+            form.error(ManualForm::uuid),
         )
+        .min_h(move || form.validation_height())
+        .into_element(),
+        ManualField::Name => {
+            field_row("名称", form.name, "m-name", "可选", computed(|| None)).into_element()
+        }
+        ManualField::Options => options(form).into_element(),
+        ManualField::Transport => when(
+            move || form.network.get() != "TCP",
+            move || {
+                paired_fields(
+                    "路径",
+                    manual_input(form.path, "m-path", "路径", "/path", computed(|| None)),
+                    "主机",
+                    manual_input(form.host, "m-host", "主机", "Host 头", computed(|| None)),
+                )
+            },
+        )
+        .into_element(),
+        ManualField::Sni => when(
+            move || form.reality.get() != "无加密",
+            move || {
+                field_row(
+                    "SNI",
+                    form.sni,
+                    "m-sni",
+                    "www.microsoft.com",
+                    computed(|| None),
+                )
+            },
+        )
+        .into_element(),
+        ManualField::Reality => reality_fields(form).into_element(),
+    }
+}
+
+fn endpoint(form: ManualForm) -> View {
+    let address_error = form.error(ManualForm::address);
+    let port_error = form.error(ManualForm::port);
+    let address_message = (ADDRESS_REQUIRED, element_ref());
+    let port_messages = [PORT_INVALID, PORT_ZERO].map(|message| (message, element_ref()));
+    form_row(
+        "地址",
+        view()
+            .flex_col()
+            .gap_1()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(view().flex_1().min_w_0().child(reserved_input(
+                        form.address,
+                        "m-address",
+                        "地址",
+                        "example.com",
+                        address_error,
+                        [address_message],
+                    )))
+                    .child(field_label("端口"))
+                    .child(view().w(px(76.0)).flex_shrink_0().child(reserved_input(
+                        form.port,
+                        "m-port",
+                        "端口",
+                        "443",
+                        port_error,
+                        port_messages,
+                    ))),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(reserved_error(address_error, address_message))
+                    .child(view().flex_1().min_w_0().grid().grid_cols(1).children(
+                        port_messages.map(|message| {
+                            reserved_error(port_error, message)
+                                .col_start(1)
+                                .row_start(1)
+                        }),
+                    )),
+            ),
+    )
+}
+
+fn options(form: ManualForm) -> View {
+    let flow_error = form.error(ManualForm::flow);
+    let security_error = form.error(ManualForm::security);
+    let reserve_hint = move || !form.constrained() && !form.submitted.get();
+    form_row(
+        "配置",
+        view()
+            .test_id("manual-config-band")
+            .flex_row()
+            .items_start()
+            .rounded(move || px(radius_tile()))
+            .bg(|| theme().muted)
+            .child(view().flex_1().min_w_0().child(settings_select(
+                "传输",
+                "m-network",
+                NETWORKS,
+                form.network,
+                computed(|| None),
+            )))
+            .child(vertical_rule())
+            .child(
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .child(settings_select(
+                        "流控", "m-flow", FLOWS, form.flow, flow_error,
+                    ))
+                    .child(validation_space(reserve_hint, move || form.flow().err())),
+            )
+            .child(vertical_rule())
+            .child(
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .child(settings_select(
+                        "加密",
+                        "m-security",
+                        SECURITIES,
+                        form.reality,
+                        security_error,
+                    ))
+                    .child(validation_space(reserve_hint, move || {
+                        form.security().err()
+                    })),
+            ),
+    )
+    .my(move || px(if form.constrained() { 0.0 } else { 4.0 }))
+}
+
+fn reality_fields(form: ManualForm) -> impl IntoElement {
+    let pbk_error = form.error(ManualForm::public_key);
+    when(
+        move || form.reality.get() == "REALITY",
+        move || {
+            view()
+                .flex_col()
+                .gap(move || form.row_gap())
+                .child(
+                    field_row("公钥", form.pbk, "m-pbk", "REALITY 公钥", pbk_error)
+                        .min_h(move || form.validation_height()),
+                )
+                .child(paired_fields(
+                    "短 ID",
+                    manual_input(form.sid, "m-sid", "短 ID", "可选", computed(|| None)),
+                    "指纹",
+                    manual_input(
+                        form.fingerprint,
+                        "m-fp",
+                        "指纹",
+                        "chrome",
+                        computed(|| None),
+                    ),
+                ))
+        },
+    )
 }
 
 fn validation_space(

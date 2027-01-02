@@ -29,6 +29,9 @@ use crate::ui::{
 use super::evidence::{self, DnsEvidence, SniffEvidence};
 use super::navigator::Jump;
 
+const TARGET_LABEL: &str = "目标";
+const SNIFF_DOMAIN_LABEL: &str = "嗅探域名";
+
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, PartialEq)]
 enum State {
@@ -228,7 +231,7 @@ impl Panel {
                 move || {
                     let domain = crate::ui::tech_input(
                         self.sniff_domain,
-                        "嗅探域名假设",
+                        SNIFF_DOMAIN_LABEL,
                         move |v: &str| {
                             self.sniff_domain.set(v.to_owned());
                             self.invalidate();
@@ -236,7 +239,7 @@ impl Panel {
                     )
                     .test_id("explain-sniff-domain")
                     .placeholder("未指定");
-                    setting_row("嗅探域名", domain, "仅假设路由目标")
+                    setting_row(SNIFF_DOMAIN_LABEL, domain, "仅假设路由目标")
                 },
             ))
     }
@@ -277,7 +280,7 @@ impl Panel {
         .gap_2();
 
         let submitted = stored(false);
-        let target_input = crate::ui::tech_input(self.target, "试算目标", move |text: &str| {
+        let target_input = crate::ui::tech_input(self.target, TARGET_LABEL, move |text: &str| {
             self.target.set(text.to_owned());
             self.invalidate();
         })
@@ -395,7 +398,7 @@ impl Panel {
                         ))
                 })
                 .into_element(),
-                target_row("目标", target_input, move || {
+                target_row(TARGET_LABEL, target_input, move || {
                     self.state.with(|state| match state {
                         State::Failed(Failure::Target(message)) => Some(*message),
                         _ => None,

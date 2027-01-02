@@ -19,12 +19,12 @@ const PREVIEW_PAGE_SIZE: usize = 50;
 #[derive(Clone, Copy)]
 pub(super) struct TransferState {
     rules: Signal<RoutingPrefs>,
-    import_open: Signal<bool>,
+    pub(super) import_open: Signal<bool>,
     import_text: Signal<String>,
     import_error: Signal<Option<String>>,
     import_page: Signal<usize>,
     picker: DraftPicker,
-    export_open: Signal<bool>,
+    pub(super) export_open: Signal<bool>,
 }
 
 impl TransferState {
@@ -40,9 +40,21 @@ impl TransferState {
         }
     }
 
-    pub(super) fn actions(self) -> impl IntoElement {
-        let import = menu_text("导入规则…").on_select(move || self.open_import());
-        let export = menu_text("导出规则…").on_select(move || self.export_open.set(true));
+    pub(super) fn has_input(self) -> bool {
+        self.import_text.with(|text| !text.is_empty())
+    }
+
+    pub(super) fn actions(self, forms: Stored<super::Forms>) -> impl IntoElement {
+        let import = menu_text("导入规则…").on_select(move || {
+            if !forms.get().busy() {
+                self.open_import();
+            }
+        });
+        let export = menu_text("导出规则…").on_select(move || {
+            if !forms.get().busy() {
+                self.export_open.set(true);
+            }
+        });
         dropdown_menu(Align::End, None)
             .trigger(compact_button("更多", || true, || {}))
             .child(import)
@@ -100,6 +112,9 @@ pub(super) fn import_dialog(state: TransferState, toasts: Toasts) -> impl IntoEl
         ..
     } = state;
     let preview = computed(move || {
+        if !import_open.get() {
+            return None;
+        }
         let raw = import_text.get();
         if raw.trim().is_empty() {
             return None;

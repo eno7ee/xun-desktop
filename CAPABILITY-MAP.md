@@ -1,6 +1,6 @@
 # XUN Desktop 连接工作台：能力图
 
-按[产品约束](docs/product.md)和[规划](docs/roadmap.md)推进。能力 ID 不要求同名代码模块；规格中的待落实项和平台缺口不代表已交付。跨模块交互见[界面质量](docs/specs/SPEC-interface-quality.md)，打包与发布见 [CI 能力图](CAPABILITY-MAP-ci.md)。
+按[产品约束](docs/product.md)和[规划](docs/roadmap.md)推进。能力 ID 不要求同名代码模块；规格中的待落实项和平台缺口不代表已交付。TSX 页面与原生控件的分工和测试见[桌面界面](docs/desktop-ui.md)，跨模块交互见[界面质量](docs/specs/SPEC-interface-quality.md)，打包与发布见 [CI 能力图](CAPABILITY-MAP-ci.md)。
 
 | 模块 ID | 职责 | 依赖 | 规格 |
 | --- | --- | --- | --- |

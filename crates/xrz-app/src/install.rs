@@ -80,6 +80,7 @@ pub enum InstallError {
         path: PathBuf,
     },
     SourceIsStage,
+    StageChanged,
     ProtectedBundle,
     #[cfg(target_os = "linux")]
     ReadOnlyKernel,
@@ -94,6 +95,7 @@ impl fmt::Display for InstallError {
         match self {
             Self::Missing { .. } => write!(f, "要安装的内核文件不存在"),
             Self::SourceIsStage => write!(f, "不能把内核暂存文件自身作为安装来源"),
+            Self::StageChanged => write!(f, "内核暂存文件已变化，已取消安装，请重新选择文件"),
             #[cfg(target_os = "linux")]
             Self::ReadOnlyKernel => write!(
                 f,
@@ -120,7 +122,10 @@ impl fmt::Display for InstallError {
 impl std::error::Error for InstallError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Missing { .. } | Self::SourceIsStage | Self::ProtectedBundle => None,
+            Self::Missing { .. }
+            | Self::SourceIsStage
+            | Self::StageChanged
+            | Self::ProtectedBundle => None,
             #[cfg(target_os = "linux")]
             Self::ReadOnlyKernel => None,
             Self::Io { source, .. } => Some(source),
@@ -345,27 +350,150 @@ pub fn swap(staged: &Path, target: &Path) -> Result<(), InstallError> {
 }
 
 pub fn replace(staged: &Path, target: &Path) -> Result<(), InstallError> {
-    if !staged.is_file() {
-        return Err(InstallError::Missing {
-            path: staged.to_path_buf(),
-        });
-    }
-    ensure_writable_target(target)?;
-    let stage = stage_path(target);
-    if let Err(error) = copy_executable(staged, &stage) {
-        if !same_file(staged, &stage) {
-            let _ = remove_if_exists(&stage);
+    StagedKernel::copy(staged, target, false)?.publish()
+}
+
+pub(crate) struct StagedKernel<'a> {
+    target: &'a Path,
+    path: PathBuf,
+    fingerprint: FileFingerprint,
+    published: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileFingerprint {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    mode: u32,
+    #[cfg(windows)]
+    created: Option<std::time::SystemTime>,
+}
+
+impl FileFingerprint {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            dev: metadata.dev(),
+            #[cfg(unix)]
+            ino: metadata.ino(),
+            #[cfg(unix)]
+            mode: metadata.mode(),
+            #[cfg(windows)]
+            created: metadata.created().ok(),
         }
-        return Err(error);
     }
-    if let Err(source) = fs::rename(&stage, target) {
-        let _ = remove_if_exists(&stage);
-        return Err(InstallError::Io {
-            path: target.to_path_buf(),
+}
+
+pub(crate) fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
+    let metadata = fs::metadata(path).ok()?;
+    metadata
+        .is_file()
+        .then(|| FileFingerprint::from_metadata(&metadata))
+}
+
+impl<'a> StagedKernel<'a> {
+    pub(crate) fn copy(
+        source: &Path,
+        target: &'a Path,
+        create_parent: bool,
+    ) -> Result<Self, InstallError> {
+        if !source.is_file() {
+            return Err(InstallError::Missing {
+                path: source.to_owned(),
+            });
+        }
+        ensure_writable_target(target)?;
+        if create_parent && let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|source| InstallError::Io {
+                path: parent.to_owned(),
+                source,
+            })?;
+        }
+        let path = stage_path(target);
+        if same_file(source, &path) {
+            return Err(InstallError::SourceIsStage);
+        }
+        let io_error = |source| InstallError::Io {
+            path: path.clone(),
             source,
+        };
+        let mut input = fs::File::open(source).map_err(io_error)?;
+        let mut output = fs::File::create_new(&path).map_err(io_error)?;
+        let copied = io::copy(&mut input, &mut output).and_then(|_| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                output.set_permissions(fs::Permissions::from_mode(0o755))?;
+            }
+            #[cfg(windows)]
+            output.set_modified(std::time::SystemTime::now())?;
+            output.sync_all()
         });
+        let metadata = output.metadata().map_err(io_error)?;
+        drop(output);
+        let stage = Self {
+            target,
+            path,
+            fingerprint: FileFingerprint::from_metadata(&metadata),
+            published: false,
+        };
+        copied.map_err(|source| InstallError::Io {
+            path: stage.path.clone(),
+            source,
+        })?;
+        stage.check_ownership()?;
+        Ok(stage)
     }
-    Ok(())
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn check_ownership(&self) -> Result<(), InstallError> {
+        if !self.path.is_symlink()
+            && file_fingerprint(&self.path).as_ref() == Some(&self.fingerprint)
+        {
+            Ok(())
+        } else {
+            Err(InstallError::StageChanged)
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn publish_new(self) -> Result<(), InstallError> {
+        self.check_ownership()?;
+        fs::hard_link(&self.path, self.target).map_err(|source| InstallError::Io {
+            path: self.target.to_owned(),
+            source,
+        })
+    }
+
+    pub(crate) fn publish(mut self) -> Result<(), InstallError> {
+        self.check_ownership()?;
+        fs::rename(self.path(), self.target).map_err(|source| InstallError::Io {
+            path: self.target.to_owned(),
+            source,
+        })?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedKernel<'_> {
+    fn drop(&mut self) {
+        if !self.published && self.check_ownership().is_ok() {
+            let _ = remove_if_exists(&self.path);
+        }
+    }
 }
 
 pub fn commit(target: &Path) {
@@ -430,32 +558,8 @@ pub fn place_target(dir: &Path) -> PathBuf {
 }
 
 pub fn place(staged: &Path, dir: &Path) -> Result<PathBuf, InstallError> {
-    if !staged.is_file() {
-        return Err(InstallError::Missing {
-            path: staged.to_path_buf(),
-        });
-    }
     let target = place_target(dir);
-    ensure_writable_target(&target)?;
-    let bin_dir = dir.join("bin");
-    fs::create_dir_all(&bin_dir).map_err(|source| InstallError::Io {
-        path: bin_dir.clone(),
-        source,
-    })?;
-    let stage = stage_path(&target);
-    if let Err(error) = copy_executable(staged, &stage) {
-        if !same_file(staged, &stage) {
-            let _ = remove_if_exists(&stage);
-        }
-        return Err(error);
-    }
-    if let Err(source) = fs::rename(&stage, &target) {
-        let _ = fs::remove_file(&stage);
-        return Err(InstallError::Io {
-            path: target.clone(),
-            source,
-        });
-    }
+    StagedKernel::copy(staged, &target, true)?.publish()?;
     Ok(target)
 }
 
@@ -800,6 +904,25 @@ mod tests {
             place(&missing, &dir).unwrap_err(),
             InstallError::Missing { path } if path == missing
         ));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn staging_preserves_new_target_and_unowned_stage() {
+        let (target, source) = target_and_staged("stage-owned");
+        let path = stage_path(&target);
+        let stage = StagedKernel::copy(&source, &target, false).unwrap();
+        assert!(stage.publish_new().is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert!(!path.exists());
+        let stage = StagedKernel::copy(&source, &target, false).unwrap();
+        fs::remove_file(&path).unwrap();
+        write(&path, b"external");
+        assert!(matches!(stage.publish(), Err(InstallError::StageChanged)));
+        assert!(StagedKernel::copy(&source, &target, false).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        fs::remove_dir_all(target.parent().unwrap().parent().unwrap()).unwrap();
     }
 
     #[test]

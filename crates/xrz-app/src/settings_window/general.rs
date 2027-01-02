@@ -9,98 +9,99 @@ use crate::ui::{Toasts, Typography, preference_switch};
 use super::shared::{setting_group, setting_row, setting_row_dynamic_hint};
 
 pub fn general_section() -> impl IntoElement {
+    use GeneralField::*;
+    let group = |title, fields: &[GeneralField]| {
+        let mut rows = Vec::new();
+        for &kind in fields {
+            if !rows.is_empty() {
+                rows.push(crate::ui::hairline().into_element());
+            }
+            rows.push(field(kind));
+        }
+        setting_group(title, "", rows).into_element()
+    };
+    super::shared::section_scroll(vec![
+        group(
+            "启动与窗口",
+            &[
+                AutoConnect,
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                StartMinimized,
+                CloseToTray,
+                Login,
+            ],
+        ),
+        group("外观", &[Appearance, Accent]),
+        group("通知", &[Notifications]),
+        group("字体与排版", &[Fonts]),
+    ])
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, PropEnum)]
+pub enum GeneralField {
+    #[default]
+    AutoConnect,
+    StartMinimized,
+    CloseToTray,
+    Login,
+    Appearance,
+    Accent,
+    Notifications,
+    Fonts,
+}
+
+pub(super) fn field(kind: GeneralField) -> AnyElement {
+    use GeneralField::*;
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
-    let login_item =
-        use_context::<LoginItemService>().expect("LoginItemService context 由 App 提供");
-    effect(move || login_item.refresh());
-
-    super::shared::section_scroll(vec![
-        setting_group(
-            "启动与窗口",
-            "",
-            vec![
-                setting_row_dynamic_hint(
-                    "打开应用时启动内核",
-                    auto_connect_switch(data.clone(), toasts.clone()),
-                    {
-                        let data = data.clone();
-                        when(
-                            move || data.display_preferences().auto_connect,
-                            || {
-                                text("使用上次节点 · 系统代理单独开启")
-                                    .ui_hint()
-                                    .text_color(|| theme().muted_foreground)
-                            },
-                        )
-                        .into_element()
+    match kind {
+        AutoConnect => setting_row_dynamic_hint(
+            "打开应用时启动内核",
+            auto_connect_switch(data.clone(), toasts),
+            {
+                when(
+                    move || data.display_preferences().auto_connect,
+                    || {
+                        text("使用上次节点 · 系统代理单独开启")
+                            .ui_hint()
+                            .text_color(|| theme().muted_foreground)
                     },
                 )
-                .min_h(|| px((20.0 + 18.0) * font_scale() + 4.0))
-                .content_center()
-                .into_element(),
-                crate::ui::hairline().into_element(),
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
-                setting_row(
-                    "启动方式",
-                    start_minimized_switch(data.clone(), toasts.clone()),
-                    "",
-                )
-                .into_element(),
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
-                crate::ui::hairline().into_element(),
-                setting_row_dynamic_hint(
-                    "关闭主窗口",
-                    close_to_tray_switch(data.clone(), toasts.clone()),
-                    close_to_tray_hint(data.clone()),
-                )
-                .into_element(),
-                crate::ui::hairline().into_element(),
-                setting_row_dynamic_hint(
-                    "登录时启动",
-                    login_at_startup_switch(login_item, toasts.clone()),
-                    login_at_startup_hint(login_item),
-                )
-                .into_element(),
-            ],
+                .into_element()
+            },
+        )
+        .min_h(|| px((20.0 + 18.0) * font_scale() + 4.0))
+        .content_center()
+        .into_element(),
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        StartMinimized => {
+            setting_row("启动方式", start_minimized_switch(data, toasts), "").into_element()
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        StartMinimized => view().hidden().into_element(),
+        CloseToTray => setting_row_dynamic_hint(
+            "关闭主窗口",
+            close_to_tray_switch(data.clone(), toasts),
+            close_to_tray_hint(data),
         )
         .into_element(),
-        setting_group(
-            "外观",
-            "",
-            vec![
-                setting_row(
-                    "外观模式",
-                    appearance_choices(data.clone(), toasts.clone()),
-                    "",
-                )
-                .into_element(),
-                crate::ui::hairline().into_element(),
-                setting_row("主题色", accent_choices(data.clone(), toasts.clone()), "")
-                    .into_element(),
-            ],
-        )
-        .into_element(),
-        setting_group(
-            "通知",
-            "",
-            vec![
-                setting_row(
-                    "后台异常通知",
-                    background_alert_switch(data.clone(), toasts.clone()),
-                    "",
-                )
-                .into_element(),
-            ],
-        )
-        .into_element(),
-        setting_group(
-            "字体与排版",
-            "",
-            vec![super::fonts::choices(data, toasts).into_element()],
-        )
-        .into_element(),
-    ])
+        Login => {
+            let login_item = use_context::<LoginItemService>().expect("LoginItemService");
+            effect(move || login_item.refresh());
+            setting_row_dynamic_hint(
+                "登录时启动",
+                login_at_startup_switch(login_item, toasts),
+                login_at_startup_hint(login_item),
+            )
+            .into_element()
+        }
+        Appearance => setting_row("外观模式", appearance_choices(data, toasts), "").into_element(),
+        Accent => setting_row("主题色", accent_choices(data, toasts), "").into_element(),
+        Notifications => {
+            setting_row("后台异常通知", background_alert_switch(data, toasts), "").into_element()
+        }
+        Fonts => super::fonts::choices(data, toasts).into_element(),
+    }
 }
 
 fn bool_pref_switch(

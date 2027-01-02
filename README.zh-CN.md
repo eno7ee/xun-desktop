@@ -113,7 +113,7 @@ sh scripts/ci-local.sh repro         # 打印 CI ↔ 本地对照表（CI 失败
 
 ## 运行与预览
 
-界面交互（`nsh run` 等命令、web 预览、打包）见 [NSH 文档](https://nsh.dev/docs/)。注意运行应用根组件会真实
+桌面界面采用 [TSX 与 Rust 混合入口](docs/desktop-ui.md)，本地隔离检查用 `sh scripts/test-tsx.sh`。界面交互与打包见 [NSH 文档](https://nsh.dev/docs/)。注意运行应用根组件会真实
 读写配置并可能执行内核；Windows 系统代理测试会修改真实代理设置——这类
 命令不是无副作用的验证手段，见
 [SPEC-experience-foundations.md](docs/specs/SPEC-experience-foundations.md) 的验证边界。

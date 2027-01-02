@@ -7,6 +7,25 @@ mod routing;
 mod routing_controls;
 mod settings;
 
+use nsh_core::prelude::*;
+use xrz_app::nav::SettingsSection;
+
+#[derive(Debug, Clone, PartialEq, Props)]
+struct SectionProps {
+    section: Prop<SettingsSection>,
+}
+
+#[component]
+fn SectionHost(props: SectionProps) -> impl IntoElement {
+    xrz_app::settings_window::section_host(props.section.get_untracked())
+}
+
+fn section_root(section: SettingsSection) -> nsh_engine::Root {
+    nsh_engine::Root::new::<SectionHost>(move || SectionProps {
+        section: section.into(),
+    })
+}
+
 fn assert_form_actions(app: &nsh_testing::Headless, labels: &[&str]) {
     common::assert_dialog_actions(app, "id:settings-form-card", labels);
     let bounds = |selector: &str| {

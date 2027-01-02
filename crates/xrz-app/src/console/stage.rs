@@ -1,6 +1,7 @@
 mod receipt;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stability_tests;
+use super::desktop::{ContentProps, StageProps};
 use receipt::fact_latency;
 use std::rc::Rc;
 
@@ -65,11 +66,7 @@ pub(super) fn stack_gap() -> f32 {
     if compact() { COMPACT_PAD } else { CHOICES_GAP }
 }
 
-pub fn stage(
-    open_import: Rc<dyn Fn()>,
-    stats_open: Signal<Option<bool>>,
-    split: Memo<bool>,
-) -> impl IntoElement {
+pub fn stage(stats_open: Signal<Option<bool>>, split: Memo<bool>) -> impl IntoElement {
     let viewport = signal(0.0);
     let measured = signal(0.0);
     let feedback_overflow = signal(0.0);
@@ -80,7 +77,7 @@ pub fn stage(
             collapsed_height.set(height);
         }
     });
-    let main = stage_main(open_import, stats_open, split, feedback_overflow)
+    let main = stage_main(stats_open, split, feedback_overflow)
         .on_layout(move |frame: &Bounds<Points>| measured.set(frame.size.height.0));
     view()
         .test_id("console-stage")
@@ -112,12 +109,20 @@ pub fn stage(
                 .w_full()
                 .flex_row()
                 .justify_center()
-                .child(choices()),
+                .child(
+                    match use_context::<StageProps>().and_then(|p| p.choices.get()) {
+                        Some(slot) => slot
+                            .element()
+                            .w_full()
+                            .max_w(px(STAGE_MAIN_W))
+                            .into_element(),
+                        None => choices().into_element(),
+                    },
+                ),
         )
 }
 
 fn stage_main(
-    open_import: Rc<dyn Fn()>,
     stats_open: Signal<Option<bool>>,
     split: Memo<bool>,
     feedback_overflow: Signal<f32>,
@@ -147,17 +152,16 @@ fn stage_main(
                 .flex_col()
                 .child(state_band(feedback_overflow))
                 .child(
-                    when(move || needs_first_node.get(), {
-                        let open_import = open_import.clone();
-                        move || {
-                            let open_import = open_import.clone();
-                            when(
-                                move || !split.get(),
-                                move || empty_guidance(open_import.clone()),
-                            )
+                    when(
+                        move || needs_first_node.get(),
+                        move || when(move || !split.get(), empty_guidance),
+                    )
+                    .otherwise(move || {
+                        match use_context::<StageProps>().and_then(|p| p.profile.get()) {
+                            Some(slot) => slot.element().w_full().into_element(),
+                            None => profile_surface(stats_open).into_element(),
                         }
-                    })
-                    .otherwise(move || profile_surface(stats_open)),
+                    }),
                 )
                 .child({
                     #[cfg(not(target_arch = "wasm32"))]
@@ -244,40 +248,47 @@ pub(super) fn private_state_block(session: KernelSession, data: DataStore) -> im
 }
 
 fn state_block(session: KernelSession, data: DataStore, feedback: View) -> impl IntoElement {
+    let controls = match use_context::<StageProps>().and_then(|p| p.controls.get()) {
+        Some(slot) => slot.element().w_full().into_element(),
+        None => view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap(|| px(if compact() { 12.0 } else { 8.0 }))
+            .child(toggle_control(session.clone(), data))
+            .child(status_control(session))
+            .into_element(),
+    };
     view()
         .test_id("console-state-block")
         .gap_1()
         .flex_col()
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_center()
-                .gap(|| px(if compact() { 12.0 } else { 8.0 }))
-                .child(
-                    view()
-                        .w(|| {
-                            if compact() {
-                                Length::from(px(SWITCH_W))
-                            } else {
-                                Length::from(relative(1.0))
-                            }
-                        })
-                        .items_center()
-                        .child(big_switch(session.clone(), data)),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .min_w(|| px(if compact() { COMPACT_STATUS_WIDTH } else { 0.0 }))
-                        .gap_2()
-                        .child(crate::ui::micro_label_zh("内核"))
-                        .child(phase_word(session)),
-                ),
-        )
+        .child(controls)
         .child(feedback)
+}
+
+fn toggle_control(session: KernelSession, data: DataStore) -> impl IntoElement {
+    view()
+        .w(|| {
+            if compact() {
+                Length::from(px(SWITCH_W))
+            } else {
+                Length::from(relative(1.0))
+            }
+        })
+        .items_center()
+        .child(big_switch(session, data))
+}
+
+fn status_control(session: KernelSession) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .min_w(|| px(if compact() { COMPACT_STATUS_WIDTH } else { 0.0 }))
+        .gap_2()
+        .child(crate::ui::micro_label_zh("内核"))
+        .child(phase_word(session))
 }
 
 fn feedback_slot(session: KernelSession, has_actions: impl Fn() -> bool + 'static) -> View {
@@ -438,7 +449,10 @@ fn select_indicator() -> impl IntoElement {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn kernel_missing_guidance() -> impl IntoElement {
+fn kernel_missing_guidance() -> AnyElement {
+    if let Some(slot) = use_context::<StageProps>().and_then(|p| p.missing.get()) {
+        return slot.element().w_full().into_element();
+    }
     view()
         .test_id("console-kernel-missing")
         .flex_row()
@@ -451,13 +465,17 @@ fn kernel_missing_guidance() -> impl IntoElement {
                 .text_sm()
                 .text_color(move || theme().muted_foreground),
         )
-        .child(
-            kernel_maintenance_button(crate::ConnectionMenu::Install)
-                .flex_row_reverse()
-                .child(crate::ui::icon_dynamic(IconName::Kernel, 16.0, || {
-                    theme().muted_foreground
-                })),
-        )
+        .child(install_button())
+        .into_element()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn install_button() -> impl IntoElement {
+    kernel_maintenance_button(crate::ConnectionMenu::Install)
+        .flex_row_reverse()
+        .child(crate::ui::icon_dynamic(IconName::Kernel, 16.0, || {
+            theme().muted_foreground
+        }))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -484,7 +502,20 @@ fn kernel_maintenance_button(kind: crate::ConnectionMenu) -> nsh_ui::ButtonEleme
     })
 }
 
-fn empty_guidance(open_import: Rc<dyn Fn()>) -> impl IntoElement {
+fn first_node_button() -> impl IntoElement {
+    let editor = use_context::<crate::import_dialog::EditSession>().expect("EditSession");
+    primary_button("导入节点…", || true, move || editor.begin_import())
+}
+
+#[component]
+pub fn ImportNodeButton() -> impl IntoElement {
+    first_node_button()
+}
+
+fn empty_guidance() -> AnyElement {
+    if let Some(slot) = use_context::<StageProps>().and_then(|p| p.first_node.get()) {
+        return slot.element().w_full().into_element();
+    }
     view()
         .test_id("console-empty-guidance")
         .w_full()
@@ -498,10 +529,14 @@ fn empty_guidance(open_import: Rc<dyn Fn()>) -> impl IntoElement {
                 .ui_heading()
                 .text_color(move || theme().foreground),
         )
-        .child(primary_button("导入节点…", || true, move || open_import()))
+        .child(first_node_button())
+        .into_element()
 }
 
-fn unselected_guidance(nav: Nav) -> impl IntoElement {
+fn unselected_guidance(nav: Nav) -> AnyElement {
+    if let Some(slot) = use_context::<StageProps>().and_then(|p| p.unselected.get()) {
+        return slot.element().w_full().into_element();
+    }
     view()
         .test_id("console-unselected-guidance")
         .mt(px(12.0))
@@ -514,11 +549,12 @@ fn unselected_guidance(nav: Nav) -> impl IntoElement {
                 .text_sm()
                 .text_color(move || theme().muted_foreground),
         )
-        .child(default_button(
-            "选择节点…",
-            || true,
-            move || nav.request_quick_switch(),
-        ))
+        .child(select_node_button(nav))
+        .into_element()
+}
+
+fn select_node_button(nav: Nav) -> impl IntoElement {
+    default_button("选择节点…", || true, move || nav.request_quick_switch())
 }
 
 fn is_advanced(data: &DataStore) -> bool {
@@ -1016,8 +1052,6 @@ fn copy_address_chip(address: String, toasts: &Toasts) -> impl IntoElement {
 }
 
 fn facts_group(stats_open: Signal<Option<bool>>) -> impl IntoElement {
-    let ports = local_ports();
-    let nav = use_context::<Nav>().expect("Nav");
     view()
         .test_id("console-facts")
         .w_full()
@@ -1025,15 +1059,121 @@ fn facts_group(stats_open: Signal<Option<bool>>) -> impl IntoElement {
         .gap_1()
         .child(fact_latency())
         .child(super::traffic_tape::panel())
-        .child(collapsible_section(
-            "console-section-stats",
-            "console-section-stats-head",
-            "本地端口",
-            stats_open,
-            move || port_summary(ports),
-            move || port_edit(ports, nav),
-            move || fact_ports(ports),
-        ))
+        .child(port_section(stats_open))
+}
+
+fn port_section(stats_open: Signal<Option<bool>>) -> impl IntoElement {
+    let ports = local_ports();
+    let nav = use_context::<Nav>().expect("Nav");
+    collapsible_section(
+        "console-section-stats",
+        "console-section-stats-head",
+        "本地端口",
+        stats_open,
+        move || port_summary(ports),
+        move || port_edit(ports, nav),
+        move || fact_ports(ports),
+    )
+}
+
+pub(super) fn register(registry: &mut Registry) {
+    registry
+        .register::<KernelToggle>()
+        .register::<KernelStatus>()
+        .register::<ChooseNode>()
+        .register::<InstallKernel>()
+        .register::<CurrentNode>()
+        .register::<ProbeReceipt>()
+        .register::<TrafficTape>()
+        .register::<LocalListeners>()
+        .register::<ProxyWarning>()
+        .register::<ChoiceCard>()
+        .register::<RoutingChoice>()
+        .register::<ChoiceDivider>()
+        .register::<SystemProxyChoice>();
+}
+
+#[component]
+pub fn KernelToggle() -> impl IntoElement {
+    toggle_control(
+        use_context().expect("KernelSession"),
+        use_context().expect("DataStore"),
+    )
+}
+
+#[component]
+pub fn KernelStatus() -> impl IntoElement {
+    status_control(use_context().expect("KernelSession"))
+}
+
+#[component]
+pub fn ChooseNode() -> impl IntoElement {
+    select_node_button(use_context().expect("Nav"))
+}
+
+#[component]
+pub fn InstallKernel() -> impl IntoElement {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        install_button()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        view().hidden()
+    }
+}
+
+#[component]
+pub fn CurrentNode() -> impl IntoElement {
+    node_identity()
+}
+
+#[component]
+pub fn ProbeReceipt() -> impl IntoElement {
+    fact_latency()
+}
+
+#[component]
+pub fn TrafficTape() -> impl IntoElement {
+    super::traffic_tape::panel()
+}
+
+#[component]
+pub fn LocalListeners() -> impl IntoElement {
+    port_section(
+        use_context::<super::PortDisclosure>()
+            .expect("PortDisclosure")
+            .0,
+    )
+}
+
+#[component]
+pub fn ProxyWarning() -> impl IntoElement {
+    super::system_proxy::leftover_banner(use_context().expect("ProxyService"))
+}
+
+#[component]
+pub fn ChoiceCard(props: ContentProps) -> impl IntoElement {
+    card()
+        .w_full()
+        .flex_col()
+        .overflow_hidden()
+        .child(props.children)
+}
+
+#[component]
+pub fn RoutingChoice() -> impl IntoElement {
+    routing_control()
+}
+
+#[component]
+pub fn ChoiceDivider() -> impl IntoElement {
+    crate::ui::divider()
+}
+
+#[component]
+pub fn SystemProxyChoice() -> impl IntoElement {
+    super::sysproxy_choice()
 }
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -1414,13 +1554,13 @@ fn choices() -> impl IntoElement {
                 .w_full()
                 .flex_col()
                 .overflow_hidden()
-                .child(routing_choice())
+                .child(routing_control())
                 .child(crate::ui::divider())
                 .child(super::sysproxy_choice()),
         )
 }
 
-fn routing_choice() -> impl IntoElement {
+fn routing_control() -> impl IntoElement {
     let data = use_context::<DataStore>().expect("DataStore context 由 App 提供");
     let session = use_context::<KernelSession>().expect("KernelSession context 由 App 提供");
     let flow = use_context::<SwitchFlow>().expect("SwitchFlow context 由 App 提供");
@@ -1631,7 +1771,10 @@ mod section_keyboard_tests {
             session.apply(crate::session::KernelEvent::StateChanged(
                 Phase::StopUnconfirmed("进程可能仍在运行".into()),
             ));
-            provide_context(crate::updater::Updater::new(session.exit_gate()));
+            provide_context(crate::updater::Updater::with_initial(
+                session.exit_gate(),
+                crate::updater::InstalledKernel::Unknown,
+            ));
             let phase = session.phase();
             provide_context(session);
             provide_context(DataStore::open_in(

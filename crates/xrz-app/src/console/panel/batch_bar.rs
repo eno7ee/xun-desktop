@@ -12,6 +12,7 @@ pub(super) fn batch_bar(
     data: DataStore,
     filtered: Memo<Rc<Vec<Node>>>,
     batch: BatchSelection,
+    render: Option<Renderer<super::batch_delete::DeleteSummary>>,
 ) -> impl IntoElement {
     let toasts = use_context::<Toasts>().expect("Toasts context 由 App 提供");
     let count = computed(move || batch.count());
@@ -83,6 +84,6 @@ pub(super) fn batch_bar(
                 .child(bar),
         )
         .child(super::batch_delete::dialog(
-            confirm, data, filtered, batch, toasts,
+            confirm, data, filtered, batch, toasts, render,
         ))
 }

@@ -11,3 +11,17 @@ test-group = 'windows-registry'
 [[profile.default.overrides]]
 filter = 'package(=xrz-core) & (binary(=contract) | binary(=e2e) | binary(=kernel_process))'
 test-group = 'kernel-ports'
+
+[[profile.default.overrides]]
+filter = '''
+package(=xrz-app) & binary(=console) & (
+    test(=console_panel::node_edits_identify_the_running_target_until_explicit_restart)
+  | test(=console_panel::panel_click_switches_node_while_running)
+  | test(=console_panel::panel_delete_current_node_is_blocked_while_running)
+  | test(=console_sections::running_ipv4_receipt_keeps_switch_and_ports_visible)
+  | test(=console_stage::previous_running_node_can_be_selected_again_without_reordering_the_library)
+  | test(=console_stage::rejected_restart_keeps_the_live_kernel_and_allows_retry)
+  | test(=console_stage::stage_connects_current_node_with_real_kernel)
+)
+'''
+test-group = 'kernel-ports'
